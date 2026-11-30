@@ -285,7 +285,7 @@ export class BookingLoadService {
 
   /**
    * V6: lấy `qty` bộ của 1 dòng booking ở ô vừa quét, cho vào cont đang load. Chặn:
-   *  - sai vị trí: `expectedLocationId` (ô của dòng danh sách đang làm) khác ô vừa quét;
+   *  (lượt 6, 30/11/2026: bỏ chặn "sai vị trí" - quét ô nào cũng được miễn đúng hàng)
    *  - sai mã: ô vừa quét không giữ đúng bộ 3 SKU - LSX - PO của dòng booking (hoặc không đủ số);
    *  - vượt số còn phải lấy của dòng booking; cont đã đóng; ô khác kho gom hàng.
    * Idempotency-Key bắt buộc (gửi lại cùng khoá -> trả lần cũ).
@@ -312,15 +312,8 @@ export class BookingLoadService {
     const loc = await resolveLocationByToken(this.prisma, dto.locationToken, {
       warehouseId: wh.id,
     });
-    if (dto.expectedLocationId && loc.id.toString() !== dto.expectedLocationId) {
-      const expected = await this.prisma.warehouseLocation.findUnique({
-        where: { id: parseBigIntId(dto.expectedLocationId) },
-        select: { code: true },
-      });
-      throw new BadRequestException(
-        `Sai vị trí: dòng này lấy ở ô ${expected?.code ?? '?'}, bạn vừa quét ô ${loc.code} - quét lại đúng ô`,
-      );
-    }
+    // Lượt 6 (Nhân chốt 30/11/2026 câu 15): ô gợi ý chỉ là gợi ý - quét ô khác cũng được, miễn ô có hàng đúng SKU + lệnh/PO của
+    // dòng booking (takeLocationStock khớp đúng bộ ba, sai thì 409). expectedLocationId FE cũ còn gửi thì bỏ qua.
     const items = await loadItems(this.prisma, [line.productionInvoiceItemId]);
     const item = items.get(line.productionInvoiceItemId.toString())!;
     const label = labelOf(item);

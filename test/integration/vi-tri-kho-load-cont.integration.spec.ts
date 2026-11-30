@@ -11,6 +11,11 @@ import {
 import type { AuthenticatedUser } from '../../src/common/interfaces/jwt-payload.interface';
 import { BookingShipmentsService } from '../../src/modules/bookings/booking-shipments.service';
 import { BookingsService } from '../../src/modules/bookings/bookings.service';
+import {
+  NOTIFICATION_TYPES,
+  type BookingShippedNotificationParams,
+} from '../../src/modules/notifications/notification-types';
+import { RecipientResolverService } from '../../src/modules/notifications/recipient-resolver.service';
 import { CkDgQrService } from '../../src/modules/ck-dg-qr/ck-dg-qr.service';
 import { BookingLoadService } from '../../src/modules/vi-tri-kho/booking-load.service';
 import { ViTriKhoService } from '../../src/modules/vi-tri-kho/vi-tri-kho.service';
@@ -310,6 +315,47 @@ describe('Vị trí kho Thành phẩm + load cont (integration, real Postgres)',
     const b = await newBooking([{ l, qty: 2 }]);
     const shipped = await ship(b.id, [{ lineId: b.lines[0].id.toString(), qty: 2 }]);
     expect(shipped.status).toBe(BookingStatus.SHIPPED);
+
+    // Lượt 6 (Nhân chốt 30/11/2026 câu 16): xuất THIẾU -> thông báo BOOKING_SHIPPED tới cả nhóm Sales + KHSX (không chỉ người tạo).
+    const roleUsers: string[] = [];
+    for (const name of ['SALES_STAFF', 'PRODUCTION_PLANNER']) {
+      const role = await h.prisma.role.upsert({ where: { name }, update: {}, create: { name } });
+      const u = await h.prisma.user.create({
+        data: {
+          username: w.code(`u-${name}`).toLowerCase(),
+          password: 'x',
+          firstName: 'T',
+          lastName: name,
+          roles: { create: [{ roleId: role.id }] },
+        },
+      });
+      roleUsers.push(u.id);
+    }
+    try {
+      const l2 = await newLenh(4);
+      await pack(l2, 2);
+      const bShort = await newBooking([{ l: l2, qty: 3 }]);
+      await ship(bShort.id, [{ lineId: bShort.lines[0].id.toString(), qty: 2 }]);
+      // Harness mock emit (không ghi DB) - lấy đúng tham số đã emit rồi cho bộ tìm người nhận THẬT tra DB.
+      const call = h
+        .emitCalls()
+        .filter((c) => c.type === 'BOOKING_SHIPPED')
+        .find(
+          (c) =>
+            (c.options.params as { bookingId?: string } | undefined)?.bookingId ===
+            bShort.id.toString(),
+        );
+      const params = call!.options.params as BookingShippedNotificationParams;
+      expect(params).toMatchObject({ shippedQty: 2, bookedQty: 3 });
+      const resolver = h.moduleRef.get(RecipientResolverService, { strict: false });
+      const got = await resolver.resolve(NOTIFICATION_TYPES.BOOKING_SHIPPED.recipients(params), [
+        keeper,
+      ]);
+      for (const id of roleUsers) expect(got).toContain(id);
+    } finally {
+      await h.prisma.notificationRecipient.deleteMany({ where: { userId: { in: roleUsers } } });
+      await h.prisma.user.deleteMany({ where: { id: { in: roleUsers } } });
+    }
     expect(
       msg(
         await err(
@@ -577,8 +623,8 @@ describe('Vị trí kho Thành phẩm + load cont (integration, real Postgres)',
         tp.code,
         k,
       );
-    // Sai vị trí: dòng gợi ý A-01-02 mà quét A-01-04.
-    expect(msg(await err(pick({ locationToken: loc('A-01-04').qrToken })))).toMatch(/Sai vị trí/);
+    // Lượt 6 (30/11/2026): không còn chặn "sai vị trí" - ô gợi ý chỉ là gợi ý; lần lấy ở A-01-04 bên dưới vẫn gửi
+    // expectedLocationId của ô khác (FE cũ) mà vẫn lấy được.
     // Sai mã: ô A-02-03 chỉ có hàng của lb.
     expect(
       msg(
@@ -603,7 +649,7 @@ describe('Vị trí kho Thành phẩm + load cont (integration, real Postgres)',
     expect(await stockAt(loc('A-01-02').id, la)).toBe(0);
     await pick({
       locationToken: loc('A-01-04').qrToken,
-      expectedLocationId: loc('A-01-04').id,
+      expectedLocationId: loc('A-01-02').id,
       qty: 3,
     });
     expect(await stockAt(loc('A-01-04').id, la)).toBe(1);

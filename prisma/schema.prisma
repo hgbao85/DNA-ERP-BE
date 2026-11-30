@@ -2141,6 +2141,11 @@ model TransferCheckBatch {
   kcsPassedQty            Int?
   kcsReworkQty            Int?
   kcsScrapQty             Int?
+  /// Lượt 5 (30/11/2026): tách phần làm lại theo loại lỗi - khung / đan / cả hai (cộng lại = kcsReworkQty; CHECK
+  /// transfer_check_batches_rework_split_chk). Mảnh không đan: chỉ có lỗi khung. NULL = đợt chấm trước lượt 5 / chưa chấm.
+  kcsReworkFrameQty       Int?
+  kcsReworkWeaveQty       Int?
+  kcsReworkBothQty        Int?
   /// Nguyên nhân KCS ghi cho phần lỗi KCS phát hiện thêm (đạt KCS < báo đạt) - bắt buộc khi có phần đó.
   kcsDefectReasonId       BigInt?
   kcsPhotoUrl             String?

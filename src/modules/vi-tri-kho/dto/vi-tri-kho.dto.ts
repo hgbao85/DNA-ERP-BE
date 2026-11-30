@@ -177,7 +177,9 @@ export class PickDto {
   locationToken!: string;
 
   @ApiPropertyOptional({
-    description: 'Ô của dòng danh sách lấy hàng đang làm - quét ô khác thì báo sai vị trí',
+    description:
+      'Không còn dùng (lượt 6, 30/11/2026): quét ô nào cũng được miễn có hàng đúng SKU + lệnh/PO - gửi lên thì bỏ qua',
+    deprecated: true,
   })
   @IsOptional()
   @IsString()

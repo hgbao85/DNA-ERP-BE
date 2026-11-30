@@ -88,6 +88,28 @@ export class GradeTransferCheckBatchDto {
   @Min(0)
   reworkQty!: number;
 
+  /** Lượt 5 (30/11/2026): phần làm lại tách theo loại lỗi - mảnh có đan mà làm lại > 0 thì bắt buộc đủ 3 số (resolveReworkSplit). */
+  @ApiPropertyOptional({ minimum: 0, description: 'Trong phần làm lại: số lỗi khung' })
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  reworkFrameQty?: number;
+
+  @ApiPropertyOptional({ minimum: 0, description: 'Trong phần làm lại: số lỗi đan (mảnh có đan)' })
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  reworkWeaveQty?: number;
+
+  @ApiPropertyOptional({
+    minimum: 0,
+    description: 'Trong phần làm lại: số lỗi cả khung lẫn đan (mảnh có đan)',
+  })
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  reworkBothQty?: number;
+
   /** Câu 9a (25/11/2026): bỏ lựa chọn 'bỏ' - không gửi = 0, gửi > 0 thì 400 (validateKcsGrade). */
   @ApiPropertyOptional({ minimum: 0, maximum: 0, description: 'Không còn dùng - chỉ nhận 0' })
   @IsOptional()

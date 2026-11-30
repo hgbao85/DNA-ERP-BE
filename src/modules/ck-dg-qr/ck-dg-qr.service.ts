@@ -40,6 +40,7 @@ import {
   loadTransferCheckUsage,
   packagingLockKey,
   packingAvailable,
+  resolveReworkSplit,
   transferCheckAvailable,
   transferCheckLockKey,
   validateKcsGrade,
@@ -67,9 +68,17 @@ const BATCH_INCLUDE = {
       productionInvoiceId: true,
       mfgProduct: { select: { factoryCode: true, name: true } },
       productionInvoice: { select: { code: true } },
+      productionOrder: { select: { bomRevisionId: true } },
     },
   },
-  piece: { select: { name: true, code: true } },
+  // bomPieces: lấy snapshot "mảnh có đan" đúng revision lệnh đang chạy (BomPiece.isWoven, không đọc Piece.isWoven).
+  piece: {
+    select: {
+      name: true,
+      code: true,
+      bomPieces: { select: { bomRevisionId: true, isWoven: true } },
+    },
+  },
   workstation: { select: { code: true, warehouse: { select: { code: true, name: true } } } },
   reportedBy: PERSON,
   reviewedBy: PERSON,
@@ -77,6 +86,12 @@ const BATCH_INCLUDE = {
   kcsDefectReason: { select: { label: true } },
 } satisfies Prisma.TransferCheckBatchInclude;
 type BatchRow = Prisma.TransferCheckBatchGetPayload<{ include: typeof BATCH_INCLUDE }>;
+
+/** Mảnh của đợt có đan không - theo snapshot BomPiece của revision lệnh (không có lệnh / snapshot: coi như không đan). */
+const batchPieceIsWoven = (r: BatchRow): boolean => {
+  const rev = r.productionInvoiceItem.productionOrder?.bomRevisionId;
+  return rev != null && r.piece.bomPieces.some((bp) => bp.bomRevisionId === rev && bp.isWoven);
+};
 
 const PACKING_INCLUDE = {
   productionInvoiceItem: {
@@ -407,6 +422,9 @@ export class CkDgQrService {
     const scrapQty = dto.scrapQty ?? 0;
     const invalid = validateKcsGrade(batch, { ...dto, scrapQty });
     if (invalid) throw new BadRequestException(invalid);
+    const reworkSplit = resolveReworkSplit(batchPieceIsWoven(batch), dto.reworkQty, dto);
+    if (reworkSplit.error !== undefined) throw new BadRequestException(reworkSplit.error);
+    const { split } = reworkSplit;
     const extra = kcsExtraDefect(batch.passedQty, dto.passedQty);
     let kcsReason: { id: bigint; label: string } | null = null;
     if (dto.defectReasonId) {
@@ -440,6 +458,9 @@ export class CkDgQrService {
     const note =
       `Đợt chuyền kiểm QR #${batch.id}: báo đạt ${batch.passedQty}, lỗi ${batch.defectQty} · ` +
       `KCS đạt ${dto.passedQty}, làm lại ${dto.reworkQty}` +
+      (dto.reworkQty > 0
+        ? ` (khung ${split.frameQty}, đan ${split.weaveQty}, cả hai ${split.bothQty})`
+        : '') +
       (dto.note?.trim() ? ` · ${dto.note.trim()}` : '');
 
     const resultId = await this.prisma.$transaction(async (tx) => {
@@ -462,6 +483,9 @@ export class CkDgQrService {
           status: TransferCheckBatchStatus.KCS_DONE,
           kcsPassedQty: dto.passedQty,
           kcsReworkQty: dto.reworkQty,
+          kcsReworkFrameQty: split.frameQty,
+          kcsReworkWeaveQty: split.weaveQty,
+          kcsReworkBothQty: split.bothQty,
           kcsScrapQty: scrapQty,
           kcsDefectReasonId: kcsReason?.id ?? null,
           kcsPhotoUrl: dto.photoUrl ?? null,
@@ -1000,6 +1024,7 @@ export class CkDgQrService {
       productName: item.mfgProduct.name,
       pieceId: r.pieceId.toString(),
       pieceName: r.piece.name,
+      pieceIsWoven: batchPieceIsWoven(r),
       workstationCode: r.workstation.code,
       warehouseCode: r.workstation.warehouse?.code ?? null,
       warehouseName: r.workstation.warehouse?.name ?? null,
@@ -1017,6 +1042,10 @@ export class CkDgQrService {
           ? {
               passedQty: r.kcsPassedQty ?? 0,
               reworkQty: r.kcsReworkQty ?? 0,
+              // null = đợt chấm trước lượt 5 (chưa tách loại lỗi).
+              reworkFrameQty: r.kcsReworkFrameQty,
+              reworkWeaveQty: r.kcsReworkWeaveQty,
+              reworkBothQty: r.kcsReworkBothQty,
               scrapQty: r.kcsScrapQty ?? 0,
               defectReason: r.kcsDefectReason?.label ?? null,
               photoUrl: r.kcsPhotoUrl,

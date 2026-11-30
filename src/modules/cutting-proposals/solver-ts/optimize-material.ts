@@ -224,41 +224,95 @@ export function repackTailSurplus(p: {
 
 /**
  * Mức hữu ích của từng kiểu cắt theo bài nới lỏng (30/11/2026): min tổng chiều dài cây mua, mỗi cỡ cắt trong [nhu cầu, nhu cầu +
- * dư]. Trả reduced cost (càng nhỏ càng đáng giữ; kiểu đang dùng trong nghiệm LP ≈ 0) hoặc null khi LP vô nghiệm / lỗi.
+ * dư]. Trả reduced cost (càng nhỏ càng đáng giữ; kiểu đang dùng trong nghiệm LP ≈ 0) hoặc null khi LP lỗi.
+ *
+ * SINH CỘT (sửa 30/11/2026 chiều): bản đầu đưa CẢ tập (tới 100.000 kiểu) vào 1 LP - bộ nhớ WASM của HiGHS phình (~600 MB, không trả
+ * lại) nên bản thử 512 MB bị watchdog SOLVER_TS_MAX_RSS_MB=400 dừng mọi lượt tủ GIGA. Nay LP chỉ giữ tối đa LP_MAX_COLUMNS cột: bắt đầu
+ * bằng kiểu ít phế nhất + vài kiểu cho mỗi cỡ, mỗi vòng định giá CẢ tập bằng JS theo đối ngẫu rồi thêm các kiểu có reduced cost âm
+ * nhất. Mỗi hàng có biến nhân tạo phạt lớn nên LP luôn có nghiệm (đối ngẫu dùng được ngay cả khi tập khởi đầu chưa phủ đủ).
  */
+export const LP_START_COLUMNS = 1500;
+export const LP_PER_SIZE_COLUMNS = 20;
+export const LP_ADD_PER_ROUND = 1000;
+export const LP_MAX_COLUMNS = 6000;
+export const LP_MAX_ROUNDS = 20;
+
 export function lpReducedCosts(
   highs: Highs,
-  patterns: Array<{ S_s: number; counts: number[] }>,
+  patterns: Array<{ S_s: number; counts: number[]; waste?: number }>,
   demands: number[],
   maxSurplus: number,
 ): number[] | null {
   const n = demands.length;
-  const cols = patterns.map((_, p) => `x${p}`);
-  const lines = ['Minimize', ' obj: ' + patterns.map((p, i) => `${p.S_s} ${cols[i]}`).join(' + ')];
-  lines.push('Subject To');
+  if (patterns.length === 0) return null;
+  for (let k = 0; k < n; k++) if (!patterns.some((p) => p.counts[k] > 0)) return null;
+  // Không dùng Math.max(...arr): 100.000 phần tử làm tràn ngăn xếp.
+  const big = 1000 * patterns.reduce((m, p) => Math.max(m, p.S_s), 1);
+
+  const byWaste = patterns
+    .map((_, i) => i)
+    .sort(
+      (a, b) =>
+        (patterns[a].waste ?? 0) - (patterns[b].waste ?? 0) ||
+        patterns[a].S_s - patterns[b].S_s ||
+        a - b,
+    );
+  const inLp = new Set<number>(byWaste.slice(0, LP_START_COLUMNS));
   for (let k = 0; k < n; k++) {
-    const terms = patterns.flatMap((p, i) =>
-      p.counts[k] > 0 ? [`${p.counts[k]} ${cols[i]}`] : [],
-    );
-    if (!terms.length) return null;
-    const expr = terms.join(' + ');
-    lines.push(
-      ` lo${k}: ${expr} >= ${demands[k]}`,
-      ` hi${k}: ${expr} <= ${demands[k] + maxSurplus}`,
-    );
+    let added = 0;
+    for (const i of byWaste) {
+      if (patterns[i].counts[k] <= 0) continue;
+      inLp.add(i);
+      if (++added >= LP_PER_SIZE_COLUMNS) break;
+    }
   }
-  lines.push('End');
-  try {
-    const sol = highs.solve(lines.join('\n'), { time_limit: 30, output_flag: false }) as {
-      Status: string;
-      Rows: Array<{ Dual: number }>;
-    };
-    if (sol.Status !== 'Optimal' || sol.Rows.length !== 2 * n) return null;
-    const y = demands.map((_, k) => sol.Rows[2 * k].Dual + sol.Rows[2 * k + 1].Dual);
-    return patterns.map((p) => p.S_s - p.counts.reduce((s, a, k) => s + a * y[k], 0));
-  } catch {
-    return null;
+
+  const solveDuals = (cols: number[]): number[] | null => {
+    const obj = cols.map((i) => `${patterns[i].S_s} x${i}`);
+    for (let k = 0; k < n; k++) obj.push(`${big} al${k}`, `${big} ah${k}`);
+    const lines = ['Minimize', ' obj: ' + obj.join(' + '), 'Subject To'];
+    for (let k = 0; k < n; k++) {
+      const terms = cols.flatMap((i) =>
+        patterns[i].counts[k] > 0 ? [`${patterns[i].counts[k]} x${i}`] : [],
+      );
+      const expr = terms.join(' + ');
+      // Biến nhân tạo: al bù thiếu ở hàng ≥, ah bù vượt ở hàng ≤ - phạt `big` nên chỉ dùng khi tập cột chưa phủ được.
+      lines.push(
+        ` lo${k}: ${expr ? `${expr} + ` : ''}al${k} >= ${demands[k]}`,
+        ` hi${k}: ${expr ? `${expr} - ` : '- '}ah${k} <= ${demands[k] + maxSurplus}`,
+      );
+    }
+    lines.push('End');
+    try {
+      const sol = highs.solve(lines.join('\n'), { time_limit: 30, output_flag: false }) as {
+        Status: string;
+        Rows: Array<{ Dual: number }>;
+      };
+      if (sol.Status !== 'Optimal' || sol.Rows.length !== 2 * n) return null;
+      return demands.map((_, k) => sol.Rows[2 * k].Dual + sol.Rows[2 * k + 1].Dual);
+    } catch {
+      return null;
+    }
+  };
+  const priceAll = (y: number[]) =>
+    patterns.map((p) => p.S_s - p.counts.reduce((sum, a, k) => sum + a * y[k], 0));
+
+  let rc: number[] | null = null;
+  for (let round = 0; round < LP_MAX_ROUNDS; round++) {
+    const y = solveDuals([...inLp]);
+    if (!y) return rc;
+    rc = priceAll(y);
+    if (inLp.size >= LP_MAX_COLUMNS) break;
+    const r = rc;
+    const entering = patterns
+      .map((_, i) => i)
+      .filter((i) => !inLp.has(i) && r[i] < -1e-6)
+      .sort((a, b) => r[a] - r[b])
+      .slice(0, Math.min(LP_ADD_PER_ROUND, LP_MAX_COLUMNS - inLp.size));
+    if (entering.length === 0) break;
+    for (const i of entering) inLp.add(i);
   }
+  return rc;
 }
 
 function rssMb(): number {

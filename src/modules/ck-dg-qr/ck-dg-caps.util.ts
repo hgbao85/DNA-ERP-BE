@@ -97,6 +97,57 @@ export function validateKcsGrade(
   return null;
 }
 
+/** Lượt 5 (30/11/2026): phần làm lại tách theo loại lỗi. */
+export interface ReworkSplit {
+  frameQty: number;
+  weaveQty: number;
+  bothQty: number;
+}
+
+/**
+ * Lượt 5 (Nhân chốt 30/11/2026): KCS chuyền kiểm chấm "làm lại" phải ghi rõ bao nhiêu lỗi khung / lỗi đan / lỗi cả hai (chỉ ghi số
+ * để theo dõi - chưa có phiếu trả hàng lỗi, xưởng tự xử lý ngoài phần mềm). Mảnh không đan chỉ có lỗi khung: không gửi thì tự lấy
+ * hết là lỗi khung. Mảnh có đan mà làm lại > 0 thì bắt buộc gửi đủ 3 số. Trả { split } hoặc { error } (câu tiếng Việt).
+ */
+export function resolveReworkSplit(
+  isWoven: boolean,
+  reworkQty: number,
+  input: { reworkFrameQty?: number; reworkWeaveQty?: number; reworkBothQty?: number },
+): { split: ReworkSplit; error?: undefined } | { split?: undefined; error: string } {
+  const given = [input.reworkFrameQty, input.reworkWeaveQty, input.reworkBothQty];
+  if (given.some((n) => n !== undefined && (!Number.isInteger(n) || n < 0))) {
+    return { error: 'Số lỗi khung / lỗi đan / lỗi cả hai phải là số nguyên không âm' };
+  }
+  const weave = input.reworkWeaveQty ?? 0;
+  const both = input.reworkBothQty ?? 0;
+  if (!isWoven) {
+    if (weave > 0 || both > 0) {
+      return { error: 'Mảnh này không có đan - phần làm lại chỉ là lỗi khung' };
+    }
+    const frame = input.reworkFrameQty ?? reworkQty;
+    if (frame !== reworkQty) {
+      return { error: `Lỗi khung (${frame}) phải bằng số làm lại (${reworkQty})` };
+    }
+    return { split: { frameQty: frame, weaveQty: 0, bothQty: 0 } };
+  }
+  if (reworkQty === 0) {
+    if (given.some((n) => (n ?? 0) > 0)) {
+      return { error: 'Không có hàng làm lại thì không ghi lỗi khung / lỗi đan / lỗi cả hai' };
+    }
+    return { split: { frameQty: 0, weaveQty: 0, bothQty: 0 } };
+  }
+  if (given.some((n) => n === undefined)) {
+    return { error: 'Có hàng làm lại thì ghi rõ bao nhiêu lỗi khung, lỗi đan, lỗi cả hai' };
+  }
+  const frame = input.reworkFrameQty!;
+  if (frame + weave + both !== reworkQty) {
+    return {
+      error: `Lỗi khung (${frame}) + lỗi đan (${weave}) + lỗi cả hai (${both}) phải bằng số làm lại (${reworkQty})`,
+    };
+  }
+  return { split: { frameQty: frame, weaveQty: weave, bothQty: both } };
+}
+
 export const kcsExtraDefect = (reportedPassed: number, kcsPassed: number): number =>
   Math.max(0, reportedPassed - kcsPassed);
 

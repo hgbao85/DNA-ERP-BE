@@ -2,6 +2,7 @@ import {
   kcsExtraDefect,
   packagingLockKey,
   packingAvailable,
+  resolveReworkSplit,
   setsPassed,
   transferCheckAvailable,
   transferCheckLockKey,
@@ -87,6 +88,41 @@ describe('ck-dg-caps.util (Chuyền kiểm / Đóng gói QR, 24/11/2026)', () =>
     it('kcsExtraDefect = báo đạt − đạt KCS', () => {
       expect(kcsExtraDefect(8, 6)).toBe(2);
       expect(kcsExtraDefect(8, 8)).toBe(0);
+    });
+  });
+
+  describe('resolveReworkSplit (lượt 5, 30/11/2026)', () => {
+    it('mảnh không đan: không gửi -> hết là lỗi khung; gửi lỗi đan -> lỗi', () => {
+      expect(resolveReworkSplit(false, 3, {}).split).toEqual({
+        frameQty: 3,
+        weaveQty: 0,
+        bothQty: 0,
+      });
+      expect(resolveReworkSplit(false, 3, { reworkWeaveQty: 1 }).error).toMatch(/không có đan/);
+      expect(resolveReworkSplit(false, 3, { reworkFrameQty: 2 }).error).toMatch(/phải bằng/);
+    });
+    it('mảnh có đan: làm lại > 0 bắt buộc đủ 3 số, tổng phải khớp', () => {
+      expect(resolveReworkSplit(true, 3, { reworkFrameQty: 3 }).error).toMatch(/ghi rõ/);
+      expect(
+        resolveReworkSplit(true, 3, { reworkFrameQty: 1, reworkWeaveQty: 1, reworkBothQty: 0 })
+          .error,
+      ).toMatch(/phải bằng số làm lại/);
+      expect(
+        resolveReworkSplit(true, 3, { reworkFrameQty: 1, reworkWeaveQty: 1, reworkBothQty: 1 })
+          .split,
+      ).toEqual({ frameQty: 1, weaveQty: 1, bothQty: 1 });
+    });
+    it('làm lại = 0: không gửi gì là hợp lệ, gửi số > 0 là lỗi; số âm -> lỗi', () => {
+      expect(resolveReworkSplit(true, 0, {}).split).toEqual({
+        frameQty: 0,
+        weaveQty: 0,
+        bothQty: 0,
+      });
+      expect(resolveReworkSplit(true, 0, { reworkWeaveQty: 1 }).error).toMatch(/Không có hàng/);
+      expect(
+        resolveReworkSplit(true, 2, { reworkFrameQty: -1, reworkWeaveQty: 3, reworkBothQty: 0 })
+          .error,
+      ).toMatch(/không âm/);
     });
   });
 

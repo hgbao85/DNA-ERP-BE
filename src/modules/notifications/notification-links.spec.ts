@@ -232,3 +232,24 @@ describe('NOTIFICATION_TYPES - KCS_BATCH_STALE (P1, MF1)', () => {
     ).toEqual({ module: 'production', page: 'san-luong-xuong' });
   });
 });
+
+describe('BOOKING_SHIPPED (lượt 6, 30/11/2026)', () => {
+  const def = NOTIFICATION_TYPES.BOOKING_SHIPPED;
+  const base = {
+    bookingId: '5',
+    bookingNo: 'BK-5',
+    customerName: 'KH',
+    bookedQty: 10,
+    createdById: 'sale1',
+  };
+  it('xuất đủ: chỉ báo người tạo booking', () => {
+    expect(def.recipients({ ...base, shippedQty: 10 })).toEqual({ userIds: ['sale1'] });
+  });
+  it('load thiếu: báo thêm cả nhóm Sales + KHSX', () => {
+    expect(def.recipients({ ...base, shippedQty: 7 })).toEqual({
+      userIds: ['sale1'],
+      roles: ['SALES_STAFF', 'PRODUCTION_PLANNER'],
+    });
+    expect(def.message({ ...base, shippedQty: 7 })).toMatch(/Thiếu 3 bộ/);
+  });
+});
