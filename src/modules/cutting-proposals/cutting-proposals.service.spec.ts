@@ -67,7 +67,7 @@ describe('CuttingProposalsService', () => {
     $executeRaw: jest.Mock;
     $transaction: jest.Mock;
   };
-  let solverClient: { propose: jest.Mock };
+  let solverClient: { propose: jest.Mock; isBusyWithMainSolve: jest.Mock };
   let configService: { get: jest.Mock };
   let stockReservationsService: {
     reserve: jest.Mock;
@@ -292,7 +292,7 @@ describe('CuttingProposalsService', () => {
       $executeRaw: jest.fn().mockResolvedValue(0),
       $transaction: jest.fn((cb: (tx: unknown) => unknown) => cb(prisma)),
     };
-    solverClient = { propose: jest.fn() };
+    solverClient = { propose: jest.fn(), isBusyWithMainSolve: jest.fn().mockReturnValue(false) };
     configService = {
       get: jest.fn((key: string) => {
         const map: Record<string, unknown> = {

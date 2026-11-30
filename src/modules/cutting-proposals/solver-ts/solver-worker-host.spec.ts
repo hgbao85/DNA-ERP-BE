@@ -51,6 +51,20 @@ describe('SolverWorkerHost (worker giả)', () => {
     expect(order).toEqual(['đang chạy', 'chính thức', 'low1', 'low2']);
   });
 
+  it('30/11/2026 isBusyWithNormal: rảnh / chạy bài low -> false; chạy hoặc còn chờ bài normal -> true', async () => {
+    host = new SolverWorkerHost({ workerFile: FAKE, poolSize: 1 });
+    expect(host.isBusyWithNormal()).toBe(false);
+    const low = host.run({ mode: 'sleep', ms: 150 }, 5000, 'low');
+    await new Promise((r) => setTimeout(r, 30));
+    expect(host.isBusyWithNormal()).toBe(false);
+    const official = host.run({ mode: 'sleep', ms: 150 }, 5000);
+    expect(host.isBusyWithNormal()).toBe(true); // bài normal đang chờ sau bài low đang chạy
+    await low;
+    expect(host.isBusyWithNormal()).toBe(true); // bài normal đang chạy
+    await official;
+    expect(host.isBusyWithNormal()).toBe(false);
+  });
+
   it('pool 2: hai bài chạy song song trên 2 worker khác nhau', async () => {
     host = new SolverWorkerHost({ workerFile: FAKE, poolSize: 2 });
     const [a, b] = (await Promise.all([
