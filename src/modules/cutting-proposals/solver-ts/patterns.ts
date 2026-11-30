@@ -152,5 +152,63 @@ export function generatePatterns(
   };
 
   dfs(0, 0, 0, 0);
-  return { rows, complete: !hitLimit && !timedOut };
+  if (!hitLimit || timedOut) return { rows, complete: !hitLimit && !timedOut };
+
+  // 30/11/2026 (V14 tủ I64, lượt 106): chạm trần mà DFS trên đi "nhiều đoạn cỡ đầu trước" thì 100.000 kiểu đầu tiên đều nằm
+  // trong nhánh cỡ đầu (đoạn 50 mm) đang ≥ 1 - KHÔNG kiểu nào thiếu cỡ đó, nên chỉ cắt được ≤ nhu cầu cỡ đó + dư cây và IP vô
+  // nghiệm oan ("ràng buộc tồn kho quá chặt" dù nới luật nào cũng vậy). Liệt kê lại, CHIA ĐỀU trần cho các nhánh ở mọi cấp (phần
+  // nhánh nào dùng không hết chuyển cho nhánh sau) để tập kiểu cắt đủ đa dạng. Bài liệt kê hết thì không đi qua đây.
+  // Đi cỡ DÀI trước: cỡ dài ít mức số lượng (885 mm: 0-6 đoạn) nên mỗi nhánh được phần trần lớn, cỡ ngắn (tới ~120 mức) ở tầng
+  // cuối chỉ lấp phần thừa - đúng cách xếp cây thật. (Đi cỡ ngắn trước thì nhánh "không có cỡ ngắn" bị chia còn vài kiểu.)
+  rows.length = 0;
+  counts.fill(0);
+  const order = [...Array(n).keys()].sort((a, b) => cutsS[b] - cutsS[a] || a - b);
+  const sufOrd = new Array<number>(n + 1).fill(0);
+  for (let j = n - 1; j >= 0; j--) sufOrd[j] = sufOrd[j + 1] + ub[order[j]] * cost[order[j]];
+  const dfsBudget = (
+    j: number,
+    used: number,
+    pieces: number,
+    sizesUsed: number,
+    budget: number,
+  ): number => {
+    if (budget <= 0 || timedOut) return 0;
+    if ((++nodes & 0xfff) === 0 && Date.now() > deadline) {
+      timedOut = true;
+      return 0;
+    }
+    if (used + sufOrd[j] < minUsed) return 0;
+    if (j === n) {
+      if (pieces < 1 || used < minUsed) return 0;
+      if (minLastS > 0) {
+        let longest = 0;
+        for (let k = 0; k < n; k++) if (counts[k] > 0 && cutsS[k] > longest) longest = cutsS[k];
+        if (longest + (usableS - used) <= minLastS) return 0;
+      }
+      rows.push({ counts: counts.slice(), used: used - pieces * kerfS, waste: usableS - used });
+      return 1;
+    }
+    const i = order[j];
+    let xMax = Math.min(ub[i], Math.floor((usableS - used) / cost[i]));
+    if (useCap && sizesUsed >= cap) xMax = 0;
+    let left = budget;
+    let added = 0;
+    for (let x = xMax; x >= 0 && left > 0; x--) {
+      counts[i] = x;
+      const got = dfsBudget(
+        j + 1,
+        used + x * cost[i],
+        pieces + x,
+        sizesUsed + (x > 0 ? 1 : 0),
+        Math.ceil(left / (x + 1)),
+      );
+      left -= got;
+      added += got;
+      if (timedOut) break;
+    }
+    counts[i] = 0;
+    return added;
+  };
+  dfsBudget(0, 0, 0, 0, maxPatterns);
+  return { rows, complete: false };
 }

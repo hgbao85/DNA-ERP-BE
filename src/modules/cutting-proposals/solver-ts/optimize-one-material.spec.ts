@@ -4,6 +4,7 @@ import {
   MAX_SCAN_TIMEOUT_STREAK,
   OptimizeMaterialFn,
   optimizeOneMaterial,
+  PATTERNS_TRUNCATED_NOTE,
   scanOrderFromCenter,
 } from './optimize-one-material';
 import { MaterialResult, MaterialResultOk, SolveStats } from './types';
@@ -80,6 +81,25 @@ describe('optimizeOneMaterial (các nhánh điều khiển, optimizeMaterial gi�
       { length: 5850, bars: 3, waste_pct: 0.9 },
       { length: 6000, bars: 2, waste_pct: 1.5 },
     ]);
+  });
+
+  it('30/11/2026: vô nghiệm trên tập kiểu cắt bị cắt cụt -> lý do có lưu ý "chưa chắc chắn", không khẳng định', () => {
+    const r = optimizeOneMaterial(highs, [500], [10], [6000], 10, 1, 1.0, {
+      optimizeMaterialImpl: fake(() => ({
+        feasible: false,
+        patterns_truncated: true,
+        reason: 'vô nghiệm',
+      })),
+    });
+    expect(r.feasible).toBe(false);
+    if (r.feasible) return;
+    expect(r.reason).toContain('ràng buộc tồn kho quá chặt');
+    expect(r.reason.endsWith(PATTERNS_TRUNCATED_NOTE)).toBe(true);
+    // Tập liệt kê đủ thì giữ câu cũ.
+    const r2 = optimizeOneMaterial(highs, [500], [10], [6000], 10, 1, 1.0, {
+      optimizeMaterialImpl: fake(() => infeasible),
+    });
+    expect(!r2.feasible && r2.reason.includes(PATTERNS_TRUNCATED_NOTE)).toBe(false);
   });
 
   it('chiều dài chuẩn cắt được nhưng VƯỢT ngưỡng -> vẫn dùng, over_waste=true, không vét cạn', () => {

@@ -122,3 +122,30 @@ describe('generatePatterns', () => {
     expect(generatePatterns([100], [10], 10, 10, 1)).toEqual({ rows: [], complete: true });
   });
 });
+
+// 30/11/2026 (V14 tủ I64 lượt 106): chạm trần mà đi "nhiều đoạn cỡ đầu trước" thì MỌI kiểu cắt đều có cỡ đầu (đoạn ngắn nhất) ->
+// không phủ được nhu cầu các cỡ khác. Liệt kê lại chia đều trần, cỡ dài trước: phải có kiểu không chứa cỡ đầu.
+describe('generatePatterns chạm trần: tập kiểu cắt đa dạng', () => {
+  it('trần 300 kiểu: vẫn có kiểu KHÔNG chứa đoạn ngắn nhất, đủ mọi cỡ, complete=false', () => {
+    const cuts = [50, 60, 82, 342, 885];
+    const r = generatePatterns(cuts, [180, 360, 720, 2160, 360], 6000, 10, 1, {
+      maxWasteRatio: 0.1,
+      maxPatterns: 300,
+    });
+    expect(r.complete).toBe(false);
+    expect(r.rows.length).toBeLessThanOrEqual(300);
+    expect(r.rows.some((x) => x.counts[0] === 0)).toBe(true);
+    for (let k = 0; k < cuts.length; k++) expect(r.rows.some((x) => x.counts[k] > 0)).toBe(true);
+    // kiểu nào cũng hợp lệ: không vượt cây, cùi ≤ 10 %
+    for (const x of r.rows) {
+      expect(x.waste).toBeGreaterThanOrEqual(0);
+      expect(x.waste).toBeLessThanOrEqual(scale(600));
+    }
+  });
+
+  it('liệt kê hết được thì giữ nguyên kết quả cũ (không đi qua lượt chia trần)', () => {
+    const a = generatePatterns([497, 355], [1600, 3200], 6000, 10, 1, { maxWasteRatio: 0.01 });
+    expect(a.complete).toBe(true);
+    expect(a.rows[0].counts[0]).toBeGreaterThanOrEqual(a.rows[a.rows.length - 1].counts[0]);
+  });
+});
