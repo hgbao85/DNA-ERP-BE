@@ -8,6 +8,7 @@ import {
   withDeadline,
 } from './solver-client.service';
 import {
+  SolverWorkerCancelledError,
   SolverWorkerHost,
   SolverWorkerMemoryError,
   SolverWorkerTimeoutError,
@@ -17,9 +18,16 @@ import { ProposeResponse } from './solver-ts/types';
 /** Host giả: trả/ném theo kịch bản, ghi lại body + timeout nhận được. */
 class FakeHost {
   calls: Array<{ body: unknown; timeoutMs: number; priority?: string }> = [];
+  signals: Array<AbortSignal | undefined> = [];
   closed = false;
   constructor(private readonly answer: (body: unknown) => Promise<ProposeResponse>) {}
-  run(body: unknown, timeoutMs: number, priority?: string): Promise<ProposeResponse> {
+  run(
+    body: unknown,
+    timeoutMs: number,
+    priority?: string,
+    signal?: AbortSignal,
+  ): Promise<ProposeResponse> {
+    this.signals.push(signal);
     this.calls.push({
       body,
       timeoutMs,
@@ -89,6 +97,16 @@ describe('SolverClientService', () => {
       expect(svc.fakeHost.calls).toEqual([
         { body: { b: 2, deadline_at_ms: expect.any(Number) as number }, timeoutMs: 777 },
       ]);
+    });
+
+    it('30/11/2026: chuyển signal huỷ xuống host; huỷ -> giữ nguyên SolverWorkerCancelledError (không bọc 503)', async () => {
+      const svc = build(() => Promise.reject(new SolverWorkerCancelledError()));
+      const controller = new AbortController();
+      const err = await svc
+        .propose({}, 1000, { signal: controller.signal })
+        .catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(SolverWorkerCancelledError);
+      expect(svc.fakeHost.signals[0]).toBe(controller.signal);
     });
 
     it('propose() trả status=error 400 -> ExternalApiHttpError(400, body Django)', async () => {

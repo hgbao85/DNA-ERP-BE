@@ -32,6 +32,14 @@ services:
         value: info
       - key: SOLVER_TIMEOUT_SECONDS
         value: '1700'
+      # (30/11/2026) Gói free 512 MB: RSS vượt 400 MB lúc đang giải thì chỉ ngắt worker giải (lượt đó FAILED), BE không bị
+      # Render OOM-kill. Tối đa 3 lượt chờ trong hàng đợi - quá thì KHSX được báo chờ các lượt đang tính xong.
+      - key: SOLVER_TS_MAX_RSS_MB
+        value: '400'
+      - key: SOLVER_MAX_QUEUED
+        value: '3'
+      - key: SOLVER_RECOVER_ON_BOOT
+        value: 'true'
       - key: SEED_ADMIN_EMAIL
         sync: false
       - key: SEED_ADMIN_PASSWORD

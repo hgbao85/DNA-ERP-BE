@@ -52,6 +52,8 @@ export class CuttingProposalsController {
     return this.cuttingProposalsService.requestForOrder(parseBigIntId(id), {
       idempotencyKey,
       requestedById: userId,
+      // (30/11/2026) Lượt người bấm "Tính lại" chịu giới hạn hàng đợi (SOLVER_MAX_QUEUED).
+      enforceQueueLimit: true,
     });
   }
 
@@ -76,6 +78,8 @@ export class CuttingProposalsController {
     return this.cuttingProposalsService.requestForInvoice(parseBigIntId(id), {
       idempotencyKey,
       requestedById: userId,
+      // (30/11/2026) Lượt người bấm "Tính lại" chịu giới hạn hàng đợi (SOLVER_MAX_QUEUED).
+      enforceQueueLimit: true,
     });
   }
 
@@ -163,6 +167,18 @@ export class CuttingProposalsController {
   @RequireRole(BUSINESS_ROLES.PRODUCTION_PLANNER)
   discardBatchSolve(@Param('id') id: string) {
     return this.cuttingProposalsService.discardBatchSolve(id);
+  }
+
+  /**
+   * (30/11/2026) "Huỷ lượt tính" cho lượt trước-PI đang CALCULATING (chờ hoặc đang chạy) - ghi FAILED "Đã huỷ", lượt đang
+   * chạy bị ngắt worker giải. Cùng quyền với xoá đợt ở trên. Xem CuttingProposalsService.cancelBatchSolve.
+   */
+  @Post('cutting-batch-solves/:id/cancel')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  @RequirePermissions(CREATE)
+  @RequireRole(BUSINESS_ROLES.PRODUCTION_PLANNER)
+  cancelBatchSolve(@Param('id') id: string, @CurrentUser('id') userId: string) {
+    return this.cuttingProposalsService.cancelBatchSolve(id, userId);
   }
 
   @Get('cutting-proposals/:id')

@@ -16,8 +16,11 @@ import { CuttingProposalStatus, SolverMachine } from '../../../generated/prisma/
  * - NEEDS_ACTION: solver lỗi kỹ thuật (FAILED), HOẶC có vật tư không cắt được/vượt ngưỡng, HOẶC
  *   nhu cầu này đã có phương án khác được duyệt trước đó (đọc `displayReason` để biết đúng lý do).
  * - SUPERSEDED: bản cũ đã bị thay thế bởi lần "Tính lại" sau - ẩn mặc định ở FE.
+ * - CANCELLED (30/11/2026): KHSX bấm "Huỷ lượt tính" - DB vẫn là FAILED + errorMessage = SOLVE_CANCELLED_MESSAGE
+ *   (không có trạng thái DB riêng), hiện xám "Đã huỷ", KHÔNG tính là "cần xử lý".
  */
-export type CuttingProposalDisplayStatus = 'CALCULATING' | 'OK' | 'NEEDS_ACTION' | 'SUPERSEDED';
+export type CuttingProposalDisplayStatus =
+  'CALCULATING' | 'OK' | 'NEEDS_ACTION' | 'SUPERSEDED' | 'CANCELLED';
 
 @Exclude()
 export class CuttingProposalSegmentResponseDto {
@@ -324,6 +327,8 @@ export class CuttingProposalResponseDto {
   /// nên chỉ đủ chi tiết để biết "cần mở ra xem" - lý do ĐẦY ĐỦ từng vật tư nằm ở
   /// lines[].displayReason, chỉ có khi gọi findOne() chi tiết). null ở mọi displayStatus khác.
   @Expose() @ApiPropertyOptional({ nullable: true }) displayReason!: string | null;
+  /// (30/11/2026) Vị trí chờ trong hàng đợi giải (1 = chạy kế tiếp); null = đang chạy / không chờ.
+  @Expose() @ApiPropertyOptional({ nullable: true }) queuePosition?: number | null;
   @Expose() @ApiPropertyOptional({ nullable: true }) totalBarsAll!: number | null;
   @Expose() @ApiPropertyOptional({ nullable: true }) totalWasteMm!: number | null;
   @Expose() @ApiPropertyOptional({ nullable: true }) wastePercentage!: number | null;

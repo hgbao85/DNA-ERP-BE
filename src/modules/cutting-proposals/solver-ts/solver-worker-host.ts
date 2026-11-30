@@ -64,6 +64,14 @@ export class SolverWorkerMemoryError extends Error {
   }
 }
 
+/** (30/11/2026) KHSX bấm "Huỷ lượt tính": bài đang chờ bị gỡ, bài đang chạy bị terminate worker. */
+export class SolverWorkerCancelledError extends Error {
+  constructor() {
+    super('Đã huỷ');
+    this.name = 'SolverWorkerCancelledError';
+  }
+}
+
 export type SolverJobPriority = 'normal' | 'low';
 
 interface Job {
@@ -131,18 +139,29 @@ export class SolverWorkerHost {
     body: unknown,
     timeoutMs: number,
     priority: SolverJobPriority = 'normal',
+    /** (30/11/2026) Huỷ bài (nút "Huỷ lượt tính"): abort -> từ chối bằng SolverWorkerCancelledError. */
+    signal?: AbortSignal,
   ): Promise<ProposeResponse> {
     if (this.closed) return Promise.reject(new SolverWorkerCrashError('host đã đóng'));
+    if (signal?.aborted) return Promise.reject(new SolverWorkerCancelledError());
     return new Promise<ProposeResponse>((resolve, reject) => {
+      const onAbort = () => this.cancelJob(job);
       const job: Job = {
         id: this.nextId++,
         body,
         timeoutMs,
         priority,
         timer: setTimeout(() => this.onTimeout(job), Math.max(0, timeoutMs)),
-        resolve,
-        reject,
+        resolve: (r) => {
+          signal?.removeEventListener('abort', onAbort);
+          resolve(r);
+        },
+        reject: (e) => {
+          signal?.removeEventListener('abort', onAbort);
+          reject(e);
+        },
       };
+      signal?.addEventListener('abort', onAbort, { once: true });
       const firstLow =
         priority === 'normal' ? this.queue.findIndex((j) => j.priority === 'low') : -1;
       if (firstLow >= 0) this.queue.splice(firstLow, 0, job);
@@ -186,6 +205,25 @@ export class SolverWorkerHost {
       `Solver TS quá ${job.timeoutMs}ms (bài ${job.id}) -> terminate worker ${slot.worker?.threadId ?? '?'}`,
     );
     this.failSlot(slot, new SolverWorkerTimeoutError(job.timeoutMs));
+    void this.killWorker(slot);
+    this.dispatch();
+  }
+
+  /** (30/11/2026) Huỷ 1 bài: còn chờ thì gỡ khỏi hàng đợi; đang chạy thì terminate worker của nó (HiGHS không dừng giữa chừng được). */
+  private cancelJob(job: Job): void {
+    const qi = this.queue.indexOf(job);
+    if (qi >= 0) {
+      this.queue.splice(qi, 1);
+      this.logger.warn(`Solver TS: huỷ bài ${job.id} khi còn đang chờ hàng đợi`);
+      this.settle(job, new SolverWorkerCancelledError());
+      return;
+    }
+    const slot = this.slots.find((s) => s.job === job);
+    if (!slot) return; // đã xong trước khi kịp huỷ
+    this.logger.warn(
+      `Solver TS: huỷ bài ${job.id} đang chạy -> terminate worker ${slot.worker?.threadId ?? '?'}`,
+    );
+    this.failSlot(slot, new SolverWorkerCancelledError());
     void this.killWorker(slot);
     this.dispatch();
   }

@@ -81,6 +81,8 @@ export const envValidationSchema = Joi.object({
   /// trong body request (đó là SystemConfig.solverTimeLimitSeconds, mỗi lần giải 1 loại sắt). Để dư dả vì số lần giải/request
   /// = số loại sắt x (1 + N lần vét cạn) có thể cộng dồn khá lâu dù mỗi lần giải nhanh.
   SOLVER_TIMEOUT_SECONDS: Joi.number().default(300),
+  /// (30/11/2026) Số lượt tính tối đa được chờ trong hàng đợi (không kể lượt đang chạy). Đủ thì KHSX bấm Tính bị từ chối 429.
+  SOLVER_MAX_QUEUED: Joi.number().integer().min(0).default(3),
 
   // Cloudinary (upload ảnh, xem UploadsModule). .optional() - thiếu cấu hình không được chặn boot cả app, chỉ riêng route POST /uploads/image sẽ báo lỗi
   // khi thật sự có ai gọi mà chưa cấu hình.
