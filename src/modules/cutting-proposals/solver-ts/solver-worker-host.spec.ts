@@ -1,6 +1,7 @@
 import * as path from 'node:path';
 import {
   resolveWorkerFile,
+  SolverWorkerCancelledError,
   SolverWorkerCrashError,
   SolverWorkerHost,
   SolverWorkerTimeoutError,
@@ -67,6 +68,33 @@ describe('SolverWorkerHost (worker giả)', () => {
     expect(host.stats()).toEqual({ queued: 0, running: 0, workersAlive: 0 });
     const next = (await host.run({ mode: 'echo' }, 5000)) as unknown as Echo;
     expect(next.threadId).not.toBe(first.threadId);
+  });
+
+  it('30/11/2026: huỷ bài đang chạy -> terminate worker, reject SolverWorkerCancelledError, bài kế chạy worker mới', async () => {
+    host = new SolverWorkerHost({ workerFile: FAKE, poolSize: 1 });
+    const first = (await host.run({ mode: 'echo' }, 5000)) as unknown as Echo;
+    const controller = new AbortController();
+    const hung = host.run({ mode: 'hang' }, 5000, 'normal', controller.signal);
+    const next = host.run({ mode: 'echo' }, 5000);
+    await new Promise((r) => setTimeout(r, 30));
+    controller.abort();
+    await expect(hung).rejects.toBeInstanceOf(SolverWorkerCancelledError);
+    const n = (await next) as unknown as Echo;
+    expect(n.threadId).not.toBe(first.threadId);
+  });
+
+  it('30/11/2026: huỷ bài còn chờ -> gỡ khỏi hàng đợi, bài đang chạy không bị ảnh hưởng; signal đã huỷ thì từ chối ngay', async () => {
+    host = new SolverWorkerHost({ workerFile: FAKE, poolSize: 1 });
+    const slow = host.run({ mode: 'sleep', ms: 150 }, 5000);
+    const controller = new AbortController();
+    const waiting = host.run({ mode: 'echo' }, 5000, 'normal', controller.signal);
+    controller.abort();
+    await expect(waiting).rejects.toBeInstanceOf(SolverWorkerCancelledError);
+    expect(host.stats().queued).toBe(0);
+    await expect(slow).resolves.toMatchObject({ status: 'success' });
+    await expect(
+      host.run({ mode: 'echo' }, 5000, 'normal', controller.signal),
+    ).rejects.toBeInstanceOf(SolverWorkerCancelledError);
   });
 
   it('timeout tính từ lúc gọi, gồm cả thời gian chờ hàng đợi', async () => {

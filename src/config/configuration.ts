@@ -36,6 +36,9 @@ export interface AppConfig {
   solver: {
     /** Trần cho CẢ 1 lần gọi solver (giây): chờ hàng đợi + chạy trong worker. */
     timeoutSeconds: number;
+    /** (30/11/2026) Số lượt tính tối đa được CHỜ trong hàng đợi (không kể lượt đang chạy) - đủ thì từ chối lượt
+     *  KHSX bấm mới, tránh xếp hàng vô hạn trên máy chủ yếu (Render free 512 MB). */
+    maxQueued: number;
     /** HiGHS WASM trong worker thread - xem solver-ts/solver-worker-host.ts. */
     ts: {
       /** số worker thread chạy song song (1 = đúng "1 lượt giải tại 1 thời điểm") */
@@ -83,6 +86,7 @@ export default (): AppConfig => ({
   },
   solver: {
     timeoutSeconds: parseInt(process.env.SOLVER_TIMEOUT_SECONDS ?? '300', 10),
+    maxQueued: parseInt(process.env.SOLVER_MAX_QUEUED ?? '3', 10),
     ts: {
       workers: parseInt(process.env.SOLVER_TS_WORKERS ?? '1', 10),
       heapMb: parseInt(process.env.SOLVER_TS_HEAP_MB ?? '0', 10),

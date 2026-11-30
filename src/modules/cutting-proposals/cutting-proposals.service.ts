@@ -1,10 +1,13 @@
 import {
   BadRequestException,
   ConflictException,
+  HttpException,
+  HttpStatus,
   Inject,
   Injectable,
   Logger,
   NotFoundException,
+  OnModuleInit,
   Optional,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
@@ -109,6 +112,12 @@ import { normalizeSegmentSteps } from '../../common/utils/segment-code.util';
 import { checkMergeRules, ownSteelDeadlineOf, skuLabel } from '../../common/utils/merge-rules.util';
 
 const SYSTEM_CONFIG_ID = 1;
+
+/** (30/11/2026) Số đoạn mỗi câu createMany lúc lưu kết quả (3 cột/dòng, dưới trần 32767 tham số của Postgres). */
+const SEGMENT_INSERT_CHUNK = 5_000;
+/** (30/11/2026) Lý do ghi vào errorMessage khi KHSX huỷ / máy chủ khởi động lại giữa lúc tính (không có trạng thái CANCELLED). */
+export const SOLVE_CANCELLED_MESSAGE = 'Đã huỷ';
+export const SOLVE_INTERRUPTED_MESSAGE = 'Máy chủ khởi động lại trong lúc tính';
 
 /**
  * Xác minh chính xác "hao hụt khi cắt riêng" trên màn Tối ưu cắt sắt (verifyExactStandaloneWaste,
@@ -474,7 +483,7 @@ type CuttingProposalDetail = Prisma.CuttingProposalGetPayload<{ include: typeof 
  * dừng lại chờ ai. Cũng dùng lại cho nút "Tính lại" thủ công (có Idempotency-Key).
  */
 @Injectable()
-export class CuttingProposalsService {
+export class CuttingProposalsService implements OnModuleInit {
   private readonly logger = new Logger(CuttingProposalsService.name);
 
   /** Đuôi hàng đợi FIFO cho MỌI lượt gọi solver thật (xem enqueueSolverRun) - CHỈ 1 lượt giải
@@ -492,6 +501,14 @@ export class CuttingProposalsService {
    * dòng ~1125) - hàng đợi này chỉ đổi TỐC ĐỘ/thứ tự hoàn thành, không phải lưới an toàn dữ liệu.
    */
   private solveQueueTail: Promise<void> = Promise.resolve();
+
+  /** (30/11/2026) Id phương án đang CHỜ trong hàng đợi (đã xếp, chưa tới lượt) - để giới hạn hàng đợi, huỷ lượt chờ và
+   *  để màn "Kết quả đã tính" không coi lượt chờ lâu là "Nghi treo". Chỉ đúng trong 1 tiến trình (BE 1 instance). */
+  private readonly queuedSolveIds = new Set<string>();
+  /** (30/11/2026) Lượt đang chạy -> bộ huỷ (nút "Huỷ lượt tính" terminate worker giải). */
+  private readonly runningSolves = new Map<string, AbortController>();
+  /** (30/11/2026) Chỗ đã giữ trong hàng đợi cho lượt đang tạo dòng DB (chưa kịp xếp) - chống 2 lần bấm cùng lúc lọt trần. */
+  private solveQueueReservations = 0;
 
   constructor(
     @Inject(PRISMA_SERVICE) private readonly prisma: PrismaServiceType,
@@ -531,13 +548,98 @@ export class CuttingProposalsService {
     onComplete?: () => void | Promise<void>,
     preInvoice = false,
   ): Promise<void> {
+    const key = proposalId.toString();
+    this.queuedSolveIds.add(key);
     const run = this.solveQueueTail
       .catch(() => undefined)
-      .then(() =>
-        this.runSolverAndSave(proposalId, buildJob, requestedById, onComplete, preInvoice),
-      );
+      .then(async () => {
+        // (30/11/2026) Tới lượt: chuyển từ "chờ" sang "đang chạy", gắn bộ huỷ cho nút "Huỷ lượt tính".
+        this.queuedSolveIds.delete(key);
+        // Tới lượt mà phương án không còn CALCULATING (KHSX đã huỷ lúc còn chờ, hoặc bị thay thế) thì bỏ qua, không tốn
+        // 1 lượt giải. onComplete vẫn chạy ("xong" = không còn gì đang chờ, cùng nghĩa trong runSolverAndSave).
+        if (!(await this.isStillCalculating(proposalId))) {
+          this.logger.warn(
+            `Cutting proposal ${proposalId}: không còn CALCULATING khi tới lượt - bỏ qua`,
+          );
+          if (onComplete) {
+            try {
+              await onComplete();
+            } catch (error) {
+              this.logger.error(
+                `onComplete sau cutting proposal ${proposalId} thất bại: ${(error as Error).message}`,
+              );
+            }
+          }
+          return;
+        }
+        const controller = new AbortController();
+        this.runningSolves.set(key, controller);
+        try {
+          await this.runSolverAndSave(
+            proposalId,
+            buildJob,
+            requestedById,
+            onComplete,
+            preInvoice,
+            controller.signal,
+          );
+        } finally {
+          this.runningSolves.delete(key);
+        }
+      });
     this.solveQueueTail = run.catch(() => undefined);
     return run;
+  }
+
+  /** (30/11/2026) Đọc lại trạng thái lúc tới lượt. Lỗi đọc = cứ chạy như cũ (saveSuccess/saveFailure vẫn có chốt CALCULATING). */
+  private async isStillCalculating(proposalId: bigint): Promise<boolean> {
+    try {
+      const row = await this.prisma.cuttingProposal.findUnique({
+        where: { id: proposalId },
+        select: { status: true },
+      });
+      return !row || row.status === CuttingProposalStatus.CALCULATING;
+    } catch {
+      return true;
+    }
+  }
+
+  /** (30/11/2026) Phương án đang chờ/đang chạy trong hàng đợi của CHÍNH tiến trình này (không phải thẻ mồ côi). */
+  private isSolveActive(proposalId: bigint): boolean {
+    const key = proposalId.toString();
+    return this.queuedSolveIds.has(key) || this.runningSolves.has(key);
+  }
+
+  /** (30/11/2026) Vị trí chờ (1 = kế tiếp) của lượt đang chờ; null nếu không chờ. Set giữ thứ tự thêm = thứ tự xếp hàng. */
+  private solveQueuePosition(proposalId: bigint): number | null {
+    const key = proposalId.toString();
+    if (!this.queuedSolveIds.has(key)) return null;
+    return [...this.queuedSolveIds].indexOf(key) + 1;
+  }
+
+  /**
+   * (30/11/2026) Giữ 1 chỗ trong hàng đợi trước khi tạo dòng CALCULATING; đầy thì 429. Trước đây hàng đợi không giới hạn:
+   * tester bấm nhiều lượt MC Tự động trên Render free, các lượt sau treo hàng giờ rồi bị "Nghi treo". Trả hàm nhả chỗ -
+   * gọi sau khi đã xếp lượt (hoặc khi lỗi). Chỉ áp cho lượt người bấm (KHSX/Tính lại), KHÔNG cho lượt tự động lúc Sếp duyệt.
+   */
+  private reserveSolverQueueSlot(): () => void {
+    const maxQueued = this.configService.get('solver.maxQueued', { infer: true }) ?? 3;
+    const waiting = this.queuedSolveIds.size + this.solveQueueReservations;
+    const busy = waiting + this.runningSolves.size > 0;
+    if (busy && waiting >= maxQueued) {
+      throw new HttpException(
+        `Máy chủ đang tính ${this.runningSolves.size} lượt và có ${waiting} lượt chờ (tối đa ${maxQueued} lượt chờ) - ` +
+          'chờ các lượt đang tính xong (hoặc huỷ bớt ở "Kết quả đã tính") rồi bấm Tính lại.',
+        HttpStatus.TOO_MANY_REQUESTS,
+      );
+    }
+    this.solveQueueReservations += 1;
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      this.solveQueueReservations -= 1;
+    };
   }
 
   /**
@@ -576,6 +678,8 @@ export class CuttingProposalsService {
        *  xong, thay vì bắn song song và làm Mua hàng thấy phiếu xuất hiện rải rác không đồng bộ
        *  (2026-08-24, xem ProductionInvoicesService.approveItem()). */
       onComplete?: () => void | Promise<void>;
+      /** (30/11/2026) true = lượt người bấm (route Tính lại) - chịu giới hạn hàng đợi SOLVER_MAX_QUEUED. */
+      enforceQueueLimit?: boolean;
     } = {},
   ): Promise<CuttingProposalResponseDto> {
     if (options.idempotencyKey) {
@@ -588,11 +692,21 @@ export class CuttingProposalsService {
       }
     }
 
-    const { proposal, replayed } = await this.createProposalIdempotent({
-      productionOrderId,
-      idempotencyKey: options.idempotencyKey,
-      requestedById: options.requestedById,
-    });
+    const releaseSlot = options.enforceQueueLimit ? this.reserveSolverQueueSlot() : undefined;
+    let createdResult: Awaited<ReturnType<CuttingProposalsService['createProposalIdempotent']>>;
+    try {
+      createdResult = await this.createProposalIdempotent({
+        productionOrderId,
+        idempotencyKey: options.idempotencyKey,
+        requestedById: options.requestedById,
+      });
+    } catch (e) {
+      releaseSlot?.();
+      throw e;
+    }
+    // (30/11/2026) Nhả chỗ giữ ngay trước khi xếp lượt (đồng bộ, không có await xen giữa) - id đã vào hàng đợi.
+    releaseSlot?.();
+    const { proposal, replayed } = createdResult;
     if (replayed) return this.toResponseDto(proposal);
     this.invalidateBatchContext();
 
@@ -626,6 +740,8 @@ export class CuttingProposalsService {
       idempotencyKey?: string;
       requestedById?: string;
       onComplete?: () => void | Promise<void>;
+      /** (30/11/2026) xem requestForOrder. */
+      enforceQueueLimit?: boolean;
     } = {},
   ): Promise<CuttingProposalResponseDto> {
     // L2 (2026-08-26): CHỈ PI gộp mới được lập kế hoạch cắt ở cấp cả cụm. PI thường lập kế hoạch
@@ -667,11 +783,21 @@ export class CuttingProposalsService {
       }
     }
 
-    const { proposal, replayed } = await this.createProposalIdempotent({
-      productionInvoiceId,
-      idempotencyKey: options.idempotencyKey,
-      requestedById: options.requestedById,
-    });
+    const releaseSlot = options.enforceQueueLimit ? this.reserveSolverQueueSlot() : undefined;
+    let createdResult: Awaited<ReturnType<CuttingProposalsService['createProposalIdempotent']>>;
+    try {
+      createdResult = await this.createProposalIdempotent({
+        productionInvoiceId,
+        idempotencyKey: options.idempotencyKey,
+        requestedById: options.requestedById,
+      });
+    } catch (e) {
+      releaseSlot?.();
+      throw e;
+    }
+    // (30/11/2026) Nhả chỗ giữ ngay trước khi xếp lượt (đồng bộ, không có await xen giữa) - id đã vào hàng đợi.
+    releaseSlot?.();
+    const { proposal, replayed } = createdResult;
     if (replayed) return this.toResponseDto(proposal);
     this.invalidateBatchContext();
 
@@ -744,7 +870,9 @@ export class CuttingProposalsService {
     }
     const timeoutSeconds = this.configService.get('solver.timeoutSeconds', { infer: true });
 
-    const created = await this.prisma.$transaction(async (tx) => {
+    // (30/11/2026) Hàng đợi đầy thì từ chối TRƯỚC khi tạo dòng CALCULATING (xem reserveSolverQueueSlot).
+    const releaseSlot = this.reserveSolverQueueSlot();
+    const createdTx = this.prisma.$transaction(async (tx) => {
       // Khoá theo TỪNG SKU (thứ tự id tăng dần, tránh deadlock): 2 lượt bấm Tính gần như đồng thời
       // trên tổ hợp chồng nhau xếp hàng, lượt sau thấy đúng kết quả của lượt trước.
       for (const id of itemIds) {
@@ -879,10 +1007,12 @@ export class CuttingProposalsService {
         },
         select: { id: true, status: true, requestedAt: true, hasInfeasibleLine: true },
       });
+      // (30/11/2026) Lượt đang chờ/chạy trong hàng đợi của tiến trình này luôn tính là đang chạy dù đã chờ quá mốc timeout.
       const running = previous.find(
         (pr) =>
           pr.status === CuttingProposalStatus.CALCULATING &&
-          Date.now() - pr.requestedAt.getTime() <= (timeoutSeconds + 60) * 1000,
+          (this.isSolveActive(pr.id) ||
+            Date.now() - pr.requestedAt.getTime() <= (timeoutSeconds + 60) * 1000),
       );
       if (running) {
         throw new ConflictException(
@@ -931,6 +1061,10 @@ export class CuttingProposalsService {
         include: LIST_INCLUDE,
       });
     });
+    const created = await createdTx.catch((error: unknown) => {
+      releaseSlot();
+      throw error;
+    });
 
     this.invalidateBatchContext();
     void this.enqueueSolverRun(
@@ -946,6 +1080,8 @@ export class CuttingProposalsService {
         }`,
       );
     });
+    // Id đã vào hàng đợi (enqueueSolverRun đồng bộ) -> nhả chỗ giữ.
+    releaseSlot();
 
     return this.toResponseDto(created);
   }
@@ -967,7 +1103,10 @@ export class CuttingProposalsService {
   }
 
   /** CALCULATING quá mốc timeout HTTP gọi solver + 60 s: không tiến trình BE nào còn chờ kết quả ("Nghi treo"). */
-  private isCalculatingStale(requestedAt: Date): boolean {
+  private isCalculatingStale(requestedAt: Date, proposalId?: bigint): boolean {
+    // (30/11/2026) Còn chờ/chạy trong hàng đợi của tiến trình này thì KHÔNG treo, dù chờ lâu hơn mốc timeout (hàng đợi
+    // nhiều lượt). Mốc thời gian chỉ còn áp cho thẻ mồ côi (không tiến trình nào giữ).
+    if (proposalId != null && this.isSolveActive(proposalId)) return false;
     const timeoutSeconds = this.configService.get('solver.timeoutSeconds', { infer: true });
     return Date.now() - requestedAt.getTime() > (timeoutSeconds + 60) * 1000;
   }
@@ -998,11 +1137,13 @@ export class CuttingProposalsService {
     }
     // CS4 19/11: CALCULATING quá hạn ("Nghi treo" - BE dừng giữa lúc giải) xoá được như DRAFT/FAILED. Trước đây từ chối
     // mọi CALCULATING nên thẻ ma nằm mãi khi SKU đã được gom sang lượt khác (Tính lại cũng 409).
+    // (30/11/2026) Thẻ mồ côi (CALCULATING mà không nằm trong hàng đợi của tiến trình này) xoá được ngay, không chờ quá hạn.
     const staleCalculating =
-      proposal.status === CuttingProposalStatus.CALCULATING &&
-      this.isCalculatingStale(proposal.requestedAt);
+      proposal.status === CuttingProposalStatus.CALCULATING && !this.isSolveActive(proposal.id);
     if (proposal.status === CuttingProposalStatus.CALCULATING && !staleCalculating) {
-      throw new ConflictException('Đợt này đang tính - đợi tính xong rồi mới xoá được');
+      throw new ConflictException(
+        'Đợt này đang tính - bấm "Huỷ lượt tính" trước (hoặc đợi tính xong) rồi mới xoá được',
+      );
     }
     if (
       !staleCalculating &&
@@ -1032,6 +1173,106 @@ export class CuttingProposalsService {
       if (this.segmentStock) await this.segmentStock.releaseProposalAllocations(tx, bigId);
     });
     this.invalidateBatchContext();
+  }
+
+  /**
+   * (30/11/2026) KHSX bấm "Huỷ lượt tính" ở "Kết quả đã tính" cho 1 lượt trước-PI đang CALCULATING. Không có trạng thái
+   * CANCELLED (không thêm migration): ghi FAILED + errorMessage "Đã huỷ". Lượt còn CHỜ: gỡ khỏi hàng đợi, khi tới lượt
+   * enqueueSolverRun thấy không còn CALCULATING thì bỏ qua. Lượt đang CHẠY: abort -> worker giải bị terminate, nhánh lỗi
+   * của runSolverAndSave trả đoạn dư đã giữ. Thẻ mồ côi (không tiến trình nào giữ): chỉ ghi FAILED + trả đoạn dư.
+   */
+  async cancelBatchSolve(id: string, actorUserId: string): Promise<void> {
+    const bigId = parseBigIntId(id);
+    const proposal = await this.prisma.cuttingProposal.findUnique({
+      where: { id: bigId },
+      select: { id: true, status: true, productionOrderId: true, productionInvoiceId: true },
+    });
+    if (!proposal) throw new NotFoundException(`Không tìm thấy phương án cắt ${id}`);
+    if (proposal.productionOrderId != null || proposal.productionInvoiceId != null) {
+      throw new ConflictException(
+        'Phương án này thuộc một lệnh sản xuất - không huỷ ở màn "Kết quả đã tính" được',
+      );
+    }
+    if (proposal.status !== CuttingProposalStatus.CALCULATING) {
+      throw new ConflictException('Lượt này không còn đang tính (đã xong hoặc đã huỷ) - tải lại');
+    }
+    const { count } = await this.prisma.cuttingProposal.updateMany({
+      where: {
+        id: bigId,
+        status: CuttingProposalStatus.CALCULATING,
+        productionOrderId: null,
+        productionInvoiceId: null,
+      },
+      data: {
+        status: CuttingProposalStatus.FAILED,
+        errorMessage: SOLVE_CANCELLED_MESSAGE,
+        completedAt: new Date(),
+      },
+    });
+    if (count !== 1) {
+      throw new ConflictException(
+        'Lượt này vừa tính xong hoặc vừa được dùng - tải lại rồi thử lại',
+      );
+    }
+    const key = bigId.toString();
+    this.queuedSolveIds.delete(key);
+    const running = this.runningSolves.get(key);
+    if (running) {
+      running.abort();
+    } else {
+      await this.releaseProposalHoldsSafe(bigId);
+    }
+    this.logger.log(
+      `Phương án cắt ${id}: KHSX ${actorUserId} huỷ lượt tính (${running ? 'đang chạy' : 'chờ/mồ côi'})`,
+    );
+    this.publishRealtime('CUTTING_PROPOSAL', bigId, 'FINISHED', actorUserId);
+  }
+
+  /**
+   * (30/11/2026) Khởi động lại (Render free tự restart khi tràn RAM/deploy) thì hàng đợi trong bộ nhớ mất hết - mọi phương
+   * án còn CALCULATING là mồ côi, trước đây nằm "Đang tính" mãi tới khi quá mốc timeout. Đánh FAILED có lý do + báo người
+   * bấm Tính (lượt trước-PI). Chạy nền, lỗi chỉ log - không chặn khởi động. Bỏ qua khi NODE_ENV=test.
+   * Giả định BE chạy 1 instance (render.yaml) - nhiều instance dùng chung DB thì instance mới khởi động sẽ đánh FAILED lượt
+   * instance khác đang chạy.
+   */
+  onModuleInit(): void {
+    if (process.env.NODE_ENV === 'test') return;
+    // 30/11/2026: chỉ máy chủ chính (render.yaml đặt SOLVER_RECOVER_ON_BOOT=true) dọn lượt mồ côi lúc khởi động. BE chạy ở máy dev /
+    // script dựng AppModule trỏ vào DB chung mà dọn thì đánh FAILED nhầm lượt Render đang tính thật.
+    if ((process.env.SOLVER_RECOVER_ON_BOOT ?? '').trim().toLowerCase() !== 'true') return;
+    void this.failInterruptedSolves().catch((error: unknown) => {
+      this.logger.error(
+        `Không dọn được phương án cắt CALCULATING sau khởi động: ${(error as Error).message}`,
+      );
+    });
+  }
+
+  private async failInterruptedSolves(): Promise<void> {
+    const orphans = await this.prisma.cuttingProposal.findMany({
+      where: { status: CuttingProposalStatus.CALCULATING },
+      select: { id: true, requestedById: true, _count: { select: { items: true } } },
+    });
+    if (orphans.length === 0) return;
+    const ids = orphans.map((o) => o.id);
+    await this.prisma.cuttingProposal.updateMany({
+      where: { id: { in: ids }, status: CuttingProposalStatus.CALCULATING },
+      data: {
+        status: CuttingProposalStatus.FAILED,
+        errorMessage: SOLVE_INTERRUPTED_MESSAGE,
+        completedAt: new Date(),
+      },
+    });
+    this.logger.warn(
+      `Khởi động lại: ${ids.length} phương án cắt CALCULATING -> FAILED (${ids.join(', ')})`,
+    );
+    for (const o of orphans) {
+      await this.releaseProposalHoldsSafe(o.id);
+      this.publishRealtime('CUTTING_PROPOSAL', o.id, 'FINISHED', null);
+      // Chỉ lượt trước-PI mới báo người bấm (cùng runSolverAndSave); notifySolveFinished tự nuốt lỗi.
+      if (o._count.items > 0 && o.requestedById) {
+        await this.notifySolveFinished(o.id, o.requestedById, `lượt tính #${o.id}`);
+      }
+    }
   }
 
   /**
@@ -3414,6 +3655,8 @@ export class CuttingProposalsService {
      *  + báo người bấm Tính, KHÔNG tự duyệt - giữ chỗ tồn/đề xuất mua chỉ xảy ra khi Sếp duyệt PI
      *  (xem ProductionInvoicesService.approveItem/approveBatch gọi approve()). */
     preInvoice = false,
+    /** (30/11/2026) Bộ huỷ của nút "Huỷ lượt tính" (xem enqueueSolverRun/cancelBatchSolve). */
+    signal?: AbortSignal,
   ): Promise<void> {
     let poNumber: string | undefined;
     let batchLabel = '—';
@@ -3657,7 +3900,11 @@ export class CuttingProposalsService {
       });
 
       const callSolver = (body: typeof baseRequestBody & { auto_scan: boolean }) =>
-        this.solverClient.propose<SolverProposeResponse>(body, timeoutSeconds * 1000);
+        signal
+          ? this.solverClient.propose<SolverProposeResponse>(body, timeoutSeconds * 1000, {
+              signal,
+            })
+          : this.solverClient.propose<SolverProposeResponse>(body, timeoutSeconds * 1000);
 
       // auto_scan = `allowCustomLength` (KHSX đề nghị riêng cho đợt này và Sếp đã duyệt, hoặc mặc
       // định SystemConfig khi KHSX không chọn - 2026-09-14, xem comment ở trên; trước đây LUÔN
@@ -3764,10 +4011,13 @@ export class CuttingProposalsService {
       // 2026-09-26 (người dùng chốt): solver lỗi/timeout cũng KHÔNG còn báo QLSX (trước đây là
       // CUTTING_PROPOSAL_CALCULATION_FAILED) - cùng lý do trên. saveFailure() vẫn lưu FAILED +
       // errorMessage vào chính CuttingProposal, và extractErrorMessage() vẫn được dùng ở đó.
+      // (30/11/2026) KHSX đã huỷ: cancelBatchSolve đã ghi FAILED "Đã huỷ" (saveFailure chỉ ghi khi còn CALCULATING nên
+      // không đè) - không báo "tính lỗi" cho chính người vừa bấm huỷ.
+      const cancelled = signal?.aborted === true;
       await this.saveFailure(proposalId, error);
       // Nghiệp vụ 26/11 câu 4: lượt tính lỗi không dùng được - trả đoạn dư đã giữ lúc tính.
       await this.releaseProposalHoldsSafe(proposalId);
-      if (preInvoice) {
+      if (preInvoice && !cancelled) {
         await this.notifySolveFinished(proposalId, requestedById, batchLabel);
       }
     } finally {
@@ -5731,35 +5981,59 @@ export class CuttingProposalsService {
             },
           });
 
-          for (const [index, pattern] of (item.cutting_patterns ?? []).entries()) {
-            const createdPattern = await tx.cuttingProposalPattern.create({
-              data: {
-                lineId: line.id,
-                patternIndex: pattern.pattern_id ?? index,
-                barCount: pattern.bars,
-                // CS2 (20/11): chiều dài cây của TỪNG kiểu cắt (cây lẻ trong kho khác chiều dài mua của dòng).
-                stockLengthMm: pattern.stock_length ?? null,
-                wastePerBarMm: pattern.waste_per_bar,
-                // { "<hệ số>": số bó, "1": số cây cắt tay } - chỉ MC Tự động; undefined (không phải null)
-                // với MC Laser để Prisma bỏ qua cột Json?.
-                bundles: pattern.bundles ?? undefined,
-              },
-            });
-
+          // (30/11/2026) Ghi hàng loạt thay vì create() từng kiểu cắt / từng đoạn: MC Tự động ra hàng trăm kiểu cắt x
+          // nhiều đoạn = hàng nghìn lượt khứ hồi DB trong 1 transaction, trên Render free vượt 30 s ("expired
+          // transaction" ở cuttingProposalPatternSegment.create). Giữ đúng cột/giá trị/thứ tự như trước.
+          const patterns = item.cutting_patterns ?? [];
+          if (patterns.length === 0) continue;
+          const createdPatterns = await tx.cuttingProposalPattern.createManyAndReturn({
+            data: patterns.map((pattern, index) => ({
+              lineId: line.id,
+              patternIndex: pattern.pattern_id ?? index,
+              barCount: pattern.bars,
+              // CS2 (20/11): chiều dài cây của TỪNG kiểu cắt (cây lẻ trong kho khác chiều dài mua của dòng).
+              stockLengthMm: pattern.stock_length ?? null,
+              wastePerBarMm: pattern.waste_per_bar,
+              // { "<hệ số>": số bó, "1": số cây cắt tay } - chỉ MC Tự động; undefined (không phải null)
+              // với MC Laser để Prisma bỏ qua cột Json?.
+              bundles: pattern.bundles ?? undefined,
+            })),
+            select: { id: true },
+          });
+          // 1 câu INSERT nhiều dòng: id (sequence) cấp theo đúng thứ tự VALUES - sắp id tăng dần để ghép lại với
+          // `patterns` theo vị trí, không dựa vào thứ tự RETURNING (SQL không cam kết).
+          const patternIds = createdPatterns
+            .map((p) => p.id)
+            .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+          if (patternIds.length !== patterns.length) {
+            throw new Error(
+              `Lưu kiểu cắt lệch số dòng (${patternIds.length}/${patterns.length}) - phương án ${proposalId}`,
+            );
+          }
+          const segmentRows: Prisma.CuttingProposalPatternSegmentCreateManyInput[] = [];
+          for (const [index, pattern] of patterns.entries()) {
             for (const segment of pattern.pieces_breakdown ?? []) {
               const segmentSpecId = segmentSpecLookup.get(`${item.material}:${segment.size}`);
               if (!segmentSpecId) {
                 continue; // shouldn't happen - solver only ever echoes sizes we sent it
               }
-              await tx.cuttingProposalPatternSegment.create({
-                data: { patternId: createdPattern.id, segmentSpecId, countPerBar: segment.count },
+              segmentRows.push({
+                patternId: patternIds[index],
+                segmentSpecId,
+                countPerBar: segment.count,
               });
             }
+          }
+          for (let i = 0; i < segmentRows.length; i += SEGMENT_INSERT_CHUNK) {
+            await tx.cuttingProposalPatternSegment.createMany({
+              data: segmentRows.slice(i, i + SEGMENT_INSERT_CHUNK),
+            });
           }
         }
         return true;
       },
-      { timeout: 30_000 },
+      // (30/11/2026) 30 s -> 120 s: lượt lớn trên DB chậm (Render free) vẫn lưu được; maxWait 10 s chờ lấy kết nối.
+      { timeout: 120_000, maxWait: 10_000 },
     );
     if (!saved) {
       this.logger.warn(
@@ -5832,16 +6106,26 @@ export class CuttingProposalsService {
     // computeDisplayStatus() thì phải đổi theo ở đây (test so 2 cách trên cùng bộ dữ liệu).
     const now = Date.now();
     const timeoutSeconds = this.configService.get('solver.timeoutSeconds', { infer: true });
+    const activeIds = [...this.queuedSolveIds, ...this.runningSolves.keys()].map((id) =>
+      BigInt(id),
+    );
     return this.prisma.cuttingProposal.count({
       where: {
         // Lượt tính trước PI là việc của KHSX (thông báo riêng), không phải "việc chờ QLSX".
         NOT: { items: { some: {} } },
         OR: [
-          { status: CuttingProposalStatus.FAILED },
+          // (30/11/2026) Lượt KHSX tự huỷ (errorMessage = SOLVE_CANCELLED_MESSAGE) là CANCELLED, không phải việc cần xử lý.
+          // Prisma `not` loại cả NULL nên giữ riêng nhánh errorMessage null.
+          {
+            status: CuttingProposalStatus.FAILED,
+            OR: [{ errorMessage: null }, { errorMessage: { not: SOLVE_CANCELLED_MESSAGE } }],
+          },
           // Nghi treo: tính quá hạn gọi solver + biên an toàn.
           {
             status: CuttingProposalStatus.CALCULATING,
             requestedAt: { lt: new Date(now - (timeoutSeconds + 60) * 1000) },
+            // (30/11/2026) Trừ lượt còn chờ/chạy trong hàng đợi - cùng isCalculatingStale().
+            ...(activeIds.length > 0 ? { id: { notIn: activeIds } } : {}),
           },
           {
             status: CuttingProposalStatus.DRAFT,
@@ -5868,6 +6152,8 @@ export class CuttingProposalsService {
    * Xem CuttingProposalDisplayStatus (dto) cho định nghĩa từng nhánh.
    */
   private computeDisplayStatus(proposal: {
+    /** (30/11/2026) để biết lượt còn trong hàng đợi (không "Nghi treo"); thiếu = chỉ xét mốc thời gian như cũ. */
+    id?: bigint;
     status: CuttingProposalStatus;
     hasInfeasibleLine: boolean;
     hasOverThreshold: boolean;
@@ -5884,7 +6170,7 @@ export class CuttingProposalsService {
       // TTL neo vào chính cấu hình timeout HTTP client gọi solver (`solver.timeoutSeconds`) +
       // biên an toàn - đó CHÍNH XÁC là mốc mà không tiến trình BE nào còn có thể đang thật sự chờ
       // solver trả lời, nên không cần cron riêng: tính lại mỗi lần map response là đủ.
-      if (this.isCalculatingStale(proposal.requestedAt)) {
+      if (this.isCalculatingStale(proposal.requestedAt, proposal.id)) {
         return {
           displayStatus: 'NEEDS_ACTION',
           displayReason:
@@ -5897,6 +6183,10 @@ export class CuttingProposalsService {
       return { displayStatus: 'SUPERSEDED', displayReason: null };
     }
     if (proposal.status === CuttingProposalStatus.FAILED) {
+      // (30/11/2026) KHSX tự huỷ lượt tính: trạng thái trung tính, không phải lỗi solver / "cần xử lý".
+      if (proposal.errorMessage === SOLVE_CANCELLED_MESSAGE) {
+        return { displayStatus: 'CANCELLED', displayReason: null };
+      }
       return {
         displayStatus: 'NEEDS_ACTION',
         displayReason: proposal.errorMessage ?? 'Lỗi kỹ thuật khi tính - xem chi tiết',
@@ -6021,6 +6311,10 @@ export class CuttingProposalsService {
       status: proposal.status,
       displayStatus,
       displayReason,
+      queuePosition:
+        proposal.status === CuttingProposalStatus.CALCULATING
+          ? this.solveQueuePosition(proposal.id)
+          : null,
       totalBarsAll: proposal.totalBarsAll,
       totalWasteMm: proposal.totalWasteMm ? Number(proposal.totalWasteMm) : null,
       wastePercentage: proposal.wastePercentage ? Number(proposal.wastePercentage) : null,

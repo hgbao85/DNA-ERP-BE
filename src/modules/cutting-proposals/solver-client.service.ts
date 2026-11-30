@@ -12,7 +12,11 @@ import { ClsService } from 'nestjs-cls';
 import { AppClsStore } from '../../common/interfaces/cls-store.interface';
 import { AppConfig } from '../../config/configuration';
 import { ExternalApiHttpError } from '../external/external-api.service';
-import { SolverJobPriority, SolverWorkerHost } from './solver-ts/solver-worker-host';
+import {
+  SolverJobPriority,
+  SolverWorkerCancelledError,
+  SolverWorkerHost,
+} from './solver-ts/solver-worker-host';
 import { ProposeResponse } from './solver-ts/types';
 
 /** Đệm trước khi hết thời gian chờ: bộ giải trả kết quả kịp, không bị ngắt giữa chừng. */
@@ -92,12 +96,13 @@ export class SolverClientService implements OnModuleInit, OnModuleDestroy {
   async propose<T>(
     body: unknown,
     timeoutMs: number,
-    opts: { priority?: SolverJobPriority } = {},
+    /** signal (30/11/2026): huỷ lượt giải - xem SolverWorkerHost.run. */
+    opts: { priority?: SolverJobPriority; signal?: AbortSignal } = {},
   ): Promise<T> {
     const timing = this.cls?.isActive() ? this.cls.get('timing') : undefined;
     const measuredAt = performance.now();
     try {
-      return await this.proposeInner<T>(body, timeoutMs, opts.priority ?? 'normal');
+      return await this.proposeInner<T>(body, timeoutMs, opts.priority ?? 'normal', opts.signal);
     } finally {
       // Đo cả khi lỗi/hết giờ: thời gian chờ + chạy bộ giải vẫn là thời gian request đã tốn.
       if (timing) {
@@ -111,14 +116,25 @@ export class SolverClientService implements OnModuleInit, OnModuleDestroy {
     body: unknown,
     timeoutMs: number,
     priority: SolverJobPriority,
+    signal?: AbortSignal,
   ): Promise<T> {
     if (!this.host) this.host = this.createWorkerHost();
     const startedAt = Date.now();
     let res: ProposeResponse;
     try {
-      res = await this.host.run(withDeadline(body, startedAt + timeoutMs), timeoutMs, priority);
+      res = await this.host.run(
+        withDeadline(body, startedAt + timeoutMs),
+        timeoutMs,
+        priority,
+        signal,
+      );
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
+      // (30/11/2026) KHSX tự huỷ: không phải lỗi máy chủ, giữ nguyên lỗi để nơi gọi nhận ra.
+      if (e instanceof SolverWorkerCancelledError) {
+        this.logger.warn(`Solver bị huỷ sau ${((Date.now() - startedAt) / 1000).toFixed(1)}s`);
+        throw e;
+      }
       this.logger.error(
         `Solver thất bại sau ${((Date.now() - startedAt) / 1000).toFixed(1)}s: ${msg}`,
       );
