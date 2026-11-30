@@ -90,6 +90,14 @@ export class SolverClientService implements OnModuleInit, OnModuleDestroy {
   }
 
   /**
+   * (30/11/2026) Bộ giải đang bận lượt giải chính thức: lượt chỉ-đọc ('low') gọi lúc này sẽ phải chờ tới khi lượt đó xong (có khi vài
+   * phút). Chưa có worker nào (chưa từng giải) = rảnh.
+   */
+  isBusyWithMainSolve(): boolean {
+    return this.host?.isBusyWithNormal() ?? false;
+  }
+
+  /**
    * Gọi solver với body (xem solver-ts/types.ts `ProposeRequest`). `timeoutMs` là trần cho CẢ lần gọi,
    * gồm cả thời gian chờ hàng đợi worker + chạy. `priority: 'low'` cho lượt chỉ-đọc (xếp sau lượt giải chính thức - C3 16/11).
    */

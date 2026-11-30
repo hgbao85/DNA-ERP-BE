@@ -135,6 +135,15 @@ export class SolverWorkerHost {
     };
   }
 
+  /**
+   * (30/11/2026) Bài 'low' mới vào lúc này có phải chờ một lượt giải chính ('normal') không: mọi worker đang chạy bài 'normal', hoặc
+   * còn bài 'normal' đang chờ (bài 'low' luôn xếp sau). Lượt chính có thể chạy vài phút - nơi gọi chỉ-đọc dùng để trả ngay thay vì treo.
+   */
+  isBusyWithNormal(): boolean {
+    if (this.queue.some((j) => j.priority === 'normal')) return true;
+    return this.slots.every((s) => s.job?.priority === 'normal');
+  }
+
   run(
     body: unknown,
     timeoutMs: number,

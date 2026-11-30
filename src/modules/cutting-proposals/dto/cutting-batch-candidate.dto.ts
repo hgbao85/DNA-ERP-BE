@@ -338,6 +338,8 @@ export class CuttingBatchFixOptionsDto {
   @Expose() @ApiPropertyOptional({ nullable: true }) addAllReason!: string | null;
   /// hết ngân sách thời gian trước khi tính xong mọi cách xử lý (phần còn thiếu để null)
   @Expose() @ApiProperty() incomplete!: boolean;
+  /// (30/11/2026) bộ giải đang bận lượt tính chính thức nên chỉ trả phần đã tính sẵn (incomplete=true) - FE bảo đợi rồi Tải lại
+  @Expose() @ApiProperty() solverBusy!: boolean;
 
   constructor(partial: Partial<CuttingBatchFixOptionsDto>) {
     Object.assign(this, partial);

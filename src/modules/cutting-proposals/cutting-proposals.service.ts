@@ -2136,6 +2136,11 @@ export class CuttingProposalsService implements OnModuleInit {
     // Phần ngân sách còn lại: MỖI lần gọi solver bị cắt theo số này (bài đang chạy cũng không được chờ quá ngân sách cả lượt).
     const remainingMs = () => FIX_OPTIONS_BUDGET_MS - (Date.now() - started);
     const overBudget = () => remainingMs() < EXACT_CHECK_MIN_CALL_MS;
+    // (30/11/2026) Bộ giải đang bận lượt tính chính thức (có khi vài phút): lượt chỉ-đọc gọi vào sẽ chờ hết ngân sách rồi vẫn trống -
+    // màn hình treo "Đang tìm cách xử lý…" cả phút. Bận thì chỉ dùng kết quả đã nhớ, trả ngay, báo solverBusy. Đã bận 1 lần trong
+    // lượt này thì giữ nguyên (không lúc tính lúc không).
+    let solverBusy = false;
+    const busyNow = () => (solverBusy ||= this.solverClient.isBusyWithMainSolve());
     const ctx = await this.loadBatchContextCached();
     const config =
       ctx?.config ??
@@ -2167,6 +2172,7 @@ export class CuttingProposalsService implements OnModuleInit {
       addAllItemIds: null,
       addAllReason: null,
       incomplete: false,
+      solverBusy: false,
     });
     if (!ctx || selected.length === 0) return empty;
 
@@ -2199,7 +2205,7 @@ export class CuttingProposalsService implements OnModuleInit {
       );
       const known = (await this.lookupExactChecks([key])).get(key);
       if (known) return known;
-      if (overBudget() || demand.size > EXACT_CHECK_DEEP_MAX_SIZES) return null;
+      if (busyNow() || overBudget() || demand.size > EXACT_CHECK_DEEP_MAX_SIZES) return null;
       const v = await this.verifyExactStandaloneWaste(
         materialId,
         demand,
@@ -2239,7 +2245,7 @@ export class CuttingProposalsService implements OnModuleInit {
       const cur = await exact(materialId, demand, stockLengths);
       const status: 'ok' | 'over' | 'unknown' =
         cur === null ? 'unknown' : cur.overThreshold ? 'over' : 'ok';
-      if (cur === null) incomplete = incomplete || overBudget();
+      if (cur === null) incomplete = incomplete || overBudget() || solverBusy;
       const row = new CuttingBatchFixMaterialDto({
         materialId: materialId.toString(),
         materialCode: material.code,
@@ -2299,7 +2305,7 @@ export class CuttingProposalsService implements OnModuleInit {
                 stockLengths,
               );
               if (!v) {
-                incomplete = incomplete || overBudget();
+                incomplete = incomplete || overBudget() || solverBusy;
                 continue;
               }
               const cand = new CuttingBatchFixAddDto({
@@ -2318,7 +2324,9 @@ export class CuttingProposalsService implements OnModuleInit {
             }
             row.addSuggestion = best;
             if (!best)
-              row.addReason = 'Bộ giải chưa kịp tính các cách gộp - bấm Tải lại để thử lại.';
+              row.addReason = solverBusy
+                ? 'Máy đang tính một lượt cắt chính thức - đợi lượt đó xong rồi bấm Tải lại.'
+                : 'Bộ giải chưa kịp tính các cách gộp - bấm Tải lại để thử lại.';
           }
         }
         // (2) không gộp: chế độ Bình thường tự đặt cây riêng
@@ -2344,7 +2352,9 @@ export class CuttingProposalsService implements OnModuleInit {
               time_limit_seconds: FIX_OPTIONS_SOLVER_TIME_LIMIT_SEC,
             },
             Math.min(FIX_OPTIONS_SOLVER_TIMEOUT_MS, remainingMs()),
+            busyNow(),
           );
+          if (p === null && solverBusy) incomplete = true;
           if (
             p?.feasible &&
             p.best_stock_length != null &&
@@ -2376,7 +2386,9 @@ export class CuttingProposalsService implements OnModuleInit {
               time_limit_seconds: FIX_OPTIONS_SOLVER_TIME_LIMIT_SEC,
             },
             Math.min(FIX_OPTIONS_SOLVER_TIMEOUT_MS, remainingMs()),
+            busyNow(),
           );
+          if (p === null && solverBusy) incomplete = true;
           if (p?.feasible) {
             row.urgent = new CuttingBatchFixResultDto({
               wastePct: p.waste_percentage ?? 0,
@@ -2415,6 +2427,8 @@ export class CuttingProposalsService implements OnModuleInit {
       addAllItemIds,
       addAllReason,
       incomplete,
+      // Bận nhưng mọi thứ đều có sẵn trong bộ nhớ thì không cần báo.
+      solverBusy: solverBusy && incomplete,
     });
   }
 
@@ -2426,10 +2440,13 @@ export class CuttingProposalsService implements OnModuleInit {
     body: Record<string, unknown>,
     /** Timeout HTTP của lần gọi - caller đã cắt theo phần còn lại của ngân sách (không nằm trong khoá nhớ vì không đổi kết quả). */
     timeoutMs: number = FIX_OPTIONS_SOLVER_TIMEOUT_MS,
+    /** (30/11/2026) Bộ giải đang bận lượt chính thức: chỉ trả kết quả đã nhớ, không xếp hàng chờ. */
+    cacheOnly = false,
   ): Promise<SolverProposeResponse['purchase_plan'][number] | null> {
     const key = `fix|${JSON.stringify([materialId.toString(), [...demand.entries()], stockLengths, body])}`;
     const hit = this.fixSolveCache.get(key);
     if (hit && Date.now() - hit.at < EXACT_CHECK_CACHE_TTL_MS) return hit.value;
+    if (cacheOnly) return null;
     try {
       const res = await this.solverClient.propose<SolverProposeResponse>(
         {

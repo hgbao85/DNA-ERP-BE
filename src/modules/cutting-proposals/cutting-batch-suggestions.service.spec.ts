@@ -99,7 +99,11 @@ describe('CuttingProposalsService.getBatchSuggestions', () => {
   /** propose() mặc định KHÔNG implementation (trả undefined) - đúng hành vi "chưa từng gọi solver"
    *  mà mọi test getBatchSuggestions/previewBatch cũ đã ngầm giả định. Test xác minh chính xác
    *  (2026-09-24) truyền `postMock` riêng để giả lập response solver thật. */
-  const build = (over: Record<string, unknown> = {}, postMock: jest.Mock = jest.fn()) => {
+  const build = (
+    over: Record<string, unknown> = {},
+    postMock: jest.Mock = jest.fn(),
+    isBusyWithMainSolve: () => boolean = () => false,
+  ) => {
     prisma = {
       systemConfig: { findUniqueOrThrow: jest.fn().mockResolvedValue(config) },
       productionInvoiceItem: { findMany: jest.fn().mockResolvedValue([]) },
@@ -121,7 +125,7 @@ describe('CuttingProposalsService.getBatchSuggestions', () => {
     const configStub = { get: jest.fn() } as unknown as ConfigService<AppConfig, true>;
     service = new CuttingProposalsService(
       prisma as unknown as PrismaServiceType,
-      { propose: postMock } as unknown as SolverClientService,
+      { propose: postMock, isBusyWithMainSolve } as unknown as SolverClientService,
       configStub,
       { reserve: jest.fn(), getAvailableQty: jest.fn() } as unknown as StockReservationsService,
       // getBatchSuggestions() không đụng tới thông báo - stub rỗng cho đủ tham số constructor.
@@ -698,6 +702,43 @@ describe('CuttingProposalsService.getBatchSuggestions', () => {
       } finally {
         nowSpy.mockRestore();
       }
+    });
+
+    // 30/11/2026: lượt tính chính thức đang chạy (có khi vài phút) - fix-options không xếp hàng chờ sau nó, trả ngay + solverBusy.
+    it('fix-options: bộ giải đang bận lượt chính thức -> không gọi solver, trả ngay, solverBusy + incomplete', async () => {
+      const postMock = fixSolver();
+      build(withWindow(10), postMock, () => true);
+      const res = await service.getBatchFixOptions({ productionInvoiceItemIds: ['1'] });
+      expect(postMock).not.toHaveBeenCalled();
+      expect(res).toMatchObject({ solverBusy: true, incomplete: true });
+      expect(res.materials[0]).toMatchObject({ materialId: '200', status: 'unknown' });
+    });
+
+    it('fix-options: bận giữa chừng -> phần đã tính giữ, phần sau dừng; đã có sẵn trong bộ nhớ thì vẫn trả đủ', async () => {
+      let busy = false;
+      const inner = fixSolver();
+      const postMock = jest.fn((body: Record<string, unknown>) => {
+        busy = true; // lượt chính thức chen vào ngay sau lần gọi đầu
+        return inner(body);
+      });
+      build(withWindow(10), postMock, () => busy);
+      const first = await service.getBatchFixOptions({ productionInvoiceItemIds: ['1'] });
+      expect(postMock).toHaveBeenCalledTimes(1);
+      expect(first.materials[0].status).toBe('over');
+      expect(first.materials[0].customLength).toBeNull();
+      expect(first).toMatchObject({ solverBusy: true, incomplete: true });
+
+      // Máy rảnh: tính đủ (và nhớ). Bận lại: lấy từ bộ nhớ, không báo bận vì không thiếu gì.
+      busy = false;
+      postMock.mockImplementation((body: Record<string, unknown>) => inner(body));
+      const full = await service.getBatchFixOptions({ productionInvoiceItemIds: ['1'] });
+      expect(full).toMatchObject({ solverBusy: false, incomplete: false });
+      busy = true;
+      postMock.mockClear();
+      const cached = await service.getBatchFixOptions({ productionInvoiceItemIds: ['1'] });
+      expect(postMock).not.toHaveBeenCalled();
+      expect(cached).toMatchObject({ solverBusy: false, incomplete: false });
+      expect(cached.materials[0].customLength).toEqual(full.materials[0].customLength);
     });
 
     it('fix-options: đợt đang chọn mốc cách 8 ngày (khung cài 7) không còn vi phạm luật gộp', async () => {
