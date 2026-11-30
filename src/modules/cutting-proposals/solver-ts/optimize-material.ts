@@ -222,6 +222,45 @@ export function repackTailSurplus(p: {
   return null;
 }
 
+/**
+ * Mức hữu ích của từng kiểu cắt theo bài nới lỏng (30/11/2026): min tổng chiều dài cây mua, mỗi cỡ cắt trong [nhu cầu, nhu cầu +
+ * dư]. Trả reduced cost (càng nhỏ càng đáng giữ; kiểu đang dùng trong nghiệm LP ≈ 0) hoặc null khi LP vô nghiệm / lỗi.
+ */
+export function lpReducedCosts(
+  highs: Highs,
+  patterns: Array<{ S_s: number; counts: number[] }>,
+  demands: number[],
+  maxSurplus: number,
+): number[] | null {
+  const n = demands.length;
+  const cols = patterns.map((_, p) => `x${p}`);
+  const lines = ['Minimize', ' obj: ' + patterns.map((p, i) => `${p.S_s} ${cols[i]}`).join(' + ')];
+  lines.push('Subject To');
+  for (let k = 0; k < n; k++) {
+    const terms = patterns.flatMap((p, i) =>
+      p.counts[k] > 0 ? [`${p.counts[k]} ${cols[i]}`] : [],
+    );
+    if (!terms.length) return null;
+    const expr = terms.join(' + ');
+    lines.push(
+      ` lo${k}: ${expr} >= ${demands[k]}`,
+      ` hi${k}: ${expr} <= ${demands[k] + maxSurplus}`,
+    );
+  }
+  lines.push('End');
+  try {
+    const sol = highs.solve(lines.join('\n'), { time_limit: 30, output_flag: false }) as {
+      Status: string;
+      Rows: Array<{ Dual: number }>;
+    };
+    if (sol.Status !== 'Optimal' || sol.Rows.length !== 2 * n) return null;
+    const y = demands.map((_, k) => sol.Rows[2 * k].Dual + sol.Rows[2 * k + 1].Dual);
+    return patterns.map((p) => p.S_s - p.counts.reduce((s, a, k) => s + a * y[k], 0));
+  } catch {
+    return null;
+  }
+}
+
 function rssMb(): number {
   return process.memoryUsage().rss / 1024 / 1024;
 }
@@ -430,9 +469,15 @@ export function optimizeMaterial(
   // mặt trong ít nhất 1 pattern (ensure_coverage) để IP không vô nghiệm oan.
   let patternsBeforeCap: number | null = null;
   if (maxIpPatterns > 0 && allPatterns.length > maxIpPatterns) {
+    // 30/11/2026 (V14 tủ I64): tập kiểu cắt bị CẮT CỤT (chạm trần liệt kê) thì kiểu ít phế nhất thường là kiểu nhồi đoạn ngắn - giữ
+    // 5.000 kiểu đó làm IP vô nghiệm oan dù cả tập có nghiệm. Khi đó xếp theo mức hữu ích từ bài nới lỏng (LP) trên CẢ tập; LP vô
+    // nghiệm/lỗi thì về xếp theo phế như cũ. Tập liệt kê đủ giữ nguyên cách cũ (đã đo, changelog 7.7).
+    const rc = patternsComplete ? null : lpReducedCosts(highs, allPatterns, demands, maxSurplus);
     const order = allPatterns
       .map((_, i) => i)
-      .sort((a, c) => allPatterns[a].waste - allPatterns[c].waste || a - c);
+      .sort(
+        (a, c) => (rc ? rc[a] - rc[c] : 0) || allPatterns[a].waste - allPatterns[c].waste || a - c,
+      );
     const keep = new Set<number>(order.slice(0, maxIpPatterns));
     // CS2: kiểu cắt trên cây lẻ thường hao hơn cây chuẩn nên dễ bị lọc hết - giữ lại một phần cho mỗi chiều dài cây lẻ.
     for (const [len] of cappedLengths) {

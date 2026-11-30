@@ -1,5 +1,10 @@
 import { getHighs, Highs } from './highs-solver';
-import { fillTailReserve, optimizeMaterial, repackTailSurplus } from './optimize-material';
+import {
+  fillTailReserve,
+  lpReducedCosts,
+  optimizeMaterial,
+  repackTailSurplus,
+} from './optimize-material';
 import { MAX_SIZES_PER_BAR } from './patterns';
 
 describe('optimizeMaterial', () => {
@@ -463,5 +468,33 @@ describe('optimizeMaterial', () => {
       })!;
       expect(out[0]).toBe(0);
     });
+  });
+});
+
+// 30/11/2026: chọn kiểu cắt đưa vào IP theo bài nới lỏng khi tập liệt kê bị cắt cụt.
+describe('lpReducedCosts', () => {
+  let highs: Highs;
+  beforeAll(async () => {
+    highs = await getHighs();
+  });
+  const S = 60000;
+  it('kiểu cần cho nghiệm ≈ 0; kiểu thừa (cùng cỡ, ít đoạn hơn) > 0', () => {
+    const rc = lpReducedCosts(
+      highs,
+      [
+        { S_s: S, counts: [10, 0] },
+        { S_s: S, counts: [0, 5] },
+        { S_s: S, counts: [4, 0] },
+      ],
+      [100, 50],
+      10,
+    );
+    expect(rc).not.toBeNull();
+    expect(Math.abs(rc![0])).toBeLessThan(1e-6);
+    expect(Math.abs(rc![1])).toBeLessThan(1e-6);
+    expect(rc![2]).toBeGreaterThan(0);
+  });
+  it('có cỡ không kiểu nào chứa -> null (về cách xếp cũ)', () => {
+    expect(lpReducedCosts(highs, [{ S_s: S, counts: [10, 0] }], [100, 50], 10)).toBeNull();
   });
 });

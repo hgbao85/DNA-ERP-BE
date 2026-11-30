@@ -27,6 +27,10 @@ export const FIXED_RETRY_FACTORS = [3, 6];
  */
 export const MAX_SCAN_TIMEOUT_STREAK = 3;
 
+/** Câu thêm vào lý do "không cắt được" khi tập kiểu cắt bị cắt cụt (30/11/2026). */
+export const PATTERNS_TRUNCATED_NOTE =
+  'Lưu ý: loại sắt này có quá nhiều kiểu cắt, máy chưa xét hết nên kết luận chưa chắc chắn - thử tăng thời gian chạy hoặc tách bớt cỡ đoạn (chia lệnh).';
+
 export interface OneMaterialOptions {
   minLen?: number;
   maxLen?: number;
@@ -348,6 +352,11 @@ function optimizeOneMaterialAtCap(
   };
   let timeouts: number[] = [...(opts.seedTimeouts ?? [])];
   let scanStoppedEarly = false;
+  // 30/11/2026: có lần giải vô nghiệm trên tập kiểu cắt bị CẮT CỤT (chạm trần liệt kê) thì kết luận "không cắt được" chưa chắc -
+  // nói rõ thay vì khẳng định "ràng buộc tồn kho quá chặt" (V14 tủ I64: báo vậy trong khi thật ra cắt được).
+  let truncated = false;
+  const noteTruncated = (r: OneMaterialResult) =>
+    truncated && !r.feasible ? { ...r, reason: `${r.reason} ${PATTERNS_TRUNCATED_NOTE}` } : r;
 
   // 1) Chấm từng chiều dài chuẩn (giai đoạn 'scan' bỏ qua: đã giải ở giai đoạn 'fixed' cùng trần)
   const fixedEvals: Eval[] = [];
@@ -360,6 +369,7 @@ function optimizeOneMaterialAtCap(
     if (r.feasible)
       fixedEvals.push({ length: L, bars: r.total_bars, waste_pct: r.waste_pct, result: r });
     else if (r.timed_out) timeouts.push(L);
+    else if (r.patterns_truncated) truncated = true;
   }
   // 1b) Hết giờ ≠ vô nghiệm: giải lại với ×3, ×6
   if (!fixedEvals.length && timeouts.length) {
@@ -412,20 +422,22 @@ function optimizeOneMaterialAtCap(
       };
     }
     if (opts.cheapFail) return cheapFail;
-    return noSolution(
-      highs,
-      sizes,
-      demands,
-      stockLengths,
-      trim,
-      kerf,
-      timeLimitSec,
-      maxSurplus,
-      maxWastePct,
-      false,
-      optimize,
-      opts.bundle,
-      tailInfo,
+    return noteTruncated(
+      noSolution(
+        highs,
+        sizes,
+        demands,
+        stockLengths,
+        trim,
+        kerf,
+        timeLimitSec,
+        maxSurplus,
+        maxWastePct,
+        false,
+        optimize,
+        opts.bundle,
+        tailInfo,
+      ),
     );
   } else {
     // Chỉ thử chiều dài bội 5 cm trong [min, max]; bước cấu hình làm tròn lên bội 5 cm (tối thiểu 5 cm).
@@ -452,6 +464,7 @@ function optimizeOneMaterialAtCap(
         maxSurplus,
       });
       timeoutStreak = !rr.feasible && rr.timed_out ? timeoutStreak + 1 : 0;
+      if (!rr.feasible && !rr.timed_out && rr.patterns_truncated) truncated = true;
       if (rr.feasible) {
         // % thấp nhất; hoà thì ít cây hơn; hoà nữa thì gần tâm hơn.
         if (
@@ -498,20 +511,22 @@ function optimizeOneMaterialAtCap(
         };
       }
       if (opts.cheapFail) return cheapFail;
-      return noSolution(
-        highs,
-        sizes,
-        demands,
-        stockLengths,
-        trim,
-        kerf,
-        timeLimitSec,
-        maxSurplus,
-        maxWastePct,
-        true,
-        optimize,
-        opts.bundle,
-        tailInfo,
+      return noteTruncated(
+        noSolution(
+          highs,
+          sizes,
+          demands,
+          stockLengths,
+          trim,
+          kerf,
+          timeLimitSec,
+          maxSurplus,
+          maxWastePct,
+          true,
+          optimize,
+          opts.bundle,
+          tailInfo,
+        ),
       );
     }
   }
