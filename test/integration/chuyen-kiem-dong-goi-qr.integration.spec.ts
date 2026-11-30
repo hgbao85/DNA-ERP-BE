@@ -225,6 +225,10 @@ describe('Chuyền kiểm + Đóng gói QR (integration, real Postgres)', () => 
         passedQty,
         reworkQty,
         scrapQty,
+        // Lượt 5: mảnh có đan làm lại > 0 phải tách loại lỗi - test cũ coi hết là lỗi khung.
+        ...(reworkQty > 0
+          ? { reworkFrameQty: reworkQty, reworkWeaveQty: 0, reworkBothQty: 0 }
+          : {}),
         ...(reason ? { defectReasonId: w.defectReasonId.toString(), photoUrl: PHOTO } : {}),
       },
       kcs,
@@ -292,7 +296,7 @@ describe('Chuyền kiểm + Đóng gói QR (integration, real Postgres)', () => 
         ),
       ),
     ).toMatch(/CK_DG_QR_ENABLED/);
-    // Bật công tắc: nhập tay cũng chặn theo số bộ đã qua chuyền kiểm (0).
+    // Bật công tắc: từ 28/11/2026 (đợt 2 câu 12) kho không nhập tay đóng gói nữa - chặn luôn.
     setFlag(true);
     expect(
       msg(
@@ -300,7 +304,7 @@ describe('Chuyền kiểm + Đóng gói QR (integration, real Postgres)', () => 
           pis.recordPackaging(world.piId.toString(), itemOf(world), { boxesPacked: 1 }, keeper),
         ),
       ),
-    ).toMatch(/đã qua KCS chuyền kiểm/);
+    ).toMatch(/không nhập tay đóng gói/);
   });
 
   it('bật công tắc: QLSX tạo điểm chuyền kiểm (bắt buộc kho Thành phẩm)', async () => {
@@ -368,7 +372,7 @@ describe('Chuyền kiểm + Đóng gói QR (integration, real Postgres)', () => 
     expect(again).toMatchObject({ replay: true, batch: { id: b1.batch.id } });
     // Còn 1 (6 − 5 chờ KCS).
     expect(msg(await err(reportCk(world, pieceA, 2)))).toMatch(/vượt số còn kiểm được \(1\)/);
-    // Nhập tay (kho) cũng thấy phần chờ KCS.
+    // Từ 28/11/2026 (đợt 2 câu 12): bật QR thì kho không nhập tay chuyền kiểm nữa.
     expect(
       msg(
         await err(
@@ -380,7 +384,7 @@ describe('Chuyền kiểm + Đóng gói QR (integration, real Postgres)', () => 
           ),
         ),
       ),
-    ).toMatch(/vượt quá số hiện có \(1\)/);
+    ).toMatch(/không nhập tay chuyền kiểm/);
     const b2 = await reportCk(world, pieceA, 1);
 
     // Chưa chấm: chưa tính "đã qua chuyền kiểm".
@@ -390,15 +394,49 @@ describe('Chuyền kiểm + Đóng gói QR (integration, real Postgres)', () => 
       )?.checkedQty,
     ).toBe(0);
 
-    // KCS: đạt 3 (báo đạt 4 -> lỗi thêm 1 cần nguyên nhân), làm lại 1, bỏ 1.
-    expect(msg(await err(grade(b1.batch.id, 3, 1, 1)))).toMatch(/nguyên nhân/);
+    // KCS: đạt 3 (báo đạt 4 -> lỗi thêm 1 cần nguyên nhân), làm lại 2 (câu 9a 25/11: không còn chấm bỏ).
+    expect(msg(await err(grade(b1.batch.id, 3, 1, 1, true)))).toMatch(/không còn chấm/);
+    expect(msg(await err(grade(b1.batch.id, 3, 2, 0)))).toMatch(/nguyên nhân/);
     expect(msg(await err(grade(b1.batch.id, 5, 0, 0)))).toMatch(/không được vượt/);
-    const graded = await grade(b1.batch.id, 3, 1, 1, true);
+    // Lượt 5 (30/11/2026): mảnh có đan, làm lại 2 -> phải ghi rõ lỗi khung / đan / cả hai, tổng = 2.
+    const withReason = { defectReasonId: w.defectReasonId.toString(), photoUrl: PHOTO };
+    const base5 = { passedQty: 3, reworkQty: 2, scrapQty: 0, ...withReason };
+    expect(msg(await err(ck.gradeBatch(b1.batch.id, base5, kcs)))).toMatch(/ghi rõ/);
+    expect(
+      msg(
+        await err(
+          ck.gradeBatch(
+            b1.batch.id,
+            { ...base5, reworkFrameQty: 1, reworkWeaveQty: 0, reworkBothQty: 0 },
+            kcs,
+          ),
+        ),
+      ),
+    ).toMatch(/phải bằng số làm lại/);
+    const graded = await ck.gradeBatch(
+      b1.batch.id,
+      { ...base5, reworkFrameQty: 1, reworkWeaveQty: 0, reworkBothQty: 1 },
+      kcs,
+    );
     expect(graded).toMatchObject({
       status: TransferCheckBatchStatus.KCS_DONE,
-      kcs: { passedQty: 3, reworkQty: 1, scrapQty: 1 },
+      pieceIsWoven: true,
+      kcs: {
+        passedQty: 3,
+        reworkQty: 2,
+        scrapQty: 0,
+        reworkFrameQty: 1,
+        reworkWeaveQty: 0,
+        reworkBothQty: 1,
+      },
     });
-    expect(msg(await err(grade(b1.batch.id, 3, 1, 1, true)))).toMatch(/đã được KCS/);
+    expect(
+      await h.prisma.transferCheckBatch.findUniqueOrThrow({
+        where: { id: BigInt(b1.batch.id) },
+        select: { kcsReworkFrameQty: true, kcsReworkWeaveQty: true, kcsReworkBothQty: true },
+      }),
+    ).toEqual({ kcsReworkFrameQty: 1, kcsReworkWeaveQty: 0, kcsReworkBothQty: 1 });
+    expect(msg(await err(grade(b1.batch.id, 3, 2, 0, true)))).toMatch(/đã được KCS/);
 
     const tcr = await h.prisma.transferCheckResult.findUniqueOrThrow({
       where: { id: BigInt(graded.kcs!.transferCheckResultId!) },
@@ -410,12 +448,12 @@ describe('Chuyền kiểm + Đóng gói QR (integration, real Postgres)', () => 
     expect(tcr.defects).toHaveLength(2);
     expect(tcr.defects.filter((d) => d.imageUrl === PHOTO)).toHaveLength(2);
 
-    // Còn kiểm: 6 − đã kiểm 3 − chờ KCS 1 (b2) − bỏ 1 = 1 (phần làm lại trả về).
+    // Còn kiểm: 6 − đã kiểm 3 − chờ KCS 1 (b2) = 2 (phần làm lại trả về).
     expect(await pieceRow(world, pieceA)).toMatchObject({
       checkedQty: 3,
       pendingQty: 1,
-      scrapQty: 1,
-      availableQty: 1,
+      scrapQty: 0,
+      availableQty: 2,
     });
     // Màn kho đọc như cũ.
     const legacy = await pis.listTransferCheckPieces(world.piId.toString(), itemOf(world));

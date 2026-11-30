@@ -207,12 +207,13 @@ describe('CkDgQrService', () => {
         pieceId: 2n,
         photoUrls: ['https://x/a.jpg'],
         defectReason: { label: 'Trầy' },
-        piece: { name: 'Mảnh tay' },
+        piece: { name: 'Mảnh tay', bomPieces: [{ bomRevisionId: 3n, isWoven: true }] },
         productionInvoiceItem: {
           id: 1n,
           productionInvoiceId: 4n,
           mfgProduct: { factoryCode: 'SKU', name: 'Ghế' },
           productionInvoice: { code: 'PI-1' },
+          productionOrder: { bomRevisionId: 3n },
         },
         ...extra,
       });
@@ -239,8 +240,30 @@ describe('CkDgQrService', () => {
           service.gradeBatch('7', { passedQty: 8, reworkQty: 0, scrapQty: 0 }, 'k'),
         ).rejects.toThrow('phải bằng');
         await expect(
-          service.gradeBatch('7', { passedQty: 6, reworkQty: 4, scrapQty: 0 }, 'k'),
+          service.gradeBatch(
+            '7',
+            {
+              passedQty: 6,
+              reworkQty: 4,
+              scrapQty: 0,
+              reworkFrameQty: 4,
+              reworkWeaveQty: 0,
+              reworkBothQty: 0,
+            },
+            'k',
+          ),
         ).rejects.toThrow('nguyên nhân');
+        // Lượt 5: mảnh có đan, làm lại > 0 mà không tách loại lỗi / tổng lệch -> 400.
+        await expect(
+          service.gradeBatch('7', { passedQty: 8, reworkQty: 2, scrapQty: 0 }, 'k'),
+        ).rejects.toThrow('ghi rõ');
+        await expect(
+          service.gradeBatch(
+            '7',
+            { passedQty: 8, reworkQty: 2, reworkFrameQty: 1, reworkWeaveQty: 0, reworkBothQty: 0 },
+            'k',
+          ),
+        ).rejects.toThrow('phải bằng số làm lại');
         await expect(
           service.gradeBatch('7', { passedQty: 6, reworkQty: 3, scrapQty: 1 }, 'k'),
         ).rejects.toThrow('không còn chấm');
