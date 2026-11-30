@@ -2300,7 +2300,8 @@ const notificationTypeDefinitions = {
     }),
   } satisfies NotificationTypeDef<BookingToShipNotificationParams>,
 
-  /** Kho thành phẩm xác nhận đã xuất booking -> báo Sales tạo booking (số thực xuất, phần chưa xuất về lại "còn lại" của đơn). */
+  /** Kho thành phẩm xác nhận đã xuất booking -> báo Sales tạo booking (số thực xuất, phần chưa xuất về lại "còn lại" của đơn).
+   *  Xuất thiếu: báo thêm cả nhóm Sales + KHSX (lượt 6, 30/11/2026). */
   BOOKING_SHIPPED: {
     category: 'RESULT',
     severity: 'SUCCESS',
@@ -2315,9 +2316,16 @@ const notificationTypeDefinitions = {
       module: 'sales',
       page: 'bookings',
       params: { focus: `BOOKING:${p.bookingId}` },
+      // KHSX không vào được màn Booking của Sales - mở Thống kê kế hoạch.
+      alternatives: [{ module: 'production_plan', page: 'thongke' }],
     }),
+    // Lượt 6 (Nhân chốt 30/11/2026 câu 16): load xong mà thiếu thì báo thêm CẢ nhóm Sales + KHSX (thùng lẻ cần xếp booking sau /
+    // lên kế hoạch bù); xuất đủ thì chỉ báo người tạo booking như cũ.
     recipients: (p: BookingShippedNotificationParams): RecipientCriteria => ({
       userIds: [p.createdById],
+      ...(p.shippedQty < p.bookedQty
+        ? { roles: [BUSINESS_ROLES.SALES_STAFF, BUSINESS_ROLES.PRODUCTION_PLANNER] }
+        : {}),
     }),
   } satisfies NotificationTypeDef<BookingShippedNotificationParams>,
 
