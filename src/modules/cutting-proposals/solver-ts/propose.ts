@@ -22,6 +22,9 @@ export const MCTD_DEFAULT_FACTORS = [14, 16, 18, 20];
 export const MCTD_DEFAULT_MAX_MANUAL = 5;
 /** Quỹ thời gian cứng mỗi loại sắt = hệ số × time_limit_seconds (01/12/2026) - 10 = đủ chuỗi giải lại 1 + 3 + 6 lần. */
 export const MATERIAL_BUDGET_FACTOR = 10;
+/** Loại sắt có từ chừng này cỡ đoạn trở lên (V14 tủ I64: 22) được quỹ HEAVY_MATERIAL_BUDGET_FACTOR × time_limit. */
+export const HEAVY_MATERIAL_MIN_SIZES = 15;
+export const HEAVY_MATERIAL_BUDGET_FACTOR = 20;
 
 const SEP_CHARS = ['*', 'X', '×', '·'];
 
@@ -252,13 +255,17 @@ export async function propose(body: ProposeRequest): Promise<ProposeResponse> {
   // 01/12/2026 (Nhân 30/11: lượt đặt 20 s/loại chạy hơn 4 phút, I64 16 phút không dừng): time_limit_seconds chỉ là trần TỪNG lần
   // giải; mỗi loại sắt nay có thêm quỹ CỨNG = MATERIAL_BUDGET_FACTOR × time_limit (đủ cho chuỗi giải lại 1 + 3 + 6 lần) - hết quỹ
   // thì dừng loại sắt đó, báo "hết thời gian". Gửi material_budget_seconds để đặt số khác.
-  const materialBudgetSec = Math.max(
-    timeLimitSec,
-    toFloat(
-      body.material_budget_seconds ?? timeLimitSec * MATERIAL_BUDGET_FACTOR,
-      timeLimitSec * MATERIAL_BUDGET_FACTOR,
-    ),
-  );
+  // Loại sắt từ HEAVY_MATERIAL_MIN_SIZES cỡ đoạn trở lên được quỹ gấp đôi (máy chủ 1 CPU chậm hơn máy dev nhiều).
+  const budgetOverride =
+    body.material_budget_seconds !== undefined
+      ? Math.max(timeLimitSec, toFloat(body.material_budget_seconds, 0))
+      : null;
+  const materialBudgetFor = (sizeCount: number) =>
+    budgetOverride ??
+    timeLimitSec *
+      (sizeCount >= HEAVY_MATERIAL_MIN_SIZES
+        ? HEAVY_MATERIAL_BUDGET_FACTOR
+        : MATERIAL_BUDGET_FACTOR);
 
   // Máy cắt (2026-10-23): mặc định 'laser' = hành vi cũ y nguyên. 'tu_dong' = cắt theo bó như module
   // cat_sat của cat_sat_iea; mặc định các ô như form app cũ (14 16 18 20 cây/bó, cắt tay ≤ 5, ≤ 5 cỡ).
@@ -389,7 +396,7 @@ export async function propose(body: ProposeRequest): Promise<ProposeResponse> {
         // Hạn chót chung của lời gọi áp cho MỌI loại sắt (trước 01/12 chỉ lượt cây mua cuối) - loại sắt sau không chạy quá thời gian
         // chờ của BE rồi bị ngắt ngang mất cả kết quả các loại đã xong.
         ...(deadlineAtMs !== undefined ? { deadlineAtMs } : {}),
-        materialBudgetSec,
+        materialBudgetSec: materialBudgetFor(g.sizes.length),
       },
     );
     const solveSeconds = Math.round(((performance.now() - t0) / 1000) * 100) / 100;
