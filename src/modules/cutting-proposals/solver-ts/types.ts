@@ -111,6 +111,11 @@ export interface ProposeRequest {
    * theo bó (MC Tự động).
    */
   laser_min_tail_mm?: number | string;
+  /**
+   * Chế độ 2 máy 'laser_tu_dong' (01/12/2026): các chiều dài đoạn (mm) phải DẬP lỗ oval theo từng loại sắt (khoá như
+   * bundle_factors_by_material). Kiểu cắt có đoạn này đi MC Laser nguyên kiểu (Nhân câu 2a).
+   */
+  laser_sizes_by_material?: Record<string, Array<number | string>>;
 }
 
 export type MachineKind = 'laser' | 'tu_dong';
@@ -126,6 +131,9 @@ export interface BundleSummary {
   total_cuts: number;
   /** ≤ 5 cỡ/kiểu cắt đã áp */
   max_sizes_per_pattern: number;
+  /** chỉ chế độ 2 máy (laser_tu_dong): số cây / số kiểu cắt chuyển sang MC Laser */
+  laser_bars?: number;
+  laser_patterns?: number;
 }
 
 export interface PieceRow {
@@ -226,7 +234,7 @@ export interface ProposeSuccess {
     length_step: number;
     auto_scan: boolean;
     stop_on_first: boolean;
-    machine: MachineKind;
+    machine: MachineKind | 'laser_tu_dong';
     bundle_factors: number[];
     max_manual_cuts: number;
     max_sizes_per_pattern: number;

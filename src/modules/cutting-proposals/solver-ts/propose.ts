@@ -4,6 +4,7 @@
  */
 import { BundleOptions, getHighs, normalizeBundleFactors } from './highs-solver';
 import { MCTD_MAX_SIZES_PER_PATTERN } from './optimize-material';
+import { splitPatternsByMachine } from './machine-split';
 import { optimizeOneMaterial } from './optimize-one-material';
 import { roundHalfEven } from './patterns';
 import { roundUpToStockGrid } from './stock-length-grid';
@@ -272,39 +273,54 @@ export async function propose(body: ProposeRequest): Promise<ProposeResponse> {
   const machineRaw = str(body.machine ?? 'laser')
     .trim()
     .toLowerCase();
-  if (machineRaw !== 'laser' && machineRaw !== 'tu_dong')
-    return err('INVALID_INPUT', "machine phải là 'laser' hoặc 'tu_dong'");
-  const machine: MachineKind = machineRaw;
-  const bundleFactors =
-    machine === 'tu_dong'
-      ? normalizeBundleFactors(
-          body.bundle_factors === undefined || body.bundle_factors === null
-            ? MCTD_DEFAULT_FACTORS
-            : parseLengths(body.bundle_factors),
-        )
-      : [];
-  if (machine === 'tu_dong' && !bundleFactors.length)
+  if (machineRaw !== 'laser' && machineRaw !== 'tu_dong' && machineRaw !== 'laser_tu_dong')
+    return err('INVALID_INPUT', "machine phải là 'laser', 'tu_dong' hoặc 'laser_tu_dong'");
+  // 'laser_tu_dong' (01/12/2026, xưởng có đủ 2 máy): giải như MC Laser (cắt từng cây) rồi chia từng kiểu cắt
+  // sang bó MC Tự động / cắt tay / MC Laser - xem machine-split.ts. Các tham số bó đọc như 'tu_dong'.
+  const splitMode = machineRaw === 'laser_tu_dong';
+  const machine: MachineKind = machineRaw === 'tu_dong' ? 'tu_dong' : 'laser';
+  const usesBundles = machine === 'tu_dong' || splitMode;
+  const bundleFactors = usesBundles
+    ? normalizeBundleFactors(
+        body.bundle_factors === undefined || body.bundle_factors === null
+          ? MCTD_DEFAULT_FACTORS
+          : parseLengths(body.bundle_factors),
+      )
+    : [];
+  if (usesBundles && !bundleFactors.length)
     return err('INVALID_INPUT', 'bundle_factors (cây/bó) phải có ít nhất một hệ số > 1');
-  const maxManualCuts =
-    machine === 'tu_dong'
-      ? Math.max(0, toInt(body.max_manual_cuts ?? MCTD_DEFAULT_MAX_MANUAL, 5))
-      : 0;
-  const maxSizesPerPattern =
-    machine === 'tu_dong'
-      ? Math.max(1, toInt(body.max_sizes_per_pattern ?? MCTD_MAX_SIZES_PER_PATTERN, 5))
-      : 0;
+  const maxManualCuts = usesBundles
+    ? Math.max(0, toInt(body.max_manual_cuts ?? MCTD_DEFAULT_MAX_MANUAL, 5))
+    : 0;
+  const maxSizesPerPattern = usesBundles
+    ? Math.max(1, toInt(body.max_sizes_per_pattern ?? MCTD_MAX_SIZES_PER_PATTERN, 5))
+    : 0;
   const bundle: BundleOptions | undefined =
     machine === 'tu_dong' ? { factors: bundleFactors, maxManualBars: maxManualCuts } : undefined;
   // Hệ số bó riêng từng loại sắt + thông số cắt từng cây cho loại sắt ngoài bảng (chỉ có tác dụng
   // khi tu_dong).
   const bundleByMaterial = parseBundleFactorsByMaterial(
-    machine === 'tu_dong' ? body.bundle_factors_by_material : undefined,
+    usesBundles ? body.bundle_factors_by_material : undefined,
   );
   if (bundleByMaterial.invalid.length)
     return err(
       'INVALID_INPUT',
       `bundle_factors_by_material: hệ số bó (cây/bó) phải có ít nhất một số nguyên > 1 (loại sắt: ${bundleByMaterial.invalid.join(', ')})`,
     );
+  // Chế độ 2 máy: chiều dài đoạn phải dập lỗ oval theo loại sắt -> kiểu có đoạn này đi MC Laser (machine-split).
+  const laserSizesByMaterial = new Map<string, Set<number>>();
+  if (
+    splitMode &&
+    body.laser_sizes_by_material &&
+    typeof body.laser_sizes_by_material === 'object'
+  ) {
+    for (const [k, v] of Object.entries(body.laser_sizes_by_material)) {
+      const set = new Set(
+        (Array.isArray(v) ? v : [v]).map((x) => toFloat(x, NaN)).filter((x) => x > 0),
+      );
+      if (set.size > 0) laserSizesByMaterial.set(normalizeMaterialKey(k), set);
+    }
+  }
   const fallbackTrimStart = Math.max(0, toFloat(body.fallback_trim_start ?? 10, 10));
   const fallbackBladeWidth = Math.max(0, toFloat(body.fallback_blade_width ?? 1.0, 1.0));
 
@@ -374,8 +390,8 @@ export async function propose(body: ProposeRequest): Promise<ProposeResponse> {
       g.sizes,
       g.demands,
       gStock,
-      cutEach ? fallbackTrimStart : trimStart,
-      cutEach ? fallbackBladeWidth : bladeWidth,
+      cutEach && !splitMode ? fallbackTrimStart : trimStart,
+      cutEach && !splitMode ? fallbackBladeWidth : bladeWidth,
       gMaxWaste,
       {
         minLen,
@@ -421,15 +437,35 @@ export async function propose(body: ProposeRequest): Promise<ProposeResponse> {
       produced: res.produced[i] ?? 0,
       surplus: (res.produced[i] ?? 0) - (res.demands[i] ?? 0),
     }));
-    const cuttingPatterns: CuttingPattern[] = res.plan.map((pr, idx) => ({
-      pattern_id: idx + 1,
-      stock_length: pr.stock_length,
-      counts: [...pr.counts],
-      bars: pr.bars,
-      waste_per_bar: pr.waste_per_bar,
-      pieces_breakdown: res.cut_lengths.map((cl, j) => ({ size: cl, count: pr.counts[j] })),
-      ...(pr.bundles ? { bundles: pr.bundles } : {}),
-    }));
+    // Chế độ 2 máy: loại sắt ngoài bảng cây/bó (cutEach) đi Laser hết; còn lại chia theo machine-split.
+    const split =
+      splitMode && !cutEach
+        ? splitPatternsByMachine(res.plan, {
+            factors: ownFactors ?? bundleFactors,
+            maxManualBars: maxManualCuts,
+            maxSizesPerPattern,
+            ...(laserSizesByMaterial.has(key)
+              ? {
+                  laserOnly: res.cut_lengths.map((cl) =>
+                    [...laserSizesByMaterial.get(key)!].some((s) => Math.abs(s - cl) < 1e-6),
+                  ),
+                }
+              : {}),
+          })
+        : null;
+    const cuttingPatterns: CuttingPattern[] = res.plan.map((pr, idx) => {
+      const b = split ? split.bundles[idx] : pr.bundles;
+      return {
+        pattern_id: idx + 1,
+        stock_length: pr.stock_length,
+        counts: [...pr.counts],
+        bars: pr.bars,
+        waste_per_bar: pr.waste_per_bar,
+        pieces_breakdown: res.cut_lengths.map((cl, j) => ({ size: cl, count: pr.counts[j] })),
+        ...(b ? { bundles: b } : {}),
+      };
+    });
+    const splitUsesAuto = split !== null && split.bundles.some((b) => b !== null);
     const lengthComparison: LengthEval[] = res.fixed_evals.map((fe) => ({
       length: fe.length,
       bars: fe.bars,
@@ -454,8 +490,24 @@ export async function propose(body: ProposeRequest): Promise<ProposeResponse> {
       cutting_patterns: cuttingPatterns,
       length_comparison: lengthComparison,
       optimal_custom_length: res.scan_optimal ? res.scan_optimal.length : null,
-      machine: res.machine,
-      ...(res.bundle_summary ? { bundle_summary: res.bundle_summary } : {}),
+      machine: splitUsesAuto ? 'tu_dong' : res.machine,
+      // Chế độ 2 máy: MỌI dòng mang tóm tắt có laser_bars (kể cả dòng đi Laser hết / quy cách ngoài bảng) - đó là dấu hiệu để
+      // bước chia máy ở xưởng biết kiểu không bó là kiểu đã chuyển sang MC Laser (cả kiểu), không chia lại theo luật đoạn dập.
+      ...(splitMode
+        ? {
+            bundle_summary: {
+              factors: split ? [...(ownFactors ?? bundleFactors)].sort((a, b) => b - a) : [],
+              total_bundles: split?.total_bundles ?? 0,
+              manual_bars: split?.manual_bars ?? 0,
+              total_cuts: (split?.total_bundles ?? 0) + (split?.manual_bars ?? 0),
+              max_sizes_per_pattern: maxSizesPerPattern,
+              laser_bars: split?.laser_bars ?? res.plan.reduce((t, pr) => t + pr.bars, 0),
+              laser_patterns: split?.laser_patterns ?? res.plan.filter((pr) => pr.bars > 0).length,
+            },
+          }
+        : res.bundle_summary
+          ? { bundle_summary: res.bundle_summary }
+          : {}),
       ...(res.sizes_per_bar_start !== undefined
         ? {
             sizes_per_bar_start: res.sizes_per_bar_start,
@@ -500,7 +552,7 @@ export async function propose(body: ProposeRequest): Promise<ProposeResponse> {
       length_step: step,
       auto_scan: autoScan,
       stop_on_first: stopOnFirst,
-      machine,
+      machine: splitMode ? 'laser_tu_dong' : machine,
       bundle_factors: bundleFactors,
       max_manual_cuts: maxManualCuts,
       max_sizes_per_pattern: maxSizesPerPattern,

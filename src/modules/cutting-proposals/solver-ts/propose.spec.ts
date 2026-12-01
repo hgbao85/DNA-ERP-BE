@@ -286,6 +286,103 @@ describe('propose (hợp đồng api_de_xuat_propose)', () => {
       await propose({ bom, stock_lengths: '6000', machine: 'tu_dong', bundle_factors: '1 0' }),
     ).toMatchObject({ status: 'error', code: 'INVALID_INPUT' });
   });
+  describe("machine 'laser_tu_dong' - xưởng đủ 2 máy (01/12/2026)", () => {
+    const mk = (material: string, cut: number, qty: number) => ({
+      part: 'p',
+      qty_per_set: 1,
+      material,
+      spec: '',
+      cut_length: cut,
+      qty_per_part: qty,
+    });
+
+    it('giải như Laser rồi chia: kiểu có bó đi MC Tự động, kiểu không bó đi Laser; tổng cây giữ nguyên', async () => {
+      const rows = [mk('A', 497, 480), mk('A', 355, 960), mk('B', 100, 590)];
+      const base = {
+        bom: rows,
+        stock_lengths: '6000',
+        blade_width: 2.5,
+        trim_start: 10,
+        max_waste_percentage: 100,
+        max_surplus: 100,
+        time_limit_seconds: 60,
+      };
+      const laser = await propose({ ...base, machine: 'laser' });
+      const r = await propose({
+        ...base,
+        machine: 'laser_tu_dong',
+        bundle_factors: '14 16 18 20',
+        max_manual_cuts: 5,
+        // B ngoài bảng cây/bó -> đi Laser hết, KHÔNG chặn
+        bundle_factors_by_material: { B: null },
+      });
+      expect(laser.status).toBe('success');
+      expect(r.status).toBe('success');
+      if (r.status !== 'success' || laser.status !== 'success') return;
+      expect(r.input_echo).toMatchObject({
+        machine: 'laser_tu_dong',
+        bundle_factors: [20, 18, 16, 14],
+      });
+      // Số cây / kiểu cắt giống hệt lượt Laser (cùng lưỡi, tề) - chỉ thêm phần chia máy.
+      expect(r.summary.total_bars_all).toBe(laser.summary.total_bars_all);
+      const a = r.purchase_plan.find((p) => p.material === 'A')!;
+      const b = r.purchase_plan.find((p) => p.material === 'B')!;
+      expect(a.feasible && b.feasible).toBe(true);
+      if (!a.feasible || !b.feasible) return;
+      expect(b.machine).toBe('laser');
+      // Dòng đi Laser hết vẫn mang tóm tắt có laser_bars - dấu hiệu để bước chia máy ở xưởng giao nguyên kiểu cho Laser.
+      expect(b.bundle_summary).toMatchObject({
+        total_bundles: 0,
+        manual_bars: 0,
+        laser_bars: b.total_bars,
+      });
+      expect(b.cutting_patterns.every((p) => p.bundles === undefined)).toBe(true);
+      expect(a.machine).toBe('tu_dong');
+      const sum = a.bundle_summary!;
+      expect(sum.manual_bars).toBeLessThanOrEqual(5);
+      let autoBars = 0;
+      let laserBars = 0;
+      for (const p of a.cutting_patterns) {
+        if (!p.bundles) {
+          laserBars += p.bars;
+          continue;
+        }
+        const bars = Object.entries(p.bundles).reduce((s, [f, c]) => s + Number(f) * c, 0);
+        expect(bars).toBe(p.bars);
+        autoBars += p.bars;
+      }
+      expect(sum.laser_bars).toBe(laserBars);
+      expect(autoBars + laserBars).toBe(a.total_bars);
+      expect(sum.total_cuts).toBe(sum.total_bundles + sum.manual_bars);
+    });
+  });
+
+  it("machine 'laser_tu_dong': laser_sizes_by_material đẩy kiểu có đoạn dập sang MC Laser", async () => {
+    const r = await propose({
+      bom: [
+        { part: 'p', qty_per_set: 1, material: 'A', spec: '', cut_length: 497, qty_per_part: 480 },
+        { part: 'p', qty_per_set: 1, material: 'A', spec: '', cut_length: 355, qty_per_part: 960 },
+      ],
+      stock_lengths: '6000',
+      blade_width: 2.5,
+      machine: 'laser_tu_dong',
+      laser_sizes_by_material: { A: [355] },
+      max_waste_percentage: 100,
+      max_surplus: 100,
+      time_limit_seconds: 60,
+    });
+    expect(r.status).toBe('success');
+    if (r.status !== 'success') return;
+    const a = r.purchase_plan[0];
+    expect(a.feasible).toBe(true);
+    if (!a.feasible) return;
+    const i355 = a.pieces.findIndex((p) => p.size === 355);
+    for (const p of a.cutting_patterns) {
+      if (p.counts[i355] > 0) expect(p.bundles).toBeUndefined();
+    }
+    expect(a.cutting_patterns.some((p) => p.counts[i355] > 0)).toBe(true);
+  });
+
   describe('bundle_factors_by_material (13/11/2026 đợt 2)', () => {
     const mk = (material: string, cut: number, qty: number) => ({
       part: 'p',

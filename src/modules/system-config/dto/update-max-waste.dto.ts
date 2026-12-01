@@ -55,9 +55,9 @@ export class CuttingDefaultsResponseDto {
   /// Máy cắt bắt buộc theo xưởng (13/11/2026): khoá = Workshop.code, giá trị laser | tu_dong.
   @ApiProperty({
     type: 'object',
-    additionalProperties: { type: 'string', enum: ['laser', 'tu_dong'] },
+    additionalProperties: { type: 'string', enum: ['laser', 'tu_dong', 'laser_tu_dong'] },
   })
-  solverMachineByWorkshop!: Record<string, 'laser' | 'tu_dong'>;
+  solverMachineByWorkshop!: Record<string, 'laser' | 'tu_dong' | 'laser_tu_dong'>;
   /// Số cây/bó MC Tự động theo quy cách (V20, H13-26, FI19...); {} = dùng solverBundleFactors
   /// chung.
   @ApiProperty({

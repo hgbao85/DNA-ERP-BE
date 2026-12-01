@@ -83,10 +83,17 @@ describe('steel-spec-key.util', () => {
   });
 
   describe('parseMachineByWorkshop', () => {
-    it('chỉ giữ laser | tu_dong', () => {
+    it('chỉ giữ laser | tu_dong | laser_tu_dong', () => {
       expect(
-        parseMachineByWorkshop({ PHUOC_AN: 'tu_dong', A: 'laser', B: 'abc', C: 1, D: null }),
-      ).toEqual({ PHUOC_AN: 'tu_dong', A: 'laser' });
+        parseMachineByWorkshop({
+          PHUOC_AN: 'tu_dong',
+          A: 'laser',
+          PHU_AN: 'laser_tu_dong',
+          B: 'abc',
+          C: 1,
+          D: null,
+        }),
+      ).toEqual({ PHUOC_AN: 'tu_dong', A: 'laser', PHU_AN: 'laser_tu_dong' });
     });
 
     it('không phải object -> {}', () => {
