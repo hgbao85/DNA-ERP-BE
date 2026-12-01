@@ -9,6 +9,7 @@ import { SalesOrdersService } from './sales-orders.service';
 describe('SalesOrdersService', () => {
   let service: SalesOrdersService;
   let prisma: {
+    productionOrderCancelRequest: { findMany: jest.Mock };
     customer: { findUnique: jest.Mock };
     mfgProduct: { findUnique: jest.Mock };
     salesOrder: {
@@ -152,6 +153,8 @@ describe('SalesOrdersService', () => {
         deleteMany: jest.fn().mockResolvedValue({ count: 0 }),
       },
       packagingIssue: { groupBy: jest.fn().mockResolvedValue([]) },
+      // 01/12/2026: lịch sử Sếp duyệt huỷ lệnh của từng dòng đơn - mặc định chưa có.
+      productionOrderCancelRequest: { findMany: jest.fn().mockResolvedValue([]) },
       $queryRaw: jest.fn(),
       // 20/11/2026 (T2-2): khoá nghiệp vụ theo từng dòng PI + dòng ghim của lượt tính phương án cắt.
       $executeRaw: jest.fn().mockResolvedValue(1),
@@ -1021,6 +1024,116 @@ describe('SalesOrdersService', () => {
       expect(result.data.find((o) => o.id === '20')?.deleteBlockedReason).toBeNull();
       expect(prisma.productionInvoiceItem.findMany).toHaveBeenCalledTimes(1);
       expect(prisma.productionInvoiceItem.count).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('cancelHistory - các lần Sếp duyệt huỷ lệnh của dòng đơn (01/12/2026)', () => {
+    const soItem = (id: bigint) => ({
+      id,
+      salesOrderId: 10n,
+      mfgProductId: 2n,
+      mfgProduct: product,
+      skuName: 'Ghe A',
+      totalQty: 10,
+      shippedQty: 0,
+      status: 'LEN_KE_HOACH',
+      deliveryDate: null,
+      wireMaterial: null,
+      cushionMaterial: null,
+      cancelledAt: null,
+      cancelReason: null,
+    });
+    const req = (over: Record<string, unknown>) => ({
+      id: 1n,
+      reason: 'Khách đổi mẫu',
+      decisionNote: null,
+      decidedAt: new Date('2026-11-30T10:00:00Z'),
+      replacementItem: { lsxCode: null },
+      productionOrder: {
+        poNumber: 'PO-1',
+        quantity: 12,
+        productionInvoiceItem: {
+          salesOrderItemId: 100n,
+          lsxCode: 'LSX-1',
+          productionInvoice: { code: 'PI-1' },
+        },
+      },
+      ...over,
+    });
+
+    it('dòng huỷ 2 lần: mới nhất đứng đầu; lenhCode lấy lsxCode của dòng thay thế khi lsxCode đã chuyển; dòng chưa huỷ = []', async () => {
+      prisma.salesOrder.findUnique.mockResolvedValue(
+        orderWithItems({ items: [soItem(100n), soItem(101n)] }),
+      );
+      // query đã orderBy decidedAt desc ở DB - mock trả đúng thứ tự đó
+      prisma.productionOrderCancelRequest.findMany.mockResolvedValue([
+        req({
+          id: 2n,
+          decidedAt: new Date('2026-12-01T08:00:00Z'),
+          decisionNote: 'Làm lại đi',
+          replacementItem: { lsxCode: 'LSX-2' },
+          productionOrder: {
+            poNumber: 'PO-2',
+            quantity: 12,
+            productionInvoiceItem: {
+              salesOrderItemId: 100n,
+              lsxCode: null,
+              productionInvoice: { code: 'PI-1' },
+            },
+          },
+        }),
+        req({ id: 1n }),
+      ]);
+
+      const result = await service.findOne('10');
+      const [a, b] = result.items;
+      expect(a.cancelHistory.map((h) => h.requestId)).toEqual(['2', '1']);
+      expect(a.cancelHistory[0]).toEqual({
+        requestId: '2',
+        lenhCode: 'LSX-2',
+        cancelledAt: new Date('2026-12-01T08:00:00Z'),
+        reason: 'Khách đổi mẫu',
+        decisionNote: 'Làm lại đi',
+        quantity: 12,
+      });
+      expect(a.cancelHistory[1].lenhCode).toBe('LSX-1');
+      expect(a.cancelHistory[1].decisionNote).toBeNull();
+      expect(b.cancelHistory).toEqual([]);
+    });
+
+    it('chỉ hỏi request APPROVED, đúng các dòng đơn của đơn', async () => {
+      prisma.salesOrder.findUnique.mockResolvedValue(orderWithItems({ items: [soItem(100n)] }));
+      await service.findOne('10');
+      expect(prisma.productionOrderCancelRequest.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: {
+            status: 'APPROVED',
+            productionOrder: { productionInvoiceItem: { salesOrderItemId: { in: [100n] } } },
+          },
+          orderBy: { decidedAt: 'desc' },
+        }),
+      );
+    });
+
+    it('findAll nhiều đơn: chỉ MỘT truy vấn lịch sử cho cả trang (không N+1)', async () => {
+      prisma.salesOrder.findMany.mockResolvedValue([
+        orderWithItems({ id: 10n, items: [soItem(100n)] }),
+        orderWithItems({ id: 20n, items: [{ ...soItem(200n), salesOrderId: 20n }] }),
+      ]);
+      prisma.salesOrder.count.mockResolvedValue(2);
+      prisma.productionOrderCancelRequest.findMany.mockResolvedValue([req({})]);
+
+      const result = await service.findAll({ page: 1, limit: 20, sortOrder: 'desc' } as never);
+
+      expect(prisma.productionOrderCancelRequest.findMany).toHaveBeenCalledTimes(1);
+      expect(result.data[0].items[0].cancelHistory).toHaveLength(1);
+      expect(result.data[1].items[0].cancelHistory).toEqual([]);
+    });
+
+    it('đơn không có dòng nào -> không truy vấn', async () => {
+      prisma.salesOrder.findUnique.mockResolvedValue(orderWithItems());
+      await service.findOne('10');
+      expect(prisma.productionOrderCancelRequest.findMany).not.toHaveBeenCalled();
     });
   });
 

@@ -1007,6 +1007,7 @@ describe('FloorScanService', () => {
           extraNeed?: number;
           maxNow?: number;
           physicalLeft?: number | null;
+          planSurplus?: number;
         } = {},
       ) => [
         {
@@ -1025,6 +1026,7 @@ describe('FloorScanService', () => {
               shortQty: extra.shortQty ?? 0,
               reportedQty: done + (extra.shortQty ?? 0),
               maxNow: extra.maxNow ?? 0,
+              ...(extra.planSurplus === undefined ? {} : { planSurplus: extra.planSurplus }),
               physicalLeft: extra.physicalLeft ?? null,
               byOrder: [
                 {
@@ -1037,6 +1039,7 @@ describe('FloorScanService', () => {
                   shortQty: extra.shortQty ?? 0,
                   reportedQty: done + (extra.shortQty ?? 0),
                   maxNow: extra.maxNow ?? 0,
+                  ...(extra.planSurplus === undefined ? {} : { planSurplus: extra.planSurplus }),
                   physicalLeft: extra.physicalLeft ?? null,
                 },
               ],
@@ -1069,8 +1072,18 @@ describe('FloorScanService', () => {
           shortQty: 0,
           reportedQty: 1180,
           maxNow: 0,
+          planSurplus: 0,
           physicalLeft: null,
         });
+      });
+
+      it('01/12: trả planSurplus của tiến độ (cấp cỡ lẫn SKU), không có thì 0; maxNow giữ nguyên', async () => {
+        steelIssues.getPhoiProgress.mockResolvedValue(
+          segOf(20, 0, undefined, { maxNow: 21, planSurplus: 1 }),
+        );
+        const sg = await segmentOf();
+        expect(sg).toMatchObject({ required: 20, maxNow: 21, planSurplus: 1 });
+        expect(sg.byOrder[0]).toMatchObject({ required: 20, maxNow: 21, planSurplus: 1 });
       });
 
       it('P1 AC25: trả nguyên baseRequired / extraNeed / shortQty / maxNow / physicalLeft của tiến độ (cấp cỡ lẫn SKU), không tự tính lại', async () => {

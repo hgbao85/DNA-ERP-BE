@@ -32,7 +32,11 @@ import { CreateSalesOrderDto } from './dto/create-sales-order.dto';
 import { CreateSalesOrderItemDto } from './dto/create-sales-order-item.dto';
 import { SalesOrderResponseDto } from './dto/sales-order-response.dto';
 import { toContainerLoadDto } from '../../common/dto/container-load.dto';
-import { SalesOrderItemResponseDto } from './dto/sales-order-item-response.dto';
+import {
+  SalesOrderItemCancelHistoryDto,
+  SalesOrderItemResponseDto,
+} from './dto/sales-order-item-response.dto';
+import { cancelLenhCode } from '../production-invoices/order-cancellation/order-cancellation.util';
 import { UpdateSalesOrderDto } from './dto/update-sales-order.dto';
 import { UpdateSalesOrderItemDto } from './dto/update-sales-order-item.dto';
 import { CancelSalesOrderItemDto } from './dto/cancel-sales-order-item.dto';
@@ -267,6 +271,9 @@ export class SalesOrdersService {
     const stages = await this.resolveStages(piItems);
     const piCodes = this.resolvePiCodes(piItems);
     const solveLocked = await this.loadSolveLockedCounts(orderIds);
+    const cancelHistory = await this.loadCancelHistory(
+      result.data.flatMap((o) => o.items.map((i) => i.id)),
+    );
 
     return {
       data: result.data.map((o) =>
@@ -280,6 +287,7 @@ export class SalesOrdersService {
           ),
           stages,
           piCodes,
+          cancelHistory,
         ),
       ),
       meta: result.meta,
@@ -291,6 +299,7 @@ export class SalesOrdersService {
     const mergedCount = await this.countMergedProductionInvoiceItems(order.id);
     const piItems = await this.loadPiItems([order.id]);
     const solveLocked = await this.loadSolveLockedCounts([order.id]);
+    const cancelHistory = await this.loadCancelHistory(order.items.map((i) => i.id));
     return this.toResponseDto(
       order,
       this.buildDeleteBlockReason(
@@ -301,6 +310,7 @@ export class SalesOrdersService {
       ),
       await this.resolveStages(piItems),
       this.resolvePiCodes(piItems),
+      cancelHistory,
     );
   }
 
@@ -1162,6 +1172,7 @@ export class SalesOrdersService {
     deleteBlockedReason: string | null,
     stages: Map<string, SalesOrderItemStatus>,
     piCodes: Map<string, string[]> = new Map(),
+    cancelHistory: Map<string, SalesOrderItemCancelHistoryDto[]> = new Map(),
   ): SalesOrderResponseDto {
     return new SalesOrderResponseDto({
       id: order.id.toString(),
@@ -1182,13 +1193,16 @@ export class SalesOrdersService {
       piCodes: piCodes.get(order.id.toString()) ?? [],
       createdAt: order.createdAt,
       updatedAt: order.updatedAt,
-      items: order.items.map((it) => this.toItemResponseDto(it, stageOfItem(stages, it))),
+      items: order.items.map((it) =>
+        this.toItemResponseDto(it, stageOfItem(stages, it), cancelHistory.get(it.id.toString())),
+      ),
     });
   }
 
   private toItemResponseDto(
     item: SalesOrderItemWithProduct,
     status: SalesOrderItemStatus,
+    cancelHistory: SalesOrderItemCancelHistoryDto[] = [],
   ): SalesOrderItemResponseDto {
     return new SalesOrderItemResponseDto({
       id: item.id.toString(),
@@ -1205,6 +1219,68 @@ export class SalesOrdersService {
       cushionMaterial: item.cushionMaterial ? toMaterialChoiceRef(item.cushionMaterial) : null,
       cancelledAt: item.cancelledAt,
       cancelReason: item.cancelReason,
+      cancelHistory,
     });
+  }
+
+  /**
+   * 01/12/2026 (quản lý trả lời QA 30/11): các lần Sếp duyệt huỷ LỆNH của từng dòng đơn (khác "Sales huỷ dòng"), để Sales thấy dòng
+   * từng bị huỷ lệnh và vì sao. Đường nối: dòng đơn -> dòng SKU (salesOrderItemId) -> lệnh SX -> đề nghị huỷ APPROVED; dòng thay
+   * thế vẫn mang cùng salesOrderItemId nên một dòng đơn có thể có nhiều lần. MỘT truy vấn cho cả trang (không N+1), mới nhất
+   * đứng đầu. Không cần cột mới.
+   */
+  private async loadCancelHistory(
+    itemIds: bigint[],
+  ): Promise<Map<string, SalesOrderItemCancelHistoryDto[]>> {
+    const result = new Map<string, SalesOrderItemCancelHistoryDto[]>();
+    if (itemIds.length === 0) return result;
+    const rows = await this.prisma.productionOrderCancelRequest.findMany({
+      where: {
+        status: 'APPROVED',
+        productionOrder: { productionInvoiceItem: { salesOrderItemId: { in: itemIds } } },
+      },
+      select: {
+        id: true,
+        reason: true,
+        decisionNote: true,
+        decidedAt: true,
+        replacementItem: { select: { lsxCode: true } },
+        productionOrder: {
+          select: {
+            poNumber: true,
+            quantity: true,
+            productionInvoiceItem: {
+              select: {
+                salesOrderItemId: true,
+                lsxCode: true,
+                productionInvoice: { select: { code: true } },
+              },
+            },
+          },
+        },
+      },
+      orderBy: { decidedAt: 'desc' },
+    });
+    for (const r of rows) {
+      const pii = r.productionOrder.productionInvoiceItem;
+      if (pii.salesOrderItemId == null || r.decidedAt == null) continue;
+      const key = pii.salesOrderItemId.toString();
+      const list = result.get(key) ?? [];
+      list.push({
+        requestId: r.id.toString(),
+        lenhCode: cancelLenhCode({
+          lsxCode: pii.lsxCode,
+          replacementLsxCode: r.replacementItem?.lsxCode,
+          invoiceCode: pii.productionInvoice?.code,
+          poNumber: r.productionOrder.poNumber,
+        }),
+        cancelledAt: r.decidedAt,
+        reason: r.reason,
+        decisionNote: r.decisionNote ?? null,
+        quantity: r.productionOrder.quantity,
+      });
+      result.set(key, list);
+    }
+    return result;
   }
 }
