@@ -895,6 +895,8 @@ const MAX_BYN_MISSES = 1;
 const ROUNDING_FRACTION = 0.4;
 /** MIP đầy đủ chưa có nghiệm nào sau chừng này phần ngân sách -> ngắt, chuyển sang roundingStart. */
 const ROUNDING_PROBE_FRACTION = 0.25;
+/** Từ chừng này cỡ đoạn trở lên thì KHÔNG ngắt MIP sớm để thử làm tròn (xem chỗ dùng trong solveByN). */
+export const ROUNDING_PROBE_MAX_SIZES = 15;
 /** Từ chừng này cây (N) trở lên thì chạy roundingStart TRƯỚC MIP đầy đủ (xem chỗ dùng trong solveByN). */
 const ROUNDING_MIN_BARS = 1000;
 /** Phần cây đã làm tròn được nhả lại cho bài phần dư, theo thứ tự thử (xem roundingStart). */
@@ -1159,7 +1161,10 @@ function solveByN(
         timeLimitSec: fullBudget(),
         objectiveTarget: c.bound,
         start: start?.y ?? null,
-        ...(roundingEnabled() && !big
+        // Bài NHIỀU cỡ đoạn (≥ ROUNDING_PROBE_MAX_SIZES) không ngắt sớm (01/12/2026): V14 tủ I64 (22 cỡ, N = 820 = cận) - ngắt ở
+        // giây 5 để làm tròn thì làm tròn ngõ cụt, MIP chạy lại từ đầu chỉ còn ~12 s mà cần ~16 s mới có nghiệm đầu -> trắng tay,
+        // phải giải lại 60 s. Không ngắt thì MIP dùng trọn ngân sách và ra nghiệm ngay lần đầu.
+        ...(roundingEnabled() && !big && inp.demands.length < ROUNDING_PROBE_MAX_SIZES
           ? { abortIfNoIncumbentAfterSec: inp.timeLimitSec * ROUNDING_PROBE_FRACTION }
           : {}),
       });
