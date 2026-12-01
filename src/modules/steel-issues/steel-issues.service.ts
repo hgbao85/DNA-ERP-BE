@@ -118,6 +118,8 @@ type StockInfo = {
   remainingToIssue: number | null;
   physicalStockQty: number | null;
   physicalByLength: Map<number, number>;
+  /** 01/12/2026: tồn kho Phôi ở chiều dài KHÁC phương án (qty > 0, tăng dần) - chỉ để hiển thị. */
+  otherStock: Array<{ lengthMm: number; qty: number }>;
 };
 
 const PROCESS_CAT = ProcessStep.CAT;
@@ -473,7 +475,8 @@ export class SteelIssuesService {
     // xuất). Phương án cũ chưa lưu chiều dài (trước 26/08) thì không kiểm.
     if (stockLengthsMm.length > 0 && !stockLengthsMm.includes(dto.barLengthMm)) {
       throw new BadRequestException(
-        `Phương án cắt đã duyệt dùng cây dài ${stockLengthsMm.join(' / ')}mm - không xuất cây ${dto.barLengthMm}mm cho lệnh này`,
+        // 01/12/2026: câu rõ hơn cho thủ kho (luật chặn giữ nguyên, chưa chốt ai quyết cắt tạm).
+        `Phương án cắt đã duyệt dùng cây ${stockLengthsMm.join(' / ')} mm - kho chưa xuất cây ${dto.barLengthMm} mm cho lệnh này. Muốn cắt tạm bằng cây đang có thì báo người lập kế hoạch tính lại phương án cho cây đó.`,
       );
     }
     // CS2 (nghiệp vụ 20/11/2026): phương án dùng cả cây lẻ kho Phôi lẫn cây chiều dài mua -> mỗi chiều dài chỉ xuất tới đúng số
@@ -3609,6 +3612,7 @@ export class SteelIssuesService {
         issuedBarCount: issuedByMaterial.get(key) ?? 0,
         remainingToIssue: stockInfo?.remainingToIssue ?? null,
         physicalStockQty: stockInfo?.physicalStockQty ?? null,
+        otherStock: stockInfo?.otherStock ?? [],
         lengths: [...(req?.barsByLength ?? new Map<number, number>())].map(
           ([lengthMm, requiredBars]) => ({
             lengthMm,
@@ -3723,10 +3727,26 @@ export class SteelIssuesService {
           physicalByLength.set(len, quantByKey.get(`${warehouseId}:${materialId}:${len}`) ?? 0);
         }
       }
+      // 01/12/2026: tồn ở chiều dài KHÁC phương án (cùng kho, vật tư), qty > 0, tăng dần.
+      const otherStock: Array<{ lengthMm: number; qty: number }> = [];
+      // Chiều dài phương án = các chiều dài tách được + chiều dài mua của dòng; không có -> mảng rỗng.
+      const planLens = new Set<number>(requiredByMaterial.get(key)?.barsByLength.keys() ?? []);
+      if (length != null) planLens.add(length);
+      if (warehouseId != null && planLens.size > 0) {
+        const prefix = `${warehouseId}:${materialId}:`;
+        for (const [k, qty] of quantByKey) {
+          if (!k.startsWith(prefix) || qty <= 0) continue;
+          const len = Number(k.slice(prefix.length));
+          if (!Number.isFinite(len) || len <= 0) continue;
+          if (!planLens.has(len)) otherStock.push({ lengthMm: len, qty });
+        }
+        otherStock.sort((a, b) => a.lengthMm - b.lengthMm);
+      }
       result.set(key, {
         remainingToIssue: remainingByMaterial.has(key) ? remainingByMaterial.get(key)! : null,
         physicalStockQty,
         physicalByLength,
+        otherStock,
       });
     }
     return result;

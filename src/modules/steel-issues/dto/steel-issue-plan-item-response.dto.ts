@@ -54,6 +54,18 @@ export class SteelIssuePlanItemResponseDto {
     physicalStockQty: number | null;
   }>;
 
+  /** 01/12/2026: tồn kho Phôi (đúng kho xưởng làm lệnh) ở các chiều dài KHÁC chiều dài phương án,
+   *  chỉ qty > 0, tăng dần theo lengthMm; rỗng nếu không có. Chỉ để thủ kho biết, KHÔNG dùng cho lệnh này. */
+  @Expose()
+  @ApiProperty({
+    type: 'array',
+    items: {
+      type: 'object',
+      properties: { lengthMm: { type: 'number' }, qty: { type: 'number' } },
+    },
+  })
+  otherStock!: Array<{ lengthMm: number; qty: number }>;
+
   constructor(partial: Partial<SteelIssuePlanItemResponseDto>) {
     Object.assign(this, partial);
   }

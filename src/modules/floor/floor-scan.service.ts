@@ -828,6 +828,8 @@ export class FloorScanService {
           shortQty: s.shortQty,
           reportedQty: s.reportedQty,
           maxNow: s.maxNow,
+          // 01/12/2026: đoạn dư theo phương án (đã gồm trong maxNow, không gồm trong required).
+          planSurplus: s.planSurplus ?? 0,
           physicalLeft: s.physicalLeft,
           byOrder: s.byOrder.map((b) => ({
             productionOrderId: b.productionOrderId,
@@ -840,6 +842,7 @@ export class FloorScanService {
             shortQty: b.shortQty,
             reportedQty: b.reportedQty,
             maxNow: b.maxNow,
+            planSurplus: b.planSurplus ?? 0,
             physicalLeft: b.physicalLeft,
           })),
         })),

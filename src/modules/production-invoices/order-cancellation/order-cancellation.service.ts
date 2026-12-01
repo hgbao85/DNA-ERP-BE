@@ -50,6 +50,7 @@ import { WovenStockService } from '../../woven-stock/woven-stock.service';
 import { WorkshopWarehouseResolver } from '../../stock/workshop-warehouse.util';
 import { loadSteelUsage } from '../../steel-issues/steel-usage.util';
 import { DecideCutDto, PendingSteelReturnDto } from './order-cancellation.dto';
+import { buildCutImpactRows, cancelLenhCode, CancelImpactRow } from './order-cancellation.util';
 import {
   barsLeftCutTeamById,
   outstandingShortById,
@@ -140,6 +141,11 @@ export interface CancelWipSnapshot {
   floorStartedAt: string | null;
   /** Đoạn đã báo cắt cho SKU này, theo quy cách đoạn + trạng thái đợt cắt. */
   cutSegments: { segmentSpecId: string; status: string; qty: number }[];
+  /**
+   * 01/12/2026: lỗi / thiếu KCS đã ghi của các đợt cắt thuộc đúng lệnh SKU này, cộng theo cỡ. Không có (snapshot cũ) = hộp huỷ giữ
+   * cách hiện cũ, không tính bù. Đợt cắt cũ không gắn lệnh (productionOrderId null) không gán được cho SKU nên không vào đây.
+   */
+  cutFailed?: { segmentSpecId: string; failedQty: number; shortQty: number }[];
   /** Mảnh đã báo Hàn/Sơn/... (ProductionBatch), theo công đoạn + mảnh + trạng thái. */
   pieceBatches: { stage: string; pieceId: string; status: string; qty: number }[];
   /** Mảnh vật tư thành phẩm (PieceStepBatch) đã báo. */
@@ -198,7 +204,7 @@ export interface CancelImpactDto {
   purchasedAmountTotal: number;
   missingPriceCount: number;
   /** Hàng đã làm ra của SKU này theo công đoạn. */
-  stages: { stage: string; label: string; rows: { name: string; qty: number }[] }[];
+  stages: { stage: string; label: string; rows: CancelImpactRow[] }[];
 }
 
 const REQUEST_INCLUDE = {
@@ -361,7 +367,11 @@ export class OrderCancellationService {
         ].map((p) => BigInt(p.pieceId)),
       ),
     ];
-    const specIds = [...new Set(snap.cutSegments.map((c) => BigInt(c.segmentSpecId)))];
+    const specIds = [
+      ...new Set(
+        [...snap.cutSegments, ...(snap.cutFailed ?? [])].map((c) => BigInt(c.segmentSpecId)),
+      ),
+    ];
     const [materials, pieces, specs] = await Promise.all([
       steelMaterialIds.length
         ? this.prisma.material.findMany({
@@ -397,20 +407,15 @@ export class OrderCancellationService {
       sumBy(
         rows.map((r) => ({ key: pieceName.get(r.pieceId) ?? `Mảnh #${r.pieceId}`, qty: r.qty })),
       );
-    const CUT_STATUS: Record<string, string> = {
-      CUTTING: 'đang cắt',
-      AWAITING_QC: 'chờ KCS',
-      QC_PASSED: 'KCS đạt',
-    };
     const stages: CancelImpactDto['stages'] = [
       {
         stage: 'CUT',
         label: 'Cắt sắt (đoạn)',
-        rows: sumBy(
-          snap.cutSegments.map((c) => ({
-            key: `${specName.get(c.segmentSpecId) ?? `Đoạn #${c.segmentSpecId}`} (${CUT_STATUS[c.status] ?? c.status})`,
-            qty: c.qty,
-          })),
+        // 01/12/2026: "KCS đạt" = số đạt thật; lỗi / thiếu ghi dòng riêng (xem buildCutImpactRows).
+        rows: buildCutImpactRows(
+          snap.cutSegments,
+          snap.cutFailed,
+          (id) => specName.get(id) ?? `Đoạn #${id}`,
         ),
       },
       ...(['PHOI', 'HAN', 'SON'] as const).map((st) => ({
@@ -1236,7 +1241,23 @@ export class OrderCancellationService {
       reason: row.reason,
       signedLineCount: outcome.signedLineCount,
     });
+    // 01/12/2026 (quản lý trả lời QA 30/11): Sales cũng phải biết đơn của mình vừa bị huỷ lệnh + lý do.
+    await this.emitSalesCancelled(outcome, row.id, actor.id, {
+      factoryCode,
+      lenhCode,
+      quantity: row.productionOrder.quantity,
+      reason: row.reason,
+      note,
+    });
     this.publish(row.productionOrderId, actor.id);
+    if (outcome.salesOrderId != null) {
+      this.realtime.publishEntityChanged({
+        entity: 'SALES_ORDER',
+        entityId: outcome.salesOrderId,
+        action: 'UPDATED',
+        actorId: actor.id,
+      });
+    }
     if (outcome.productionInvoiceId != null) {
       this.realtime.publishEntityChanged({
         entity: 'PRODUCTION_INVOICE',
@@ -1386,6 +1407,8 @@ export class OrderCancellationService {
       orderId,
       itemId: item.id,
       productionInvoiceId: item.productionInvoiceId,
+      salesOrderId: item.salesOrderId,
+      salesOrderItemId: item.salesOrderItemId,
       invoiceCancelled,
       steelIssued: snapshot.steelIssuedForInvoice.length > 0,
       signedLineCount: 0,
@@ -1717,48 +1740,55 @@ export class OrderCancellationService {
     productionInvoiceId: bigint | null,
   ): Promise<CancelWipSnapshot> {
     const orderId = order.id;
-    const [cut, batches, steps, weaveOut, weaveIn, checks, packed, steel] = await Promise.all([
-      tx.cutPatternSegment.findMany({
-        where: { cutBundle: { productionOrderId: orderId } },
-        select: { segmentSpecId: true, qty: true, cutBundle: { select: { status: true } } },
-      }),
-      tx.productionBatch.groupBy({
-        by: ['stage', 'pieceId', 'status'],
-        where: { productionOrderId: orderId },
-        _sum: { reportedQty: true },
-      }),
-      tx.pieceStepBatch.groupBy({
-        by: ['pieceId'],
-        where: { productionOrderId: orderId },
-        _sum: { qty: true },
-      }),
-      tx.weavingIssue.groupBy({
-        by: ['pieceId'],
-        where: { productionOrderId: orderId },
-        _sum: { qty: true },
-      }),
-      tx.weavingReceipt.groupBy({
-        by: ['pieceId'],
-        where: { productionOrderId: orderId },
-        _sum: { qty: true },
-      }),
-      tx.transferCheckResult.groupBy({
-        by: ['pieceId'],
-        where: { productionInvoiceItemId: order.productionInvoiceItemId },
-        _sum: { checkedQty: true },
-      }),
-      tx.packagingRecord.aggregate({
-        where: { productionInvoiceItemId: order.productionInvoiceItemId },
-        _sum: { boxesPacked: true },
-      }),
-      productionInvoiceId == null
-        ? Promise.resolve([])
-        : tx.steelIssue.groupBy({
-            by: ['materialId', 'barLengthMm'],
-            where: { productionInvoiceId },
-            _sum: { barCount: true, receivedBarCount: true },
-          }),
-    ]);
+    const [cut, cutQc, batches, steps, weaveOut, weaveIn, checks, packed, steel] =
+      await Promise.all([
+        tx.cutPatternSegment.findMany({
+          where: { cutBundle: { productionOrderId: orderId } },
+          select: { segmentSpecId: true, qty: true, cutBundle: { select: { status: true } } },
+        }),
+        // 01/12/2026: lỗi / thiếu KCS của các đợt cắt thuộc lệnh SKU này (cutSegments.qty vẫn là số đã báo - đợt 2 dựa vào).
+        tx.qcReviewSegment.groupBy({
+          by: ['segmentSpecId'],
+          where: { qcReview: { cutBundle: { productionOrderId: orderId } } },
+          _sum: { failedQty: true, shortQty: true },
+        }),
+        tx.productionBatch.groupBy({
+          by: ['stage', 'pieceId', 'status'],
+          where: { productionOrderId: orderId },
+          _sum: { reportedQty: true },
+        }),
+        tx.pieceStepBatch.groupBy({
+          by: ['pieceId'],
+          where: { productionOrderId: orderId },
+          _sum: { qty: true },
+        }),
+        tx.weavingIssue.groupBy({
+          by: ['pieceId'],
+          where: { productionOrderId: orderId },
+          _sum: { qty: true },
+        }),
+        tx.weavingReceipt.groupBy({
+          by: ['pieceId'],
+          where: { productionOrderId: orderId },
+          _sum: { qty: true },
+        }),
+        tx.transferCheckResult.groupBy({
+          by: ['pieceId'],
+          where: { productionInvoiceItemId: order.productionInvoiceItemId },
+          _sum: { checkedQty: true },
+        }),
+        tx.packagingRecord.aggregate({
+          where: { productionInvoiceItemId: order.productionInvoiceItemId },
+          _sum: { boxesPacked: true },
+        }),
+        productionInvoiceId == null
+          ? Promise.resolve([])
+          : tx.steelIssue.groupBy({
+              by: ['materialId', 'barLengthMm'],
+              where: { productionInvoiceId },
+              _sum: { barCount: true, receivedBarCount: true },
+            }),
+      ]);
 
     const cutAgg = new Map<string, { segmentSpecId: string; status: string; qty: number }>();
     for (const c of cut) {
@@ -1777,6 +1807,13 @@ export class OrderCancellationService {
       floorStage: order.floorStage,
       floorStartedAt: order.floorStartedAt?.toISOString() ?? null,
       cutSegments: [...cutAgg.values()],
+      cutFailed: cutQc
+        .map((q) => ({
+          segmentSpecId: q.segmentSpecId.toString(),
+          failedQty: q._sum.failedQty ?? 0,
+          shortQty: q._sum.shortQty ?? 0,
+        }))
+        .filter((q) => q.failedQty > 0 || q.shortQty > 0),
       pieceBatches: batches.map((b) => ({
         stage: b.stage,
         pieceId: b.pieceId.toString(),
@@ -1840,6 +1877,36 @@ export class OrderCancellationService {
     }
   }
 
+  /**
+   * 01/12/2026: báo cả vai SALES_STAFF (đơn bán không lưu người tạo) khi Sếp duyệt huỷ lệnh của dòng gắn đơn bán. Best-effort:
+   * lỗi chỉ log, không làm hỏng việc huỷ đã ghi. Dòng tạo tay (không gắn dòng đơn) thì không gửi.
+   */
+  private async emitSalesCancelled(
+    outcome: ApproveOutcome,
+    requestId: bigint,
+    actorId: string,
+    p: { factoryCode: string; lenhCode: string; quantity: number; reason: string; note?: string },
+  ): Promise<void> {
+    if (outcome.salesOrderItemId == null || outcome.salesOrderId == null) return;
+    try {
+      const so = await this.prisma.salesOrder.findUnique({
+        where: { id: outcome.salesOrderId },
+        select: { orderCode: true },
+      });
+      if (!so) return;
+      await this.notifications.emit('PO_CANCELLED_SALES', {
+        entityId: outcome.orderId.toString(),
+        actorId,
+        dedupeKey: `PO_CANCELLED_SALES:${requestId.toString()}`,
+        params: { salesOrderCode: so.orderCode, ...p },
+      });
+    } catch (error) {
+      this.logger.error(
+        `Không gửi được PO_CANCELLED_SALES (đề nghị ${requestId}): ${(error as Error).message}`,
+      );
+    }
+  }
+
   private publish(orderId: bigint, actorId: string): void {
     this.realtime.publishEntityChanged({
       entity: 'PRODUCTION_ORDER',
@@ -1866,11 +1933,12 @@ export class OrderCancellationService {
       productionInvoiceCode: item.productionInvoice?.code ?? null,
       productionInvoiceItemId: item.id.toString(),
       lsxCode: item.lsxCode,
-      lenhCode:
-        item.lsxCode ??
-        r.replacementItem?.lsxCode ??
-        item.productionInvoice?.code ??
-        r.productionOrder.poNumber,
+      lenhCode: cancelLenhCode({
+        lsxCode: item.lsxCode,
+        replacementLsxCode: r.replacementItem?.lsxCode,
+        invoiceCode: item.productionInvoice?.code,
+        poNumber: r.productionOrder.poNumber,
+      }),
       factoryCode: item.mfgProduct.factoryCode,
       quantity: r.productionOrder.quantity,
       status: r.status,
@@ -1895,6 +1963,9 @@ interface ApproveOutcome {
   orderId: bigint;
   itemId: bigint;
   productionInvoiceId: bigint | null;
+  /** 01/12/2026: dòng đơn bán của SKU (null = dòng tạo tay) - để báo Sales sau commit. */
+  salesOrderId: bigint | null;
+  salesOrderItemId: bigint | null;
   invoiceCancelled: boolean;
   steelIssued: boolean;
   /** Ghi sau commit (afterApproved) - số dòng mua đã ký NCC còn chờ hàng, để báo Mua hàng. */

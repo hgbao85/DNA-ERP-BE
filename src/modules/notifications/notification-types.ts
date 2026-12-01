@@ -356,6 +356,18 @@ export interface PoCancelledNotificationParams {
   signedLineCount: number;
 }
 
+/** 01/12/2026: Sếp duyệt huỷ lệnh - báo Sales (cả vai SALES_STAFF, đơn bán không lưu người tạo). */
+export interface PoCancelledSalesNotificationParams {
+  salesOrderCode: string;
+  factoryCode: string;
+  lenhCode: string;
+  quantity: number;
+  /** Lý do KHSX đề nghị huỷ. */
+  reason: string;
+  /** Ghi chú của Sếp khi duyệt (nếu có). */
+  note?: string;
+}
+
 export interface PoCancelReplanKeptNotificationParams {
   lenhCode: string;
   reason: string;
@@ -2439,6 +2451,25 @@ const notificationTypeDefinitions = {
       ],
     }),
   } satisfies NotificationTypeDef<PoCancelledNotificationParams>,
+
+  /** 01/12/2026 (quản lý trả lời QA 30/11): báo Sales khi Sếp duyệt huỷ lệnh của dòng đơn bán - entityId là id lệnh SX; dedupeKey
+   *  người gọi đưa: `PO_CANCELLED_SALES:<id đề nghị>`. Gửi cả vai SALES_STAFF vì SalesOrder không lưu người tạo. */
+  PO_CANCELLED_SALES: {
+    category: 'RESULT',
+    severity: 'WARNING',
+    entityType: 'PRODUCTION_ORDER',
+    title: (p: PoCancelledSalesNotificationParams) =>
+      `Đơn ${p.salesOrderCode}: ${p.factoryCode} bị huỷ lệnh ${p.lenhCode}`,
+    message: (p: PoCancelledSalesNotificationParams) =>
+      `Sếp đã duyệt huỷ lệnh ${p.lenhCode} của SKU ${p.factoryCode} (${p.quantity} bộ). Lý do: ${p.reason}. Dòng đơn về "Lên kế hoạch", Kế hoạch SX sẽ lên lệnh lại; hạn giao của đơn giữ nguyên.` +
+      (p.note ? ` Ghi chú của Sếp: ${p.note}` : ''),
+    link: (p: PoCancelledSalesNotificationParams) => ({
+      module: 'sales',
+      page: 'orders',
+      params: { focus: `SALES_ORDER_CODE:${p.salesOrderCode}` },
+    }),
+    recipients: () => ({ roles: [BUSINESS_ROLES.SALES_STAFF] }),
+  } satisfies NotificationTypeDef<PoCancelledSalesNotificationParams>,
 
   /** Lệnh gộp huỷ 1 SKU: phương án cắt tính lại cho phần còn lại không dùng được (vượt ngưỡng / vô nghiệm / lỗi) -> đang GIỮ phương
    *  án cũ (cắt hết, phần SKU huỷ thành dư). KHSX tự quyết "Tính lại" (xin đặc cách) hay giữ. */

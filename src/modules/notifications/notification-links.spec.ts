@@ -253,3 +253,32 @@ describe('BOOKING_SHIPPED (lượt 6, 30/11/2026)', () => {
     expect(def.message({ ...base, shippedQty: 7 })).toMatch(/Thiếu 3 bộ/);
   });
 });
+
+describe('NOTIFICATION_TYPES - PO_CANCELLED_SALES (01/12/2026)', () => {
+  const def = NOTIFICATION_TYPES.PO_CANCELLED_SALES;
+  const params = {
+    salesOrderCode: 'DH-A-01',
+    factoryCode: 'SKU-01',
+    lenhCode: 'LSX-9',
+    quantity: 12,
+    reason: 'Khách đổi mẫu',
+  };
+
+  it('báo cả vai SALES_STAFF, link tới màn đơn hàng của Sales và nháy theo mã đơn', () => {
+    expect(def.recipients(params)).toEqual({ roles: ['SALES_STAFF'] });
+    expect(def.link?.(params)).toEqual({
+      module: 'sales',
+      page: 'orders',
+      params: { focus: 'SALES_ORDER_CODE:DH-A-01' },
+    });
+    expect(def.entityType).toBe('PRODUCTION_ORDER');
+  });
+
+  it('tiêu đề / nội dung có lý do; chỉ thêm ghi chú của Sếp khi có', () => {
+    expect(def.title(params)).toBe('Đơn DH-A-01: SKU-01 bị huỷ lệnh LSX-9');
+    const without = def.message(params);
+    expect(without).toContain('Lý do: Khách đổi mẫu');
+    expect(without).not.toContain('Ghi chú của Sếp');
+    expect(def.message({ ...params, note: 'Làm lại đi' })).toContain('Ghi chú của Sếp: Làm lại đi');
+  });
+});

@@ -1,5 +1,6 @@
-/* eslint-disable @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-unsafe-member-access, @typescript-eslint/no-unsafe-call, @typescript-eslint/no-explicit-any, @typescript-eslint/no-unsafe-argument -- mock prisma dạng jest.fn, gọi hàm private */
+/* eslint-disable @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-unsafe-member-access, @typescript-eslint/no-unsafe-call, @typescript-eslint/no-explicit-any, @typescript-eslint/no-unsafe-argument, @typescript-eslint/no-unsafe-return -- mock prisma dạng jest.fn, gọi hàm private */
 import { OrderCancellationService, orderCancelPiLockKey } from './order-cancellation.service';
+import { buildCutImpactRows } from './order-cancellation.util';
 
 /**
  * 2 lỗi Cao của huỷ lệnh đợt 1 (review IT 23/11, còn ở main 02016a3):
@@ -155,5 +156,277 @@ describe('OrderCancellationService - 2 lỗi Cao đợt 1', () => {
     await onComplete!();
     expect(cuttingProposals.approveCancellationReplan).not.toHaveBeenCalled();
     expect(productionInvoices.computeNonSteelPurchaseProposals).not.toHaveBeenCalled();
+  });
+});
+
+/** 01/12/2026 (quản lý trả lời QA 30/11): hộp duyệt huỷ ghi số KCS đạt thật + dòng lỗi riêng; báo Sales khi Sếp duyệt huỷ. */
+describe('OrderCancellationService - 01/12 hộp duyệt huỷ (KCS đạt thật) + báo Sales', () => {
+  const spec = (id: string) => (id === '1' ? 'SAT-001 650 mm' : `Cỡ ${id}`);
+  const newSvc = (prisma: any = {}, notifications: any = {}, realtime: any = {}) =>
+    new OrderCancellationService(
+      prisma,
+      {} as never,
+      notifications as never,
+      realtime as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      {} as never,
+    ) as any;
+
+  describe('buildCutImpactRows', () => {
+    it('ca L-04: báo 5, KCS 4 đạt / 1 lỗi -> "(KCS đạt)" 4 và dòng lỗi riêng 1', () => {
+      const rows = buildCutImpactRows(
+        [{ segmentSpecId: '1', status: 'QC_PASSED', qty: 5 }],
+        [{ segmentSpecId: '1', failedQty: 1, shortQty: 0 }],
+        spec,
+      );
+      expect(rows).toEqual([
+        { name: 'SAT-001 650 mm (KCS đạt)', qty: 4, kind: 'OK' },
+        { name: 'SAT-001 650 mm - lỗi', qty: 1, kind: 'FAILED' },
+      ]);
+    });
+
+    it('đợt đang cắt / chờ KCS giữ số báo; chỉ đợt QC_PASSED bị trừ lỗi', () => {
+      const rows = buildCutImpactRows(
+        [
+          { segmentSpecId: '1', status: 'QC_PASSED', qty: 5 },
+          { segmentSpecId: '1', status: 'AWAITING_QC', qty: 3 },
+          { segmentSpecId: '1', status: 'CUTTING', qty: 2 },
+        ],
+        [{ segmentSpecId: '1', failedQty: 2, shortQty: 0 }],
+        spec,
+      );
+      expect(rows).toContainEqual({ name: 'SAT-001 650 mm (KCS đạt)', qty: 3, kind: 'OK' });
+      expect(rows).toContainEqual({ name: 'SAT-001 650 mm (chờ KCS)', qty: 3, kind: 'PENDING' });
+      expect(rows).toContainEqual({ name: 'SAT-001 650 mm (đang cắt)', qty: 2, kind: 'PENDING' });
+    });
+
+    it('thiếu ghi dòng riêng và cũng trừ khỏi số đạt', () => {
+      const rows = buildCutImpactRows(
+        [{ segmentSpecId: '1', status: 'QC_PASSED', qty: 6 }],
+        [{ segmentSpecId: '1', failedQty: 1, shortQty: 2 }],
+        spec,
+      );
+      expect(rows).toEqual([
+        { name: 'SAT-001 650 mm (KCS đạt)', qty: 3, kind: 'OK' },
+        { name: 'SAT-001 650 mm - lỗi', qty: 1, kind: 'FAILED' },
+        { name: 'SAT-001 650 mm - KCS ghi thiếu', qty: 2, kind: 'FAILED' },
+      ]);
+    });
+
+    it('lỗi + thiếu bằng đúng số báo -> dòng "KCS đạt" bị bỏ (0), dòng lỗi còn; vượt thì không ra số âm', () => {
+      const eq = buildCutImpactRows(
+        [{ segmentSpecId: '1', status: 'QC_PASSED', qty: 3 }],
+        [{ segmentSpecId: '1', failedQty: 2, shortQty: 1 }],
+        spec,
+      );
+      expect(eq.map((r) => r.name)).toEqual([
+        'SAT-001 650 mm - lỗi',
+        'SAT-001 650 mm - KCS ghi thiếu',
+      ]);
+      const over = buildCutImpactRows(
+        [{ segmentSpecId: '1', status: 'QC_PASSED', qty: 2 }],
+        [{ segmentSpecId: '1', failedQty: 5, shortQty: 0 }],
+        spec,
+      );
+      expect(over.every((r) => r.qty >= 0)).toBe(true);
+      expect(over.find((r) => r.name.includes('KCS đạt'))).toBeUndefined();
+    });
+
+    it('snapshot cũ (không có cutFailed): giữ số báo, không tính bù', () => {
+      const rows = buildCutImpactRows(
+        [{ segmentSpecId: '1', status: 'QC_PASSED', qty: 5 }],
+        undefined,
+        spec,
+      );
+      expect(rows).toEqual([{ name: 'SAT-001 650 mm (KCS đạt)', qty: 5, kind: 'OK' }]);
+    });
+  });
+
+  describe('impact() - dòng Cắt sắt', () => {
+    it('đọc cutFailed trong snapshot: không tính lại, rows có dòng lỗi', async () => {
+      const prisma: any = {
+        productionOrderCancelRequest: {
+          findUnique: jest.fn().mockResolvedValue({
+            id: 5n,
+            wipSnapshot: {
+              takenAt: '2026-12-01T00:00:00.000Z',
+              floorStage: 'CUT',
+              floorStartedAt: null,
+              cutSegments: [{ segmentSpecId: '1', status: 'QC_PASSED', qty: 5 }],
+              cutFailed: [{ segmentSpecId: '1', failedQty: 1, shortQty: 0 }],
+              pieceBatches: [],
+              pieceStepQty: [],
+              weavingIssued: [],
+              weavingReceived: [],
+              transferChecked: [],
+              boxesPacked: 0,
+              steelIssuedForInvoice: [],
+            },
+            productionOrder: {
+              id: 70n,
+              floorStage: 'CUT',
+              floorStartedAt: null,
+              productionInvoiceItemId: 130n,
+              productionInvoiceItem: { productionInvoiceId: null, productionInvoice: null },
+            },
+          }),
+        },
+        purchaseProposalItem: { findMany: jest.fn().mockResolvedValue([]) },
+        material: { findMany: jest.fn().mockResolvedValue([]) },
+        piece: { findMany: jest.fn().mockResolvedValue([]) },
+        segmentSpec: {
+          findMany: jest
+            .fn()
+            .mockResolvedValue([{ id: 1n, cutLengthMm: 650, material: { code: 'SAT-001' } }]),
+        },
+        $transaction: jest.fn(),
+      };
+      const dto = await newSvc(prisma).impact('5');
+      expect(prisma.$transaction).not.toHaveBeenCalled();
+      const cut = dto.stages.find((s: any) => s.stage === 'CUT');
+      expect(cut.rows).toEqual([
+        { name: 'SAT-001 650 mm (KCS đạt)', qty: 4, kind: 'OK' },
+        { name: 'SAT-001 650 mm - lỗi', qty: 1, kind: 'FAILED' },
+      ]);
+    });
+  });
+
+  describe('snapshotWip - cutFailed', () => {
+    it('gom lỗi / thiếu theo cỡ của đợt cắt thuộc đúng lệnh; bỏ cỡ không lỗi', async () => {
+      const gb = () => ({ groupBy: jest.fn().mockResolvedValue([]) });
+      const tx: any = {
+        cutPatternSegment: { findMany: jest.fn().mockResolvedValue([]) },
+        qcReviewSegment: {
+          groupBy: jest.fn().mockResolvedValue([
+            { segmentSpecId: 1n, _sum: { failedQty: 1, shortQty: null } },
+            { segmentSpecId: 2n, _sum: { failedQty: 0, shortQty: 0 } },
+          ]),
+        },
+        productionBatch: gb(),
+        pieceStepBatch: gb(),
+        weavingIssue: gb(),
+        weavingReceipt: gb(),
+        transferCheckResult: gb(),
+        packagingRecord: { aggregate: jest.fn().mockResolvedValue({ _sum: { boxesPacked: 0 } }) },
+      };
+      const snap = await newSvc().snapshotWip(
+        tx,
+        { id: 70n, floorStage: 'CUT', floorStartedAt: null, productionInvoiceItemId: 130n },
+        null,
+      );
+      expect(snap.cutFailed).toEqual([{ segmentSpecId: '1', failedQty: 1, shortQty: 0 }]);
+      expect(tx.qcReviewSegment.groupBy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { qcReview: { cutBundle: { productionOrderId: 70n } } },
+        }),
+      );
+    });
+  });
+
+  describe('decide - báo Sales', () => {
+    const baseRow = (over: Record<string, unknown> = {}) => ({
+      id: 5n,
+      status: 'PENDING',
+      productionOrderId: 70n,
+      reason: 'Khách đổi mẫu',
+      requestedById: 'khsx1',
+      productionOrder: {
+        id: 70n,
+        poNumber: 'PO-70',
+        quantity: 12,
+        productionInvoiceItem: {
+          id: 130n,
+          lsxCode: 'LSX-9',
+          productionInvoice: { id: 89n, code: 'PI-89' },
+          mfgProduct: { factoryCode: 'SKU-01' },
+        },
+      },
+      ...over,
+    });
+    const makeDecide = (outcomeOver: Record<string, unknown> = {}) => {
+      const notifications = { emit: jest.fn().mockResolvedValue(undefined), resolve: jest.fn() };
+      const realtime = { publishEntityChanged: jest.fn() };
+      const prisma: any = {
+        productionOrderCancelRequest: {
+          findUnique: jest.fn().mockResolvedValue(baseRow()),
+          findUniqueOrThrow: jest.fn().mockResolvedValue(baseRow({ status: 'APPROVED' })),
+          updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+        },
+        salesOrder: { findUnique: jest.fn().mockResolvedValue({ orderCode: 'DH-A-01' }) },
+        $transaction: jest.fn().mockResolvedValue({
+          orderId: 70n,
+          itemId: 130n,
+          productionInvoiceId: 89n,
+          salesOrderId: 10n,
+          salesOrderItemId: 20n,
+          invoiceCancelled: false,
+          steelIssued: false,
+          signedLineCount: 0,
+          replanNote: undefined,
+          closedDeadlineBatchIds: [],
+          ...outcomeOver,
+        }),
+      };
+      const svc = newSvc(prisma, notifications, realtime);
+      svc.afterApproved = jest.fn().mockResolvedValue(undefined);
+      return { svc, prisma, notifications, realtime };
+    };
+    const salesEmits = (n: { emit: jest.Mock }) =>
+      n.emit.mock.calls.filter((c) => c[0] === 'PO_CANCELLED_SALES');
+
+    it('duyệt dòng gắn đơn bán -> emit PO_CANCELLED_SALES đúng params + dedupeKey, phát realtime SALES_ORDER', async () => {
+      const { svc, notifications, realtime } = makeDecide();
+      await svc.decide({ id: 'boss1' }, '5', { approve: true, note: 'OK làm lại' });
+      const calls = salesEmits(notifications);
+      expect(calls).toHaveLength(1);
+      expect(calls[0][1]).toEqual({
+        entityId: '70',
+        actorId: 'boss1',
+        dedupeKey: 'PO_CANCELLED_SALES:5',
+        params: {
+          salesOrderCode: 'DH-A-01',
+          factoryCode: 'SKU-01',
+          lenhCode: 'LSX-9',
+          quantity: 12,
+          reason: 'Khách đổi mẫu',
+          note: 'OK làm lại',
+        },
+      });
+      expect(realtime.publishEntityChanged).toHaveBeenCalledWith({
+        entity: 'SALES_ORDER',
+        entityId: 10n,
+        action: 'UPDATED',
+        actorId: 'boss1',
+      });
+    });
+
+    it('dòng tạo tay (không gắn dòng đơn) -> không emit, không realtime SALES_ORDER', async () => {
+      const { svc, notifications, realtime } = makeDecide({
+        salesOrderId: null,
+        salesOrderItemId: null,
+      });
+      await svc.decide({ id: 'boss1' }, '5', { approve: true });
+      expect(salesEmits(notifications)).toHaveLength(0);
+      expect(realtime.publishEntityChanged).not.toHaveBeenCalledWith(
+        expect.objectContaining({ entity: 'SALES_ORDER' }),
+      );
+    });
+
+    it('từ chối -> không emit PO_CANCELLED_SALES', async () => {
+      const { svc, notifications } = makeDecide();
+      await svc.decide({ id: 'boss1' }, '5', { approve: false, note: 'Chưa được' });
+      expect(salesEmits(notifications)).toHaveLength(0);
+    });
+
+    it('emit lỗi -> việc duyệt huỷ vẫn xong', async () => {
+      const { svc, notifications } = makeDecide();
+      notifications.emit.mockImplementation((type: string) =>
+        type === 'PO_CANCELLED_SALES' ? Promise.reject(new Error('boom')) : Promise.resolve(),
+      );
+      await expect(svc.decide({ id: 'boss1' }, '5', { approve: true })).resolves.toBeDefined();
+    });
   });
 });

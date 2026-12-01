@@ -595,7 +595,7 @@ describe('SteelIssuesService', () => {
         .create('1', { materialId: '30', barLengthMm: 6000, barCount: 20 }, 'user-1', null)
         .catch((e: Error) => e);
       expect(err).toBeInstanceOf(BadRequestException);
-      expect((err as Error).message).toContain('5900mm');
+      expect((err as Error).message).toContain('5900 mm - kho chưa xuất cây 6000 mm');
       expect(prisma.cuttingProposalLine.findMany).toHaveBeenCalledWith(
         expect.objectContaining({
           // eslint-disable-next-line @typescript-eslint/no-unsafe-assignment -- jest mock typing
@@ -694,7 +694,7 @@ describe('SteelIssuesService', () => {
         .create('1', { materialId: '30', barLengthMm: 6000, barCount: 1 }, 'user-1', null)
         .catch((e: Error) => e);
       expect(wrongLen).toBeInstanceOf(BadRequestException);
-      expect((wrongLen as Error).message).toContain('dùng cây dài 5650mm');
+      expect((wrongLen as Error).message).toContain('dùng cây 5650 mm');
 
       prisma.cuttingProposalLine.findMany.mockResolvedValueOnce(leftoverOnly);
       prisma.steelIssue.aggregate.mockResolvedValueOnce({ _sum: { barCount: 1 } });
@@ -715,7 +715,7 @@ describe('SteelIssuesService', () => {
         .catch((e: Error) => e);
 
       expect(err).toBeInstanceOf(BadRequestException);
-      expect((err as Error).message).toContain('5800 / 6000mm');
+      expect((err as Error).message).toContain('5800 / 6000 mm');
     });
   });
 
@@ -2757,6 +2757,71 @@ describe('SteelIssuesService', () => {
       const [result] = await service.getIssuePlan('1');
 
       expect(result.physicalStockQty).toBe(50); // không phải 80
+    });
+
+    it('phương án 6000, kho có 5900 qty 4, 6000 qty 7, 5800 qty 0 -> otherStock chỉ [5900 x 4]', async () => {
+      prisma.cuttingProposalLine.findMany.mockResolvedValue([lineRow]); // bestStockLengthMm 6000
+      prisma.material.findMany.mockResolvedValue([
+        { id: 30n, warehouseId: 800n, code: 'ST-18', name: 'Sắt vuông 18x18' },
+      ]);
+      prisma.stockQuant.findMany.mockResolvedValue([
+        { warehouseId: 800n, materialId: 30n, stockLengthMm: 6000, qty: decimal(7) },
+        { warehouseId: 800n, materialId: 30n, stockLengthMm: 5900, qty: decimal(4) },
+        { warehouseId: 800n, materialId: 30n, stockLengthMm: 5800, qty: decimal(0) },
+      ]);
+
+      const [result] = await service.getIssuePlan('1');
+
+      expect(result.otherStock).toEqual([{ lengthMm: 5900, qty: 4 }]);
+      expect(result.physicalStockQty).toBe(7);
+    });
+
+    it('otherStock bỏ dòng tồn chiều dài <= 0', async () => {
+      prisma.cuttingProposalLine.findMany.mockResolvedValue([lineRow]); // 6000
+      prisma.material.findMany.mockResolvedValue([
+        { id: 30n, warehouseId: 800n, code: 'ST-18', name: 'Sắt vuông 18x18' },
+      ]);
+      prisma.stockQuant.findMany.mockResolvedValue([
+        { warehouseId: 800n, materialId: 30n, stockLengthMm: 0, qty: decimal(3) },
+        { warehouseId: 800n, materialId: 30n, stockLengthMm: -100, qty: decimal(2) },
+        { warehouseId: 800n, materialId: 30n, stockLengthMm: 5900, qty: decimal(4) },
+      ]);
+
+      const [result] = await service.getIssuePlan('1');
+
+      expect(result.otherStock).toEqual([{ lengthMm: 5900, qty: 4 }]);
+    });
+
+    it('phương án không tách được số cây theo chiều dài: bestStockLengthMm vẫn không bị liệt vào otherStock', async () => {
+      prisma.cuttingProposalLine.findMany.mockResolvedValue([
+        { materialId: 30n, totalBars: 4, bestStockLengthMm: 6000, patterns: [] },
+      ]);
+      prisma.material.findMany.mockResolvedValue([
+        { id: 30n, warehouseId: 800n, code: 'ST-18', name: 'Sắt vuông 18x18' },
+      ]);
+      prisma.stockQuant.findMany.mockResolvedValue([
+        { warehouseId: 800n, materialId: 30n, stockLengthMm: 6000, qty: decimal(7) },
+        { warehouseId: 800n, materialId: 30n, stockLengthMm: 5900, qty: decimal(4) },
+      ]);
+
+      const [result] = await service.getIssuePlan('1');
+
+      expect(result.otherStock).toEqual([{ lengthMm: 5900, qty: 4 }]);
+    });
+
+    it('vật tư không có phương án (không có chiều dài phương án) -> otherStock rỗng', async () => {
+      prisma.cuttingProposalLine.findMany.mockResolvedValue([]);
+      prisma.steelIssue.findMany.mockResolvedValue([{ materialId: 30n, barCount: 2 }]);
+      prisma.material.findMany.mockResolvedValue([
+        { id: 30n, warehouseId: 800n, code: 'ST-18', name: 'Sắt vuông 18x18' },
+      ]);
+      prisma.stockQuant.findMany.mockResolvedValue([
+        { warehouseId: 800n, materialId: 30n, stockLengthMm: 5900, qty: decimal(4) },
+      ]);
+
+      const [result] = await service.getIssuePlan('1');
+
+      expect(result.otherStock).toEqual([]);
     });
   });
 
