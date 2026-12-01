@@ -102,6 +102,9 @@ describe('UpdateSystemConfigDto - máy cắt', () => {
     const prop = 'solverMachineByWorkshop';
     expect(await errorsOn({ [prop]: { PHUOC_AN: 'tu_dong' } })).toEqual([]);
     expect(await errorsOn({ [prop]: { PHUOC_AN: 'tu_dong', PHU_AN: 'laser' } })).toEqual([]);
+    expect(await errorsOn({ [prop]: { PHUOC_AN: 'tu_dong', PHU_AN: 'laser_tu_dong' } })).toEqual(
+      [],
+    );
     expect(await errorsOn({ [prop]: {} })).toEqual([]);
     expect(await errorsOn({ [prop]: { PHUOC_AN: 'plasma' } })).toContain(prop);
     expect(await errorsOn({ [prop]: { PHUOC_AN: 2 } })).toContain(prop);

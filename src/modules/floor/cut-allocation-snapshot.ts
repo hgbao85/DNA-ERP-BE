@@ -47,6 +47,7 @@ export const PROPOSAL_SELECT = {
       totalBars: true,
       bestStockLengthMm: true,
       machine: true,
+      bundleSummary: true,
       pieceSummary: true,
       material: { select: { id: true, code: true, name: true, spec: true } },
       patterns: {

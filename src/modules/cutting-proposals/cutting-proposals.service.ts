@@ -64,7 +64,12 @@ import {
   CuttingProposalResponseDto,
 } from './dto/cutting-proposal-response.dto';
 import { RequestCuttingBatchDto } from './dto/request-cutting-batch.dto';
-import { classifyPatternMachines, type PatternMachineGroup } from './pattern-machine-class.util';
+import {
+  asLaserGroups,
+  classifyPatternMachines,
+  isSplitLaserPattern,
+  type PatternMachineGroup,
+} from './pattern-machine-class.util';
 import { loadSegmentProcessInfo, resolveProposalBomEntries } from './proposal-segment-info.util';
 import {
   buildSizesRelaxNote,
@@ -338,6 +343,8 @@ export interface SolverProposeResponse {
       manual_bars: number;
       total_cuts: number;
       max_sizes_per_pattern: number;
+      laser_bars?: number;
+      laser_patterns?: number;
     };
   }>;
 }
@@ -349,12 +356,13 @@ export interface SolverProposeResponse {
  * tính (best-fill) và đường xác minh dùng ĐÚNG cùng cặp số với lượt giải thật.
  */
 export interface MachineSolverParams {
-  machine: SolverMachine;
+  /** 'laser_tu_dong' (01/12/2026): xưởng có đủ 2 máy - giải Laser rồi chia bó MC Tự động (solver-ts/machine-split.ts). */
+  machine: SolverMachine | 'laser_tu_dong';
   trimStart: number;
   bladeWidth: number;
   /** Các trường machine/bundle_* gộp thẳng vào body gửi solver. */
   body: {
-    machine: 'laser' | 'tu_dong';
+    machine: 'laser' | 'tu_dong' | 'laser_tu_dong';
     bundle_factors?: number[];
     max_manual_cuts?: number;
     max_sizes_per_pattern?: number;
@@ -1976,7 +1984,13 @@ export class CuttingProposalsService implements OnModuleInit {
           })),
           punchedDemand: demand,
         });
-        for (const [key, groups] of classified) groupsByPatternId.set(key, groups);
+        const unbundled = new Set(
+          line.patterns
+            .filter((p) => isSplitLaserPattern(line, p.bundles))
+            .map((p) => p.id.toString()),
+        );
+        for (const [key, groups] of classified)
+          groupsByPatternId.set(key, unbundled.has(key) ? asLaserGroups(groups) : groups);
       }
       return { context, groupsByPatternId };
     } catch (err) {
@@ -2028,7 +2042,7 @@ export class CuttingProposalsService implements OnModuleInit {
    */
   async getBatchSuggestions(
     chosenStockLengths?: StockLengthsByMaterial | null,
-    chosenMachine?: SolverMachine | null,
+    chosenMachine?: SolverMachine | 'laser_tu_dong' | null,
   ): Promise<CuttingBatchSuggestionDto[]> {
     const ctx = await this.loadBatchContextCached();
     if (ctx === null) return [];
@@ -2496,7 +2510,7 @@ export class CuttingProposalsService implements OnModuleInit {
    */
   async getBatchCandidates(
     chosenStockLengths?: StockLengthsByMaterial | null,
-    chosenMachine?: SolverMachine | null,
+    chosenMachine?: SolverMachine | 'laser_tu_dong' | null,
     /** true = lượt KIỂM BÙ nền (xem EXACT_CHECK_DEEP_*): mới là lượt gọi solver; lượt thường chỉ điền ô đã có kết quả nhớ. */
     deepVerify = false,
   ): Promise<CuttingBatchCandidateListDto> {
@@ -3811,9 +3825,10 @@ export class CuttingProposalsService implements OnModuleInit {
       // lúc chạy. Bảng rỗng = không gửi
       // (mọi loại dùng `bundle_factors` chung như cũ).
       const bundleFactorsBySpec = parseBundleFactorsBySpec(config.solverBundleFactorsBySpec);
-      const bundleFactorsByMaterialBody: Record<string, number[]> = {};
+      const bundleFactorsByMaterialBody: Record<string, number[] | null> = {};
+      const splitMode = machineParams.machine === 'laser_tu_dong';
       if (
-        machineParams.machine === SolverMachine.tu_dong &&
+        (machineParams.machine === SolverMachine.tu_dong || splitMode) &&
         Object.keys(bundleFactorsBySpec).length > 0 &&
         distinctMaterialIds.length > 0
       ) {
@@ -3821,12 +3836,28 @@ export class CuttingProposalsService implements OnModuleInit {
           where: { id: { in: distinctMaterialIds } },
           select: { id: true, name: true, spec: true },
         });
+        // Chế độ 2 máy: quy cách ngoài bảng không chặn - loại sắt đó đi MC Laser hết (null = cắt từng cây).
         const missing = findSteelSpecsOutsideBundleTable(specMaterials, bundleFactorsBySpec);
-        if (missing.length > 0) throw new BadRequestException(bundleSpecMissingMessage(missing));
+        if (missing.length > 0 && !splitMode)
+          throw new BadRequestException(bundleSpecMissingMessage(missing));
         for (const m of specMaterials) {
           const specKey = steelSpecKey(m.name, m.spec);
           const factors = specKey ? bundleFactorsBySpec[specKey] : undefined;
           if (factors) bundleFactorsByMaterialBody[m.id.toString()] = factors;
+          else if (splitMode) bundleFactorsByMaterialBody[m.id.toString()] = null;
+        }
+      }
+      // Chế độ 2 máy: đoạn phải DẬP lỗ oval (định mức có bước DAP) của chính lượt này -> kiểu cắt có đoạn đó đi MC Laser nguyên
+      // kiểu (Nhân 01/12 câu 2a). Đục lỗ (bước khoan) không tính.
+      const laserSizesByMaterialBody: Record<string, number[]> = {};
+      if (splitMode && job.stockDemand && job.stockDemand.entries.length > 0) {
+        const info = await loadSegmentProcessInfo(
+          this.prisma,
+          new Map([['job', job.stockDemand.entries]]),
+        );
+        for (const [materialId, byLen] of info.get('job')?.punchedByMaterial ?? []) {
+          const sizes = [...byLen.values()].filter((v) => v.count > 0).map((v) => v.cutLengthMm);
+          if (sizes.length > 0) laserSizesByMaterialBody[materialId] = sizes;
         }
       }
 
@@ -3848,6 +3879,9 @@ export class CuttingProposalsService implements OnModuleInit {
         ...machineParams.body,
         ...(Object.keys(bundleFactorsByMaterialBody).length > 0
           ? { bundle_factors_by_material: bundleFactorsByMaterialBody }
+          : {}),
+        ...(Object.keys(laserSizesByMaterialBody).length > 0
+          ? { laser_sizes_by_material: laserSizesByMaterialBody }
           : {}),
         max_waste_percentage:
           wasteOverride != null
@@ -3960,7 +3994,8 @@ export class CuttingProposalsService implements OnModuleInit {
       const solved: SolverProposeResponse =
         bomRows.length === 0 ? emptySolverResponse() : await callSolver(requestBody);
       const response = withStockOnlyLines(solved, segmentStockUse, segmentSpecLookup, {
-        machine: (requestBody as { machine?: 'laser' | 'tu_dong' }).machine ?? 'laser',
+        // Dòng "chỉ dùng kho" 0 cây: chế độ 2 máy ghi như Laser (không có bó).
+        machine: (requestBody as { machine?: string }).machine === 'tu_dong' ? 'tu_dong' : 'laser',
         thresholdPct: requestBody.max_waste_percentage,
       });
 
@@ -5695,16 +5730,18 @@ export class CuttingProposalsService implements OnModuleInit {
       | 'solverMaxSizesPerPattern'
       | 'solverLaserMinTailMm'
     >,
-    chosen: SolverMachine | null | undefined,
+    chosen: SolverMachine | 'laser_tu_dong' | null | undefined,
   ): MachineSolverParams {
     const machine = chosen ?? config.solverMachine ?? SolverMachine.laser;
-    if (machine === SolverMachine.tu_dong) {
+    // Chế độ 2 máy (Nhân 01/12 câu 7a): mọi kiểu cắt tính theo lưỡi / tề đầu MC Tự động, kèm tham số bó để
+    // bộ giải chia kiểu cắt sang bó / cắt tay / Laser sau khi giải.
+    if (machine === SolverMachine.tu_dong || machine === 'laser_tu_dong') {
       return {
         machine,
         trimStart: config.solverMctdTrimStartMm,
         bladeWidth: config.solverMctdBladeWidthMm.toNumber(),
         body: {
-          machine: 'tu_dong',
+          machine,
           bundle_factors: config.solverBundleFactors as number[],
           max_manual_cuts: config.solverMaxManualCuts,
           max_sizes_per_pattern: config.solverMaxSizesPerPattern,
@@ -5866,6 +5903,9 @@ export class CuttingProposalsService implements OnModuleInit {
       manualBars: summary.manual_bars,
       totalCuts: summary.total_cuts,
       maxSizesPerPattern: summary.max_sizes_per_pattern,
+      ...(summary.laser_bars !== undefined
+        ? { laserBars: summary.laser_bars, laserPatterns: summary.laser_patterns ?? 0 }
+        : {}),
     };
   }
 

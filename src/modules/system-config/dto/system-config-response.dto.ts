@@ -51,9 +51,9 @@ export class SystemConfigResponseDto {
   @Expose()
   @ApiProperty({
     type: 'object',
-    additionalProperties: { type: 'string', enum: ['laser', 'tu_dong'] },
+    additionalProperties: { type: 'string', enum: ['laser', 'tu_dong', 'laser_tu_dong'] },
   })
-  solverMachineByWorkshop!: Record<string, 'laser' | 'tu_dong'>;
+  solverMachineByWorkshop!: Record<string, 'laser' | 'tu_dong' | 'laser_tu_dong'>;
   /**
    * Số cây/bó của MC Tự động theo quy cách (V20, H13-26, FI19...); {} = dùng solverBundleFactors
    * chung.

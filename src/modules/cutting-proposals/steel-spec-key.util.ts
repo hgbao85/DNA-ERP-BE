@@ -133,11 +133,20 @@ export function bundleSpecMissingMessage(labels: string[]): string {
  * toàn:
  * không phải object -> {}; giá trị ngoài enum bị bỏ qua (xưởng đó không bị khoá máy).
  */
-export function parseMachineByWorkshop(raw: unknown): Record<string, 'laser' | 'tu_dong'> {
-  const out: Record<string, 'laser' | 'tu_dong'> = {};
+/** Máy khoá theo xưởng: 'laser_tu_dong' (01/12/2026) = xưởng có đủ 2 máy, giải Laser rồi chia bó MC Tự động. */
+export type WorkshopMachineMode = 'laser' | 'tu_dong' | 'laser_tu_dong';
+export const WORKSHOP_MACHINE_MODES: readonly WorkshopMachineMode[] = [
+  'laser',
+  'tu_dong',
+  'laser_tu_dong',
+];
+
+export function parseMachineByWorkshop(raw: unknown): Record<string, WorkshopMachineMode> {
+  const out: Record<string, WorkshopMachineMode> = {};
   if (raw == null || typeof raw !== 'object' || Array.isArray(raw)) return out;
   for (const [code, value] of Object.entries(raw as Record<string, unknown>)) {
-    if (value === 'laser' || value === 'tu_dong') out[code] = value;
+    if (WORKSHOP_MACHINE_MODES.includes(value as WorkshopMachineMode))
+      out[code] = value as WorkshopMachineMode;
   }
   return out;
 }

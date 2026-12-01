@@ -132,3 +132,23 @@ export function classifyPatternMachines(input: {
   });
   return result;
 }
+
+/**
+ * Chế độ 2 máy (01/12/2026, solver-ts/machine-split.ts): kiểu cắt KHÔNG mang bó trên dòng đã qua bước chia 2 máy là kiểu bộ
+ * giải đã chuyển NGUYÊN kiểu sang MC Laser (quá 5 cỡ đoạn / vượt trần cắt tay / có đoạn dập) -> mọi nhóm cây là LASER.
+ * Dòng đã qua bước chia 2 máy: dòng MC Tự động, hoặc dòng có tóm tắt mang `laserBars` (dòng đi Laser hết vẫn có tóm tắt).
+ * Dòng MC Tự động thường thì kiểu nào cũng có bó; dòng Laser thường không có tóm tắt -> không đổi gì.
+ */
+export function isSplitLaserPattern(
+  line: { machine: string | null; bundleSummary?: unknown },
+  bundles: unknown,
+): boolean {
+  if (bundles != null) return false;
+  if (line.machine === 'tu_dong') return true;
+  const s = line.bundleSummary;
+  return s != null && typeof s === 'object' && (s as { laserBars?: unknown }).laserBars != null;
+}
+
+export function asLaserGroups<T extends { machineClass: PatternMachineClass }>(groups: T[]): T[] {
+  return groups.map((g) => ({ ...g, machineClass: 'LASER' as const }));
+}

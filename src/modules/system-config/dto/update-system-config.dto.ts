@@ -51,19 +51,20 @@ export class SizesPerBarByWorkshopConstraint implements ValidatorConstraintInter
 
 /**
  * `solverMachineByWorkshop`: object thường, khoá = chuỗi không rỗng (mã xưởng), giá trị 'laser' |
- * 'tu_dong'; {} hợp lệ.
+ * 'tu_dong' | 'laser_tu_dong' (xưởng có đủ 2 máy); {} hợp lệ.
  */
 @ValidatorConstraint({ name: 'machineByWorkshop', async: false })
 export class MachineByWorkshopConstraint implements ValidatorConstraintInterface {
   validate(value: unknown): boolean {
     if (value === null || typeof value !== 'object' || Array.isArray(value)) return false;
     return Object.entries(value).every(
-      ([code, m]) => code.trim() !== '' && (m === 'laser' || m === 'tu_dong'),
+      ([code, m]) =>
+        code.trim() !== '' && (m === 'laser' || m === 'tu_dong' || m === 'laser_tu_dong'),
     );
   }
 
   defaultMessage(): string {
-    return 'solverMachineByWorkshop phải là object { "<mã xưởng>": "laser" | "tu_dong" }, khoá không được rỗng';
+    return 'solverMachineByWorkshop phải là object { "<mã xưởng>": "laser" | "tu_dong" | "laser_tu_dong" }, khoá không được rỗng';
   }
 }
 
@@ -368,7 +369,7 @@ export class UpdateSystemConfigDto {
 
   @ApiPropertyOptional({
     type: 'object',
-    additionalProperties: { type: 'string', enum: ['laser', 'tu_dong'] },
+    additionalProperties: { type: 'string', enum: ['laser', 'tu_dong', 'laser_tu_dong'] },
     example: { PHUOC_AN: 'tu_dong' },
     description:
       'Máy cắt BẮT BUỘC theo xưởng: khoá = mã xưởng (Workshop.code), giá trị laser | tu_dong. Xưởng có khoá thì mọi lượt tính của xưởng đó ' +
@@ -376,7 +377,7 @@ export class UpdateSystemConfigDto {
   })
   @IsOptional()
   @Validate(MachineByWorkshopConstraint)
-  solverMachineByWorkshop?: Record<string, 'laser' | 'tu_dong'>;
+  solverMachineByWorkshop?: Record<string, 'laser' | 'tu_dong' | 'laser_tu_dong'>;
 
   @ApiPropertyOptional({
     type: 'object',

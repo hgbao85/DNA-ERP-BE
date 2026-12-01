@@ -158,6 +158,9 @@ export class CuttingProposalBundleSummaryResponseDto {
   @Expose() @ApiProperty() totalCuts!: number;
   /// Số cỡ đoạn tối đa trên 1 kiểu cắt đã áp.
   @Expose() @ApiProperty() maxSizesPerPattern!: number;
+  /// Chế độ 2 máy (01/12/2026): số cây / số kiểu cắt chuyển sang MC Laser. Thiếu = dòng chỉ MC Tự động.
+  @Expose() @ApiPropertyOptional() laserBars?: number;
+  @Expose() @ApiPropertyOptional() laserPatterns?: number;
 }
 
 @Exclude()

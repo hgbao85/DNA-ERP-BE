@@ -1,12 +1,13 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Exclude, Expose, Transform, Type } from 'class-transformer';
-import { ArrayMinSize, IsArray, IsBoolean, IsEnum, IsOptional, IsString } from 'class-validator';
+import { ArrayMinSize, IsArray, IsBoolean, IsIn, IsOptional, IsString } from 'class-validator';
 import {
   coerceStockLengthsFromQuery,
   IsStockLengthsByMaterial,
   type StockLengthsByMaterial,
 } from '../../../common/validators/stock-lengths-by-material.validator';
-import { ProdApprovalStatus, SolverMachine } from '../../../generated/prisma/client';
+import { ProdApprovalStatus } from '../../../generated/prisma/client';
+import { WORKSHOP_MACHINE_MODES, type WorkshopMachineMode } from '../steel-spec-key.util';
 import { MaterialChoiceRefDto } from '../../../common/utils/material-choice-ref.util';
 import { ToStrictBoolean } from '../../../common/validators/strict-type.decorators';
 
@@ -165,10 +166,11 @@ export class BatchStockLengthsQueryDto {
 
   /// Máy cắt KHSX đang chọn cho đợt (2026-10-23) - đổi máy là đổi tề đầu/lưỡi nên đổi cả con số ước tính
   /// lẫn số xác minh bằng solver. Không gửi = máy mặc định của công ty (SystemConfig.solverMachine).
-  @ApiPropertyOptional({ enum: SolverMachine })
+  /// 'laser_tu_dong' (01/12/2026): xưởng khoá chế độ 2 máy - chỉ dùng cho ước tính, không lưu vào lệnh.
+  @ApiPropertyOptional({ enum: WORKSHOP_MACHINE_MODES })
   @IsOptional()
-  @IsEnum(SolverMachine)
-  solverMachine?: SolverMachine;
+  @IsIn(WORKSHOP_MACHINE_MODES)
+  solverMachine?: WorkshopMachineMode;
 
   /// CHỈ cutting-batch-candidates (2026-10-24): `true` = lượt KIỂM BÙ chạy nền sau lần tải trang - xác minh bằng solver cả các chip
   /// lần đầu chưa kịp (lâu hơn, tới 12 cỡ đoạn). Kết quả đã có được nhớ nên không giải lại. Bỏ trống = lượt nhanh như cũ.
@@ -196,10 +198,10 @@ export class PreviewCuttingBatchDto {
   stockLengthsByMaterial?: StockLengthsByMaterial;
 
   /// Máy cắt KHSX đang chọn cho đợt - như BatchStockLengthsQueryDto.solverMachine.
-  @ApiPropertyOptional({ enum: SolverMachine })
+  @ApiPropertyOptional({ enum: WORKSHOP_MACHINE_MODES })
   @IsOptional()
-  @IsEnum(SolverMachine)
-  solverMachine?: SolverMachine;
+  @IsIn(WORKSHOP_MACHINE_MODES)
+  solverMachine?: WorkshopMachineMode;
 }
 
 /** Kết quả tính thử cho ĐÚNG tổ hợp KHSX đang chọn, mỗi loại sắt 1 dòng. */

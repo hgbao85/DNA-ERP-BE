@@ -4,7 +4,11 @@ import {
   type SegmentProcessInfo,
   type SegmentStep,
 } from '../cutting-proposals/proposal-segment-info.util';
-import { classifyPatternMachines } from '../cutting-proposals/pattern-machine-class.util';
+import {
+  asLaserGroups,
+  classifyPatternMachines,
+  isSplitLaserPattern,
+} from '../cutting-proposals/pattern-machine-class.util';
 import {
   remainingLoadByMachine,
   type AllocOrder,
@@ -163,9 +167,19 @@ function unitsOfLine(
     })),
     punchedDemand: demand,
   });
-  return line.patterns.flatMap((pat) =>
-    unitsOfPattern(pat, line, aggregateByClass(classified.get(pat.id.toString()) ?? []), ctx),
-  );
+  return line.patterns.flatMap((pat) => {
+    const groups = classified.get(pat.id.toString()) ?? [];
+    // Chế độ 2 máy (01/12/2026, solver-ts/machine-split.ts): dòng MC Tự động có kiểu cắt KHÔNG mang bó = kiểu bộ giải đã
+    // chuyển sang MC Laser (quá 5 cỡ đoạn / vượt trần cắt tay) -> cả kiểu là lớp LASER. Dòng MC Tự động thường thì
+    // mọi kiểu đều có bó nên không bị ảnh hưởng.
+    const toLaser = isSplitLaserPattern(line, pat.bundles);
+    return unitsOfPattern(
+      pat,
+      line,
+      aggregateByClass(toLaser ? asLaserGroups(groups) : groups),
+      ctx,
+    );
+  });
 }
 
 /** Đơn vị chia của các lệnh đã sắp ưu tiên; chỉ các cặp (lệnh, loại sắt) mà `eligible` cho phép. */
