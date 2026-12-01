@@ -874,3 +874,62 @@ describe('hạn chót chung cho 2 lượt (review IT 26/11 mục 2)', () => {
     expect(calls.some((c) => c.fill)).toBe(false);
   });
 });
+
+describe('optimizeOneMaterial - quỹ thời gian cứng mỗi loại sắt (01/12/2026)', () => {
+  const highs = {} as Highs;
+  let now = 0;
+  beforeEach(() => {
+    now = 5_000_000;
+    jest.spyOn(Date, 'now').mockImplementation(() => now);
+  });
+  afterEach(() => jest.restoreAllMocks());
+
+  /** Bộ giải giả: mỗi lần giải "tốn" đúng timeLimit giây (đồng hồ giả) rồi hết giờ. */
+  const slow =
+    (calls: number[], answer: (t: number) => MaterialResult): OptimizeMaterialFn =>
+    (_h, _s, _d, _stock, _t, _k, opts) => {
+      const t = opts?.timeLimit ?? 0;
+      calls.push(t);
+      now += t * 1000;
+      return answer(t);
+    };
+
+  it('hết quỹ giữa chuỗi giải lại ×3/×6 -> dừng, không gọi bộ giải nữa, báo rõ hết thời gian', () => {
+    const calls: number[] = [];
+    const r = optimizeOneMaterial(highs, [500, 600], [10, 10], [6000], 10, 1, 1.0, {
+      timeLimitSec: 8,
+      materialBudgetSec: 20,
+      optimizeMaterialImpl: slow(calls, () => timedOut),
+    });
+    // 8 s (còn 12) -> ×3 = 24 s (quá quỹ) -> lần ×6 không chạy.
+    expect(calls).toEqual([8, 24]);
+    expect(r.feasible).toBe(false);
+    if (r.feasible) return;
+    expect(r.timed_out).toBe(true);
+    expect(r.reason).toMatch(/Hết 20 giây dành cho loại sắt này/);
+    expect(r.reason).toMatch(/2 cỡ đoạn/);
+  });
+
+  it('ra nghiệm trong quỹ -> kết quả như cũ', () => {
+    const calls: number[] = [];
+    const r = optimizeOneMaterial(highs, [500], [10], [6000], 10, 1, 1.0, {
+      timeLimitSec: 8,
+      materialBudgetSec: 80,
+      optimizeMaterialImpl: slow(calls, (t) => (t >= 24 ? ok(6000, 2, 0.5) : timedOut)),
+    });
+    expect(calls).toEqual([8, 24]);
+    expect(r.feasible).toBe(true);
+  });
+
+  it('hạn chót chung của lời gọi đến trước quỹ -> báo hết thời gian chung', () => {
+    const calls: number[] = [];
+    const r = optimizeOneMaterial(highs, [500], [10], [6000], 10, 1, 1.0, {
+      timeLimitSec: 8,
+      materialBudgetSec: 200,
+      deadlineAtMs: now + 10_000,
+      optimizeMaterialImpl: slow(calls, () => timedOut),
+    });
+    expect(calls).toEqual([8, 24]);
+    expect(!r.feasible && r.reason).toMatch(/Hết thời gian chung của lượt tính/);
+  });
+});

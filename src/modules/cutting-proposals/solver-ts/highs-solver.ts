@@ -22,6 +22,7 @@
  *             ít nhất bao nhiêu đoạn dư mới gom đủ lượng sắt dư đó.
  */
 import loadHighs from 'highs';
+import { capToDeadline } from './solve-deadline';
 
 /** Instance HiGHS đã nạp (WASM). Export để khai báo kiểu ở các hàm public (declaration emit). */
 export type Highs = Awaited<ReturnType<typeof loadHighs>>;
@@ -551,6 +552,8 @@ function extraHighsOptions(): Record<string, unknown> {
 
 function runModel(highs: Highs, b: Built, o: RunOpts): StageRun {
   const t0 = performance.now();
+  // 01/12/2026: không chạy quá hạn chót chung của loại sắt (solve-deadline.ts) dù o.timeLimitSec còn.
+  const limitSec = capToDeadline(o.timeLimitSec);
   const trace: Incumbent[] = [];
   let dualBound: number | null = null;
   const numRows = b.numRows + (o.extraRow ? 1 : 0);
@@ -601,7 +604,7 @@ function runModel(highs: Highs, b: Built, o: RunOpts): StageRun {
   try {
     model.options.set({
       output_flag: false,
-      time_limit: Math.max(0.01, o.timeLimitSec),
+      time_limit: Math.max(0.01, limitSec),
       // Hàm mục tiêu toàn hệ số nguyên trên biến nguyên → gap tuyệt đối < 1 là đã tối ưu.
       mip_rel_gap: 0,
       mip_abs_gap: 0.999,
@@ -625,7 +628,7 @@ function runModel(highs: Highs, b: Built, o: RunOpts): StageRun {
       [cb.mipInterrupt]: (ev: { data: { mip_dual_bound?: number }; interrupt: () => void }) => {
         if (typeof ev.data.mip_dual_bound === 'number') dualBound = ev.data.mip_dual_bound;
         const elapsed = performance.now() - t0;
-        if (elapsed > o.timeLimitSec * 1000) {
+        if (elapsed > limitSec * 1000) {
           interrupted = true;
           ev.interrupt();
         } else if (

@@ -9,6 +9,7 @@
 import { BundleOptions, Highs } from './highs-solver';
 import { laserTailReason, MCTD_MAX_SIZES_PER_PATTERN, optimizeMaterial } from './optimize-material';
 import { MAX_SIZES_PER_BAR } from './patterns';
+import { deadlinePassed, withSolveDeadline } from './solve-deadline';
 import {
   roundDownToStockGrid,
   roundUpToStockGrid,
@@ -101,7 +102,19 @@ export interface OneMaterialOptions {
   deadlineAtMs?: number;
   /** NỘI BỘ: lượt cây mua cuối - mỗi lần giải bỏ bước cắt thường (lượt trước đã giải), áp `deadlineAtMs`. */
   lastBarOnly?: boolean;
+  /**
+   * 01/12/2026: quỹ thời gian CỨNG (giây) cho CẢ loại sắt - mọi lần giải (chuẩn, giải lại ×3/×6, dò chiều dài, thang số cỡ, cây
+   * mua cuối, giải phụ để viết lý do) trừ chung vào đây. Không truyền / ≤ 0 = không giới hạn (như trước).
+   */
+  materialBudgetSec?: number;
 }
+
+/** Kết quả trả ngay khi đã quá hạn chót chung của loại sắt (không gọi bộ giải nữa). */
+const OUT_OF_TIME = {
+  feasible: false as const,
+  timed_out: true,
+  reason: 'Hết thời gian dành cho loại sắt này.',
+};
 
 /** Lượt cây mua cuối cần ít nhất chừng này giây còn lại trước hạn chót mới chạy. */
 export const LAST_BAR_MIN_REMAINING_SEC = 1;
@@ -317,6 +330,7 @@ function optimizeOneMaterialAtCap(
     };
   };
   const optimize: OptimizeMaterialFn = (h, cl, dm, sl, t, k, o) => {
+    if (deadlinePassed()) return OUT_OF_TIME;
     const w = withLeftovers(sl, o);
     if (!opts.lastBarOnly) return baseOptimize(h, cl, dm, w.sl, t, k, { ...w.o, ...machineOpts });
     // Lượt cây mua cuối: giới hạn mỗi lần giải theo phần còn lại của hạn chót chung.
@@ -336,6 +350,7 @@ function optimizeOneMaterialAtCap(
     });
   };
   const optimizeNoRule: OptimizeMaterialFn = (h, cl, dm, sl, t, k, o) => {
+    if (deadlinePassed()) return OUT_OF_TIME;
     const w = withLeftovers(sl, o);
     return baseOptimize(h, cl, dm, w.sl, t, k, { ...w.o, ...baseMachineOpts });
   };
@@ -574,6 +589,50 @@ function optimizeOneMaterialAtCap(
  * tốt hơn (mua nhiều sắt hơn, hoặc vượt ngưỡng phải xin đặc cách).
  */
 export function optimizeOneMaterial(
+  highs: Highs,
+  sizes: number[],
+  demands: number[],
+  stockLengths: number[],
+  trim: number,
+  kerf: number,
+  maxWastePct: number,
+  opts: OneMaterialOptions = {},
+): OneMaterialResult {
+  // 01/12/2026: 1 hạn chót cho MỌI bước giải của loại sắt này (xem solve-deadline.ts) = min(quỹ riêng của loại sắt, hạn chót chung
+  // của lời gọi). Hết hạn mà chưa ra phương án thì báo rõ "hết thời gian, máy đã tự dừng" thay vì lý do vô nghiệm dễ hiểu nhầm.
+  const budgetSec =
+    opts.materialBudgetSec !== undefined && opts.materialBudgetSec > 0
+      ? opts.materialBudgetSec
+      : null;
+  const budgetAt = budgetSec !== null ? Date.now() + budgetSec * 1000 : null;
+  const callAt = opts.deadlineAtMs ?? null;
+  const at = budgetAt === null ? callAt : callAt === null ? budgetAt : Math.min(budgetAt, callAt);
+  const { value, exceeded } = withSolveDeadline(at, () =>
+    optimizeOneMaterialStages(highs, sizes, demands, stockLengths, trim, kerf, maxWastePct, opts),
+  );
+  if (value.feasible || !exceeded) return value;
+  const byBudget = budgetAt !== null && (callAt === null || budgetAt <= callAt);
+  return {
+    feasible: false,
+    timed_out: true,
+    ...(value.best_achievable ? { best_achievable: value.best_achievable } : {}),
+    reason: byBudget
+      ? `Hết ${fmtSec(budgetSec!)} dành cho loại sắt này mà chưa tính xong (${sizes.length} cỡ đoạn) - máy đã tự dừng, chưa ` +
+        `kết luận được cắt được hay không. Thử tính riêng loại sắt này, gộp ít lệnh hơn hoặc tách bớt cỡ đoạn.`
+      : `Hết thời gian chung của lượt tính mà loại sắt này chưa tính xong (${sizes.length} cỡ đoạn) - máy đã tự dừng, chưa ` +
+        `kết luận được. Thử tính riêng loại sắt này hoặc gộp ít lệnh hơn.`,
+  };
+}
+
+/** "200 giây" / "3 phút 20 giây". */
+function fmtSec(sec: number): string {
+  const s = Math.round(sec);
+  if (s < 120) return `${s} giây`;
+  const m = Math.floor(s / 60);
+  return s % 60 ? `${m} phút ${s % 60} giây` : `${m} phút`;
+}
+
+function optimizeOneMaterialStages(
   highs: Highs,
   sizes: number[],
   demands: number[],

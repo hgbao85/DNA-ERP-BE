@@ -39,6 +39,8 @@ export interface ProposeRequest {
   last_bar_fill?: boolean;
   /** Hạn chót tuyệt đối (Date.now() ms) cho lượt cây mua cuối - xem OneMaterialOptions.deadlineAtMs. Thiếu = không giới hạn thêm. */
   deadline_at_ms?: number;
+  /** 01/12/2026: quỹ thời gian cứng (giây) cho MỖI loại sắt - mặc định MATERIAL_BUDGET_FACTOR × time_limit_seconds. */
+  material_budget_seconds?: number;
   auto_scan?: boolean;
   stop_on_first?: boolean;
   min_length?: number | string;

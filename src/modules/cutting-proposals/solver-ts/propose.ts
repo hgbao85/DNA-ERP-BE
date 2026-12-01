@@ -20,6 +20,8 @@ import {
 /** Mặc định form MC Tự động của app cũ (cat_sat/forms.py): "Cây/bó" 14 16 18 20, cắt tay ≤ 5. */
 export const MCTD_DEFAULT_FACTORS = [14, 16, 18, 20];
 export const MCTD_DEFAULT_MAX_MANUAL = 5;
+/** Quỹ thời gian cứng mỗi loại sắt = hệ số × time_limit_seconds (01/12/2026) - 10 = đủ chuỗi giải lại 1 + 3 + 6 lần. */
+export const MATERIAL_BUDGET_FACTOR = 10;
 
 const SEP_CHARS = ['*', 'X', '×', '·'];
 
@@ -247,6 +249,16 @@ export async function propose(body: ProposeRequest): Promise<ProposeResponse> {
   const autoScan = Boolean(body.auto_scan ?? false);
   const stopOnFirst = Boolean(body.stop_on_first ?? false);
   const timeLimitSec = Math.max(5, toFloat(body.time_limit_seconds ?? 480, 480));
+  // 01/12/2026 (Nhân 30/11: lượt đặt 20 s/loại chạy hơn 4 phút, I64 16 phút không dừng): time_limit_seconds chỉ là trần TỪNG lần
+  // giải; mỗi loại sắt nay có thêm quỹ CỨNG = MATERIAL_BUDGET_FACTOR × time_limit (đủ cho chuỗi giải lại 1 + 3 + 6 lần) - hết quỹ
+  // thì dừng loại sắt đó, báo "hết thời gian". Gửi material_budget_seconds để đặt số khác.
+  const materialBudgetSec = Math.max(
+    timeLimitSec,
+    toFloat(
+      body.material_budget_seconds ?? timeLimitSec * MATERIAL_BUDGET_FACTOR,
+      timeLimitSec * MATERIAL_BUDGET_FACTOR,
+    ),
+  );
 
   // Máy cắt (2026-10-23): mặc định 'laser' = hành vi cũ y nguyên. 'tu_dong' = cắt theo bó như module
   // cat_sat của cat_sat_iea; mặc định các ô như form app cũ (14 16 18 20 cây/bó, cắt tay ≤ 5, ≤ 5 cỡ).
@@ -374,7 +386,10 @@ export async function propose(body: ProposeRequest): Promise<ProposeResponse> {
         ...(!gBundle && laserMinTailMm > 0 ? { laserMinTailMm } : {}),
         ...(leftoversByMaterial[key] ? { leftovers: leftoversByMaterial[key] } : {}),
         ...(lastBarFill ? { lastBarFill: true } : {}),
-        ...(lastBarFill && deadlineAtMs !== undefined ? { deadlineAtMs } : {}),
+        // Hạn chót chung của lời gọi áp cho MỌI loại sắt (trước 01/12 chỉ lượt cây mua cuối) - loại sắt sau không chạy quá thời gian
+        // chờ của BE rồi bị ngắt ngang mất cả kết quả các loại đã xong.
+        ...(deadlineAtMs !== undefined ? { deadlineAtMs } : {}),
+        materialBudgetSec,
       },
     );
     const solveSeconds = Math.round(((performance.now() - t0) / 1000) * 100) / 100;

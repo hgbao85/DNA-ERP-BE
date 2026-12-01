@@ -10,6 +10,7 @@ import {
   SCALING_FACTOR,
 } from './patterns';
 import { BundleOptions, Highs, IpPattern, solveTwoStage, Strategy } from './highs-solver';
+import { capToDeadline, deadlinePassed } from './solve-deadline';
 import { BundleSummary, MachineKind, MaterialResult, PlanRow, SolveStats } from './types';
 
 /** Số pattern tối đa đưa vào IP (mặc định) - xem ghi chú tại chỗ dùng. */
@@ -236,6 +237,8 @@ export const LP_PER_SIZE_COLUMNS = 20;
 export const LP_ADD_PER_ROUND = 1000;
 export const LP_MAX_COLUMNS = 6000;
 export const LP_MAX_ROUNDS = 20;
+/** Trần thời gian 1 lần giải LP trong vòng sinh cột (còn bị co theo hạn chót chung của loại sắt). */
+export const LP_ROUND_TIME_LIMIT_SEC = 30;
 
 export function lpReducedCosts(
   highs: Highs,
@@ -284,7 +287,10 @@ export function lpReducedCosts(
     }
     lines.push('End');
     try {
-      const sol = highs.solve(lines.join('\n'), { time_limit: 30, output_flag: false }) as {
+      const sol = highs.solve(lines.join('\n'), {
+        time_limit: Math.max(0.05, capToDeadline(LP_ROUND_TIME_LIMIT_SEC)),
+        output_flag: false,
+      }) as {
         Status: string;
         Rows: Array<{ Dual: number }>;
       };
@@ -299,6 +305,8 @@ export function lpReducedCosts(
 
   let rc: number[] | null = null;
   for (let round = 0; round < LP_MAX_ROUNDS; round++) {
+    // Hết hạn chót chung của loại sắt: dùng đối ngẫu vòng trước (rc) - vẫn tốt hơn xếp theo phế.
+    if (round > 0 && deadlinePassed()) break;
     const y = solveDuals([...inLp]);
     if (!y) return rc;
     rc = priceAll(y);
@@ -399,7 +407,11 @@ export function optimizeMaterial(
 
   // 2) Sinh pattern (MC Laser: cap 4 cỡ/cây trước, rỗng thì sinh lại không giới hạn; MC Tự động: chặn
   //    CỨNG mctdCap cỡ - máy không nhập được hơn, nên không có bước "sinh lại không giới hạn")
-  const enumBudget = Math.max(1.0, Math.min(timeLimit, ENUM_TIME_LIMIT));
+  // 01/12/2026: co theo hạn chót chung của loại sắt (tối thiểu 0,2 s để bài nhỏ vẫn liệt kê được).
+  const enumBudget = Math.max(
+    0.2,
+    capToDeadline(Math.max(1.0, Math.min(timeLimit, ENUM_TIME_LIMIT))),
+  );
   const tEnum = performance.now();
   let limitedSizesUsed = false;
   let patternsComplete = true;
