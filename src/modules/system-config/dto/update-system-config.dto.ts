@@ -385,8 +385,8 @@ export class UpdateSystemConfigDto {
     example: { V10: [60, 64, 68], 'H10-20': [20, 24] },
     description:
       'Số cây/bó cho phép của MC Tự động THEO QUY CÁCH: khoá = V<cạnh> | H<a>-<b> (a ≤ b) | FI<đường kính> (viết hoa), giá trị = mảng 1-12 ' +
-      'số nguyên 2-500. Quy cách không có trong bảng thì không cắt MC Tự động (tính từng cây theo thông số MC Laser). {} = dùng hệ số bó chung ' +
-      'cho mọi quy cách. Không gửi field = giữ nguyên.',
+      'số nguyên 2-500. Quy cách không có trong bảng: chế độ MC Tự động thì báo lỗi để KHSX bổ sung bảng; chế độ MC Laser + MC Tự động ' +
+      'thì loại sắt đó cắt hết bằng MC Laser. {} = dùng hệ số bó chung cho mọi quy cách. Không gửi field = giữ nguyên.',
   })
   @IsOptional()
   @Validate(BundleFactorsBySpecConstraint)
