@@ -1,5 +1,7 @@
 import { Module } from '@nestjs/common';
+import { NotificationsModule } from '../notifications/notifications.module';
 import { BookingLoadService } from './booking-load.service';
+import { FgOpeningService } from './fg-opening.service';
 import { ViTriKhoController } from './vi-tri-kho.controller';
 import { ViTriKhoService } from './vi-tri-kho.service';
 
@@ -8,8 +10,10 @@ import { ViTriKhoService } from './vi-tri-kho.service';
  * CkDgQrModule dùng ViTriKhoService (cất khi báo đóng gói); BookingsModule chỉ import hàm thuần booking-ship-guard.ts (không vòng).
  */
 @Module({
+  // Lượt 6c (02/12/2026): đếm đầu kỳ báo Sales hàng "chưa rõ PO" (FgOpeningService).
+  imports: [NotificationsModule],
   controllers: [ViTriKhoController],
-  providers: [ViTriKhoService, BookingLoadService],
+  providers: [ViTriKhoService, BookingLoadService, FgOpeningService],
   exports: [ViTriKhoService],
 })
 export class ViTriKhoModule {}

@@ -787,6 +787,18 @@ export interface BookingShippedNotificationParams {
   createdById: string;
 }
 
+/** Lượt 6c (02/12/2026, Nhân câu 4a): thủ kho đếm đầu kỳ ra hàng "chưa rõ PO" - báo Sales vào gán. */
+export interface FgUnassignedStockNotificationParams {
+  warehouseName: string;
+  locationCode: string;
+  sku: string;
+  qty: number;
+  /** Sales phụ trách các khách đang có PO của SKU. */
+  ownerIds: string[];
+  /** true = có khách chưa khai Sales phụ trách / không tìm được ai -> báo cả nhóm Sales. */
+  allSales: boolean;
+}
+
 export interface BookingShortNotificationParams {
   bookingId: string;
   bookingNo: string;
@@ -2340,6 +2352,20 @@ const notificationTypeDefinitions = {
         : {}),
     }),
   } satisfies NotificationTypeDef<BookingShippedNotificationParams>,
+  FG_UNASSIGNED_STOCK: {
+    category: 'ACTION_REQUIRED',
+    severity: 'WARNING',
+    entityType: 'FG_UNASSIGNED_STOCK',
+    title: (p: FgUnassignedStockNotificationParams) =>
+      `Kho ${p.warehouseName}: ${p.qty} bộ ${p.sku} "chưa rõ PO" ở ô ${p.locationCode}`,
+    message: () =>
+      'Thủ kho đếm đầu kỳ ra hàng chưa rõ thuộc PO nào - gán PO để load cont được (chưa gán thì không load).',
+    link: () => ({ module: 'sales', page: 'hang-chua-ro-po' }),
+    recipients: (p: FgUnassignedStockNotificationParams): RecipientCriteria => ({
+      userIds: p.ownerIds,
+      ...(p.allSales ? { roles: [BUSINESS_ROLES.SALES_STAFF] } : {}),
+    }),
+  } satisfies NotificationTypeDef<FgUnassignedStockNotificationParams>,
 
   // ─── Phần A – Đợt 10a (YC5 5.8): booking sắp đến hạn mà chưa đủ hàng ─────────────────────────────────────────────────────
   /** Booking có ngày hạn (lấy cont / CUT OFF) ≤ ngày mai mà "chưa đủ hàng" (= đã đóng gói − đã xuất). 1 thông báo mở/booking

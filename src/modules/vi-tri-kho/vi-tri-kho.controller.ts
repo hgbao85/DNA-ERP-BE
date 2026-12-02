@@ -22,7 +22,9 @@ import { RequirePermissions } from '../../common/decorators/require-permissions.
 import { RequireRole } from '../../common/decorators/require-role.decorator';
 import type { AuthenticatedUser } from '../../common/interfaces/jwt-payload.interface';
 import { BookingLoadService } from './booking-load.service';
+import { FgOpeningService } from './fg-opening.service';
 import { ViTriKhoService } from './vi-tri-kho.service';
+import { AssignUnassignedDto, OpeningCountDto, OpeningLookupQueryDto } from './dto/fg-opening.dto';
 import {
   BulkCreateLocationsDto,
   CreateContainerDto,
@@ -63,7 +65,86 @@ export class ViTriKhoController {
   constructor(
     private readonly service: ViTriKhoService,
     private readonly load: BookingLoadService,
+    private readonly opening: FgOpeningService,
   ) {}
+
+  // ─── Lượt 6c: thủ kho Thành phẩm đếm đầu kỳ ─────────────────────────────────────────────
+
+  @Get('opening')
+  @RequirePermissions(PI_VIEW)
+  openingOverview(
+    @Query() query: ViTriKhoWarehouseQueryDto,
+    @CurrentUser('warehouseScope') scope: string | null,
+  ) {
+    return this.opening.overview(scope, query.warehouseCode);
+  }
+
+  @Get('opening/lookup')
+  @RequirePermissions(PI_VIEW)
+  openingLookup(
+    @Query() query: OpeningLookupQueryDto,
+    @CurrentUser('warehouseScope') scope: string | null,
+  ) {
+    return this.opening.lookup(scope, query);
+  }
+
+  @Post('opening')
+  @HttpCode(HttpStatus.OK)
+  @RequireAssignedWarehouse()
+  @RequirePermissions(PI_UPDATE)
+  openingCount(
+    @Body() dto: OpeningCountDto,
+    @Headers('idempotency-key') idempotencyKey: string | undefined,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.opening.count(dto, user, idempotencyKey);
+  }
+
+  @Post('opening/close')
+  @HttpCode(HttpStatus.OK)
+  @RequireAssignedWarehouse()
+  @RequirePermissions(PI_UPDATE)
+  openingClose(@Body() dto: ViTriKhoWarehouseQueryDto, @CurrentUser() user: AuthenticatedUser) {
+    return this.opening.close(user.warehouseScope, dto.warehouseCode, user);
+  }
+
+  /** Admin mở lại đếm đầu kỳ của kho (đếm sót / sai). */
+  @Post('opening/reopen')
+  @HttpCode(HttpStatus.OK)
+  @RequirePermissions(PI_UPDATE)
+  @RequireRole(DEFAULT_ROLES.ADMIN)
+  openingReopen(@Body() dto: ViTriKhoWarehouseQueryDto) {
+    return this.opening.reopen(dto.warehouseCode);
+  }
+
+  // ─── Lượt 6c: Sales gán hàng "chưa rõ PO" ───────────────────────────────────────────────
+
+  @Get('unassigned')
+  @RequirePermissions(SO_VIEW)
+  @RequireRole(BUSINESS_ROLES.SALES_STAFF, DEFAULT_ROLES.ADMIN)
+  unassigned(@CurrentUser() user: AuthenticatedUser) {
+    return this.opening.listForSales(user);
+  }
+
+  @Post('unassigned/assign')
+  @HttpCode(HttpStatus.OK)
+  @RequirePermissions(SO_UPDATE)
+  @RequireRole(BUSINESS_ROLES.SALES_STAFF, DEFAULT_ROLES.ADMIN)
+  assignUnassigned(
+    @Body() dto: AssignUnassignedDto,
+    @Headers('idempotency-key') idempotencyKey: string | undefined,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.opening.assign(dto, user, idempotencyKey);
+  }
+
+  @Post('unassigned/assignments/:id/revert')
+  @HttpCode(HttpStatus.OK)
+  @RequirePermissions(SO_UPDATE)
+  @RequireRole(BUSINESS_ROLES.SALES_STAFF, DEFAULT_ROLES.ADMIN)
+  revertAssignment(@Param('id') id: string, @CurrentUser() user: AuthenticatedUser) {
+    return this.opening.revert(id, user);
+  }
 
   /** Công tắc cho FE (mọi tài khoản đăng nhập). */
   @Get('config')

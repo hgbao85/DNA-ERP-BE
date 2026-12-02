@@ -37,6 +37,13 @@ export class CustomersController {
     return this.customersService.findAll(query);
   }
 
+  /** Lượt 6c: danh sách Sales để chọn "Sales phụ trách" khách. Đặt TRƯỚC ':id'. */
+  @Get('sales-staff')
+  @RequirePermissions({ module: PERMISSION_MODULES.CUSTOMER, action: PermissionAction.VIEW })
+  salesStaff() {
+    return this.customersService.salesStaff();
+  }
+
   @Get(':id')
   @RequirePermissions({ module: PERMISSION_MODULES.CUSTOMER, action: PermissionAction.VIEW })
   findOne(@Param('id') id: string) {
