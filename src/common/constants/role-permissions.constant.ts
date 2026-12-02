@@ -521,11 +521,9 @@ export const ROLE_GRANTS: Partial<Record<BusinessRole, ModuleGrant[]>> = {
     // getQcReviewsForSteelIssues() (GET /qc-reviews?limit=100) để hiện cột "Đã KCS đạt" - PHOI_STAFF
     // trước bản vá này không có QC_REVIEW:VIEW nên 2 trang đều 403 âm thầm ở lời gọi này (không chặn
     // trang, chỉ mất cột).
-    // UPDATE thêm lại 2026-08-24 (vòng 2, "Bù đủ"): Phôi tự báo đã bù đủ cho cỡ đoạn không đạt qua
-    // POST /steel-issues/:id/qc-segments/:segmentSpecId/report-done (QcReviewsService.
-    // reportSegmentDone) - route dùng @RequireMfgRole(PHOI), tách bạch khỏi route duyệt lần đầu
-    // (@RequireMfgRole(KCS)) và route duyệt lại (qc-recheck, cũng @RequireMfgRole(KCS)) dù chung
-    // 1 permission module - Phôi KHÔNG thể tự duyệt/tự công nhận đạt qua đường này.
+    // UPDATE thêm 2026-08-24 cho nút "Bù đủ" (POST .../qc-segments/:segmentSpecId/report-done). Đường đó và
+    // qc-recheck ĐÃ GỠ (KCS chỉ còn Đạt / Không đạt; Phôi báo bằng QR, KCS chấm). Quyền giữ nguyên như cũ -
+    // chưa rà Phôi còn route nào cần QC_REVIEW:UPDATE không, rà riêng trước khi bỏ (02/12/2026).
     {
       module: PERMISSION_MODULES.QC_REVIEW,
       actions: [PermissionAction.VIEW, PermissionAction.UPDATE],
