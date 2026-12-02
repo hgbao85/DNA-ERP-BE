@@ -12,6 +12,9 @@ export class CustomerResponseDto {
   @Expose() @ApiPropertyOptional({ nullable: true }) market!: string | null;
   @Expose() @ApiPropertyOptional({ nullable: true }) contactName!: string | null;
   @Expose() @ApiPropertyOptional({ nullable: true }) note!: string | null;
+  /** Lượt 6c: Sales phụ trách khách (null = chưa khai). */
+  @Expose() @ApiPropertyOptional({ nullable: true }) salesOwnerId!: string | null;
+  @Expose() @ApiPropertyOptional({ nullable: true }) salesOwnerName!: string | null;
   @Expose() @ApiProperty() createdAt!: Date;
 
   constructor(partial: Partial<CustomerResponseDto>) {

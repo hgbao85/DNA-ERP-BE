@@ -1,5 +1,5 @@
 import { ApiPropertyOptional, ApiProperty } from '@nestjs/swagger';
-import { IsEmail, IsOptional, IsString, MinLength } from 'class-validator';
+import { IsEmail, IsOptional, IsString, MaxLength, MinLength, ValidateIf } from 'class-validator';
 
 export class CreateCustomerDto {
   @ApiProperty()
@@ -45,4 +45,15 @@ export class CreateCustomerDto {
   @IsOptional()
   @IsString()
   note?: string;
+
+  /** Lượt 6c (02/12/2026): Sales phụ trách khách (id tài khoản Sales). null = bỏ trống (mọi Sales gán hàng "chưa rõ PO" được). */
+  @ApiPropertyOptional({
+    nullable: true,
+    description: 'Id tài khoản Sales phụ trách; null = bỏ trống',
+  })
+  @IsOptional()
+  @ValidateIf((_, v) => v !== null)
+  @IsString()
+  @MaxLength(64)
+  salesOwnerId?: string | null;
 }

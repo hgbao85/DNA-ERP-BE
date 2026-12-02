@@ -217,11 +217,13 @@ export class DailyOutputService {
             packedAt: true,
             boxesPacked: true,
             transferId: true,
+            isOpening: true,
           },
         });
         const done: UnitsByDay = new Map();
         for (const rc of records) {
-          if (rc.transferId != null) continue;
+          // Lượt 6c (02/12/2026): "đóng gói đầu kỳ" là hàng đóng trước khi dùng phần mềm, không phải sản lượng trong ngày.
+          if (rc.transferId != null || rc.isOpening) continue;
           bump(done, String(rc.productionInvoiceItemId), vnDayKey(rc.packedAt), rc.boxesPacked);
         }
         for (const r of goi) {

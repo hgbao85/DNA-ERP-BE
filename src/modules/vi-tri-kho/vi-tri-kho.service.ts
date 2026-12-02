@@ -64,6 +64,9 @@ const KIND_LABEL: Record<LocationMovementKind, string> = {
   MOVE: 'Chuyển ô',
   PICK: 'Lấy cho booking',
   UNPICK: 'Trả từ cont về ô',
+  OPENING: 'Đếm đầu kỳ',
+  ASSIGN: 'Gán PO (hàng chưa rõ PO)',
+  UNASSIGN: 'Sửa gán - về chưa rõ PO',
 };
 
 /**
@@ -476,7 +479,7 @@ export class ViTriKhoService {
    * Số theo dòng SKU (mọi kho): đã đóng, đang ở ô, đã vào cont của booking chưa xuất (loading), đã ra khỏi ô (vào cont của booking
    * chưa huỷ + đã xuất của booking xuất không qua cont - trước khi bật).
    */
-  private async loadFlows(
+  async loadFlows(
     db: Pick<
       PrismaTx,
       'packagingRecord' | 'locationStock' | 'bookingContainerLine' | 'bookingLine'

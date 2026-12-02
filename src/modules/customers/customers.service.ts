@@ -1,5 +1,12 @@
-import { ConflictException, Inject, Injectable, NotFoundException } from '@nestjs/common';
-import { Customer, Prisma } from '../../generated/prisma/client';
+import {
+  BadRequestException,
+  ConflictException,
+  Inject,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
+import { Prisma } from '../../generated/prisma/client';
+import { BUSINESS_ROLES } from '../../common/constants/roles.constant';
 import { Paginated } from '../../common/dto/paginated-response.dto';
 import { PaginationQueryDto } from '../../common/dto/pagination-query.dto';
 import { parseBigIntId } from '../../common/utils/parse-bigint-id.util';
@@ -15,11 +22,18 @@ import { UpdateCustomerDto } from './dto/update-customer.dto';
  * remove() is a real DELETE. product_variants.customerId is ON DELETE SET NULL, so
  * deleting a customer already referenced by a variant never blocks.
  */
+/** Sales phụ trách đi kèm mọi lần đọc khách (lượt 6c). */
+const WITH_OWNER = {
+  salesOwner: { select: { firstName: true, lastName: true, username: true } },
+} satisfies Prisma.CustomerInclude;
+type CustomerRow = Prisma.CustomerGetPayload<{ include: typeof WITH_OWNER }>;
+
 @Injectable()
 export class CustomersService {
   constructor(@Inject(PRISMA_SERVICE) private readonly prisma: PrismaServiceType) {}
 
   async create(dto: CreateCustomerDto): Promise<CustomerResponseDto> {
+    if (dto.salesOwnerId) await this.assertSalesUser(dto.salesOwnerId);
     const customer = await this.prisma.customer.create({
       data: {
         name: dto.name,
@@ -30,9 +44,25 @@ export class CustomersService {
         market: dto.market,
         contactName: dto.contactName,
         note: dto.note,
+        salesOwnerId: dto.salesOwnerId ?? null,
       },
+      include: WITH_OWNER,
     });
     return this.toResponseDto(customer);
+  }
+
+  /** Tài khoản Sales đang dùng - để chọn "Sales phụ trách" khách (lượt 6c). */
+  async salesStaff() {
+    const users = await this.prisma.user.findMany({
+      where: { isActive: true, roles: { some: { role: { name: BUSINESS_ROLES.SALES_STAFF } } } },
+      select: { id: true, firstName: true, lastName: true, username: true },
+      orderBy: { username: 'asc' },
+    });
+    return users.map((u) => ({
+      id: u.id,
+      name: `${u.lastName} ${u.firstName}`.trim() || u.username,
+      username: u.username,
+    }));
   }
 
   async findAll(query: PaginationQueryDto): Promise<Paginated<CustomerResponseDto>> {
@@ -47,7 +77,7 @@ export class CustomersService {
 
     const result = await paginate(
       {
-        findMany: (args) => this.prisma.customer.findMany(args),
+        findMany: (args) => this.prisma.customer.findMany({ ...args, include: WITH_OWNER }),
         count: (args) => this.prisma.customer.count(args),
       },
       query,
@@ -65,6 +95,7 @@ export class CustomersService {
   async update(id: string, dto: UpdateCustomerDto): Promise<CustomerResponseDto> {
     const bigId = parseBigIntId(id);
     await this.findOneOrThrow(id);
+    if (dto.salesOwnerId) await this.assertSalesUser(dto.salesOwnerId);
 
     const customer = await this.prisma.customer.update({
       where: { id: bigId },
@@ -77,7 +108,10 @@ export class CustomersService {
         market: dto.market,
         contactName: dto.contactName,
         note: dto.note,
+        // undefined = không gửi = giữ nguyên; null = bỏ Sales phụ trách.
+        salesOwnerId: dto.salesOwnerId,
       },
+      include: WITH_OWNER,
     });
     return this.toResponseDto(customer);
   }
@@ -112,16 +146,32 @@ export class CustomersService {
     }
   }
 
-  private async findOneOrThrow(id: string): Promise<Customer> {
+  private async assertSalesUser(userId: string): Promise<void> {
+    const u = await this.prisma.user.findFirst({
+      where: {
+        id: userId,
+        isActive: true,
+        roles: { some: { role: { name: BUSINESS_ROLES.SALES_STAFF } } },
+      },
+      select: { id: true },
+    });
+    if (!u) throw new BadRequestException('Sales phụ trách phải là tài khoản Sales đang dùng');
+  }
+
+  private async findOneOrThrow(id: string): Promise<CustomerRow> {
     const bigId = parseBigIntId(id);
-    const customer = await this.prisma.customer.findUnique({ where: { id: bigId } });
+    const customer = await this.prisma.customer.findUnique({
+      where: { id: bigId },
+      include: WITH_OWNER,
+    });
     if (!customer) {
       throw new NotFoundException(`Không tìm thấy khách hàng ${id}`);
     }
     return customer;
   }
 
-  private toResponseDto(customer: Customer): CustomerResponseDto {
+  private toResponseDto(customer: CustomerRow): CustomerResponseDto {
+    const o = customer.salesOwner;
     return new CustomerResponseDto({
       id: customer.id.toString(),
       name: customer.name,
@@ -132,6 +182,8 @@ export class CustomersService {
       market: customer.market,
       contactName: customer.contactName,
       note: customer.note,
+      salesOwnerId: customer.salesOwnerId,
+      salesOwnerName: o ? `${o.lastName} ${o.firstName}`.trim() || o.username : null,
       createdAt: customer.createdAt,
     });
   }

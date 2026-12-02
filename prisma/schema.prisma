@@ -183,6 +183,12 @@ model User {
   materialInspectionRequestsCreated MaterialInspectionRequest[]
   inspectionKhoResultsSubmitted     InspectionKhoResult[]
   packagingRecordsPacked            PackagingRecord[]
+  // Đếm đầu kỳ kho Thành phẩm + hàng "chưa rõ PO" (lượt 6c, 02/12/2026)
+  customersOwned                    Customer[]                     @relation("CustomerSalesOwner")
+  fgOpeningCountsClosed             FgOpeningCount[]               @relation("FgOpeningCountClosedBy")
+  fgOpeningLinesCounted             FgOpeningLine[]                @relation("FgOpeningLineCountedBy")
+  fgUnassignedAssigned              FgUnassignedAssignment[]       @relation("FgUnassignedAssignedBy")
+  fgUnassignedReverted              FgUnassignedAssignment[]       @relation("FgUnassignedRevertedBy")
   warehouseTransfersCreated         WarehouseTransfer[]            @relation("WarehouseTransferCreatedBy")
   warehouseTransfersConfirmed       WarehouseTransfer[]            @relation("WarehouseTransferConfirmedBy")
   warehouseTransfersRejected        WarehouseTransfer[]            @relation("WarehouseTransferRejectedBy")
@@ -850,6 +856,8 @@ model Warehouse {
   toWarehouseTransfers          WarehouseTransfer[]            @relation("WarehouseTransferToWarehouse")
   warehouseTransferReservations WarehouseTransferReservation[]
   stockReservations             StockReservation[]
+  fgOpeningCount                FgOpeningCount?
+  fgOpeningLines                FgOpeningLine[]
   segmentReservations           SegmentReservation[]
   segmentOverages               SegmentOverage[]
   segmentProductions            SegmentProduction[]
@@ -876,17 +884,21 @@ enum WarehouseKind {
 
 /// Khách hàng dùng chung nội địa lẫn xuất khẩu (hợp nhất với mfg_export_customers cũ).
 model Customer {
-  id          BigInt   @id @default(autoincrement())
-  name        String
-  phone       String?
-  email       String?
-  address     String?
-  country     String?
-  market      String?
-  contactName String?
-  note        String?
-  createdAt   DateTime @default(now())
+  id           BigInt   @id @default(autoincrement())
+  name         String
+  phone        String?
+  email        String?
+  address      String?
+  country      String?
+  market       String?
+  contactName  String?
+  note         String?
+  createdAt    DateTime @default(now())
+  /// Sales phụ trách khách (lượt 6c, 02/12/2026, Nhân câu 3b): chỉ Sales này gán hàng "chưa rõ PO" cho PO của khách. NULL = chưa
+  /// khai -> mọi Sales gán được.
+  salesOwnerId String?
 
+  salesOwner      User?            @relation("CustomerSalesOwner", fields: [salesOwnerId], references: [id], onDelete: SetNull)
   productVariants ProductVariant[]
   salesOrders     SalesOrder[]
   // Phần A – Đợt 10a (YC5)
@@ -933,6 +945,9 @@ model MfgProduct {
   locationStocks         LocationStock[]
   locationMovements      LocationStockMovement[]
   containerLines         BookingContainerLine[]
+  fgOpeningLines         FgOpeningLine[]
+  fgUnassignedStocks     FgUnassignedStock[]
+  fgUnassignedAssigments FgUnassignedAssignment[]
 
   @@index([factoryCode])
   @@map("mfg_products")
@@ -1509,16 +1524,18 @@ model SalesOrderItem {
   cancelledById     String?
   cancelReason      String?
 
-  salesOrder             SalesOrder              @relation(fields: [salesOrderId], references: [id])
-  mfgProduct             MfgProduct              @relation(fields: [mfgProductId], references: [id])
-  wireMaterial           Material?               @relation("SalesOrderItemWire", fields: [wireMaterialId], references: [id])
-  cushionMaterial        Material?               @relation("SalesOrderItemCushion", fields: [cushionMaterialId], references: [id])
+  salesOrder             SalesOrder               @relation(fields: [salesOrderId], references: [id])
+  mfgProduct             MfgProduct               @relation(fields: [mfgProductId], references: [id])
+  wireMaterial           Material?                @relation("SalesOrderItemWire", fields: [wireMaterialId], references: [id])
+  cushionMaterial        Material?                @relation("SalesOrderItemCushion", fields: [cushionMaterialId], references: [id])
   productionInvoiceItems ProductionInvoiceItem[]
   // Phần A – Đợt 10a (YC5)
   bookingLines           BookingLine[]
   locationStocks         LocationStock[]
   locationMovements      LocationStockMovement[]
   containerLines         BookingContainerLine[]
+  fgOpeningLines         FgOpeningLine[]
+  fgUnassignedAssigments FgUnassignedAssignment[]
 
   @@index([salesOrderId])
   @@index([mfgProductId])
@@ -1942,6 +1959,8 @@ model ProductionInvoiceItem {
   locationStocks         LocationStock[]
   locationMovements      LocationStockMovement[]
   containerLines         BookingContainerLine[]
+  fgOpeningLines         FgOpeningLine[]
+  fgUnassignedAssigments FgUnassignedAssignment[]
   // Phần A – Đợt 9 (YC2)
   deadlineChangeRequests DeadlineChangeRequest[]
   cancelReplacementOf    ProductionOrderCancelRequest[] @relation("PoCancelReplacementItem")
@@ -2096,11 +2115,16 @@ model PackagingRecord {
   /// Huỷ lệnh đợt 2 - Q5: dòng sinh từ lần chuyển hàng đã đóng gói của SKU đã huỷ sang SKU này (không phải tổ đóng gói làm) - sản
   /// lượng theo ngày bỏ các dòng này. NULL = đóng gói thật.
   transferId              BigInt?  @unique
+  /// Lượt 6c (02/12/2026): "đóng gói đầu kỳ" - phần hàng đếm đầu kỳ vượt số đã đóng gói trong phần mềm (hàng đóng trước khi
+  /// dùng phần mềm). Tính vào "đã đóng gói" để xuất được; sản lượng đóng gói theo ngày bỏ các dòng này.
+  isOpening               Boolean  @default(false)
 
   productionInvoiceItem ProductionInvoiceItem   @relation(fields: [productionInvoiceItemId], references: [id])
   packedBy              User                    @relation(fields: [packedById], references: [id])
   transfer              CancelledGoodsTransfer? @relation(fields: [transferId], references: [id])
   packingReport         PackingReport?
+  fgOpeningLine         FgOpeningLine?
+  fgAssignment          FgUnassignedAssignment?
 
   @@index([productionInvoiceItemId])
   @@map("packaging_records")
@@ -5338,11 +5362,14 @@ model WarehouseLocation {
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
 
-  warehouse      Warehouse               @relation(fields: [warehouseId], references: [id], onDelete: Restrict)
-  stocks         LocationStock[]
-  movementsFrom  LocationStockMovement[] @relation("LocationMovementFrom")
-  movementsTo    LocationStockMovement[] @relation("LocationMovementTo")
-  packingReports PackingReport[]
+  warehouse              Warehouse                @relation(fields: [warehouseId], references: [id], onDelete: Restrict)
+  stocks                 LocationStock[]
+  movementsFrom          LocationStockMovement[]  @relation("LocationMovementFrom")
+  movementsTo            LocationStockMovement[]  @relation("LocationMovementTo")
+  packingReports         PackingReport[]
+  fgOpeningLines         FgOpeningLine[]
+  fgUnassignedStocks     FgUnassignedStock[]
+  fgUnassignedAssigments FgUnassignedAssignment[]
 
   @@unique([warehouseId, code])
   @@map("warehouse_locations")
@@ -5369,6 +5396,92 @@ model LocationStock {
   @@map("location_stocks")
 }
 
+/// Đếm đầu kỳ kho Thành phẩm theo kho (lượt 6c, 02/12/2026; Nhân 30/11 câu 10b + C17a): thủ kho nhập dần nhiều lần, bấm "Chốt đầu
+/// kỳ" thì khoá (closedAt); chỉ Admin mở lại. 1 dòng / kho, tạo ở lần nhập đầu tiên.
+model FgOpeningCount {
+  id          BigInt    @id @default(autoincrement())
+  warehouseId BigInt    @unique
+  createdAt   DateTime  @default(now())
+  closedAt    DateTime?
+  closedById  String?
+
+  warehouse Warehouse @relation(fields: [warehouseId], references: [id], onDelete: Restrict)
+  closedBy  User?     @relation("FgOpeningCountClosedBy", fields: [closedById], references: [id])
+
+  @@map("fg_opening_counts")
+}
+
+/// 1 lần thủ kho đếm (ô, SKU, số bộ). Có lệnh (productionInvoiceItemId) = vào thẳng tồn ô; NULL = "chưa rõ PO" (FgUnassignedStock).
+/// packagingRecordId = phần "đóng gói đầu kỳ" sinh kèm (khi số đếm vượt số đã đóng gói chưa cất ô của lệnh).
+model FgOpeningLine {
+  id                      BigInt   @id @default(autoincrement())
+  warehouseId             BigInt
+  locationId              BigInt
+  mfgProductId            BigInt
+  qty                     Int
+  productionInvoiceItemId BigInt?
+  salesOrderItemId        BigInt?
+  packagingRecordId       BigInt?  @unique
+  countedById             String
+  createdAt               DateTime @default(now())
+  idempotencyKey          String?  @unique
+
+  warehouse             Warehouse              @relation(fields: [warehouseId], references: [id], onDelete: Restrict)
+  location              WarehouseLocation      @relation(fields: [locationId], references: [id], onDelete: Restrict)
+  mfgProduct            MfgProduct             @relation(fields: [mfgProductId], references: [id])
+  productionInvoiceItem ProductionInvoiceItem? @relation(fields: [productionInvoiceItemId], references: [id])
+  salesOrderItem        SalesOrderItem?        @relation(fields: [salesOrderItemId], references: [id])
+  packagingRecord       PackagingRecord?       @relation(fields: [packagingRecordId], references: [id])
+  countedBy             User                   @relation("FgOpeningLineCountedBy", fields: [countedById], references: [id])
+
+  @@index([warehouseId])
+  @@map("fg_opening_lines")
+}
+
+/// Hàng "chưa rõ PO" đang nằm ở ô (lượt 6c): chỉ biết SKU. Không load cont được (Nhân câu 1a) tới khi Sales gán PO.
+model FgUnassignedStock {
+  id           BigInt   @id @default(autoincrement())
+  locationId   BigInt
+  mfgProductId BigInt
+  qty          Int
+  updatedAt    DateTime @updatedAt
+
+  location   WarehouseLocation @relation(fields: [locationId], references: [id], onDelete: Restrict)
+  mfgProduct MfgProduct        @relation(fields: [mfgProductId], references: [id])
+
+  @@unique([locationId, mfgProductId])
+  @@map("fg_unassigned_stocks")
+}
+
+/// Sales gán hàng "chưa rõ PO" ở 1 ô cho 1 PO (dòng đơn + lệnh của dòng đó). 1 ô chia được nhiều PO = nhiều dòng (câu 2b).
+/// revertedAt = Sales sửa gán nhầm, hàng về lại "chưa rõ PO" (chỉ khi chưa load cont - câu 5b).
+model FgUnassignedAssignment {
+  id                      BigInt    @id @default(autoincrement())
+  locationId              BigInt
+  mfgProductId            BigInt
+  productionInvoiceItemId BigInt
+  salesOrderItemId        BigInt
+  qty                     Int
+  packagingRecordId       BigInt?   @unique
+  assignedById            String
+  assignedAt              DateTime  @default(now())
+  revertedAt              DateTime?
+  revertedById            String?
+  idempotencyKey          String?   @unique
+
+  location              WarehouseLocation     @relation(fields: [locationId], references: [id], onDelete: Restrict)
+  mfgProduct            MfgProduct            @relation(fields: [mfgProductId], references: [id])
+  productionInvoiceItem ProductionInvoiceItem @relation(fields: [productionInvoiceItemId], references: [id])
+  salesOrderItem        SalesOrderItem        @relation(fields: [salesOrderItemId], references: [id])
+  packagingRecord       PackagingRecord?      @relation(fields: [packagingRecordId], references: [id])
+  assignedBy            User                  @relation("FgUnassignedAssignedBy", fields: [assignedById], references: [id])
+  revertedBy            User?                 @relation("FgUnassignedRevertedBy", fields: [revertedById], references: [id])
+
+  @@index([salesOrderItemId])
+  @@index([productionInvoiceItemId])
+  @@map("fg_unassigned_assignments")
+}
+
 /// Loại dịch chuyển tồn theo ô.
 enum LocationMovementKind {
   /// Cất vào ô (công nhân đóng gói báo, hoặc thủ kho cất hàng đã đóng chưa có ô).
@@ -5381,6 +5494,12 @@ enum LocationMovementKind {
   PICK
   /// Trả từ cont (chưa đóng) về ô.
   UNPICK
+  /// Thủ kho đếm đầu kỳ vào ô (hàng đã biết lệnh / PO) - lượt 6c.
+  OPENING
+  /// Sales gán hàng "chưa rõ PO" ở ô cho 1 PO - lượt 6c.
+  ASSIGN
+  /// Sales sửa gán nhầm: trả hàng về "chưa rõ PO" (hàng còn ở ô) - lượt 6c.
+  UNASSIGN
 }
 
 /// Lịch sử dịch chuyển (cất, chuyển chỗ, lấy cho booking, trả về). Idempotency-Key của route công nhân / thủ kho.
