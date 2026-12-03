@@ -24,7 +24,12 @@ import type { AuthenticatedUser } from '../../common/interfaces/jwt-payload.inte
 import { BookingLoadService } from './booking-load.service';
 import { FgOpeningService } from './fg-opening.service';
 import { ViTriKhoService } from './vi-tri-kho.service';
-import { AssignUnassignedDto, OpeningCountDto, OpeningLookupQueryDto } from './dto/fg-opening.dto';
+import {
+  AssignUnassignedDto,
+  MoveUnassignedDto,
+  OpeningCountDto,
+  OpeningLookupQueryDto,
+} from './dto/fg-opening.dto';
 import {
   BulkCreateLocationsDto,
   CreateContainerDto,
@@ -243,6 +248,19 @@ export class ViTriKhoController {
     @CurrentUser() user: AuthenticatedUser,
   ) {
     return this.service.move(dto, user.id, user.warehouseScope, idempotencyKey);
+  }
+
+  /** Chuyển hàng "chưa rõ PO" sang ô khác cùng kho (03/12/2026) - quyền như Chuyển ô. */
+  @Post('unassigned/move')
+  @HttpCode(HttpStatus.OK)
+  @RequireAssignedWarehouse()
+  @RequirePermissions(PI_UPDATE)
+  moveUnassigned(
+    @Body() dto: MoveUnassignedDto,
+    @Headers('idempotency-key') idempotencyKey: string | undefined,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.opening.moveUnassigned(dto, user, idempotencyKey);
   }
 
   @Post('putaway')
