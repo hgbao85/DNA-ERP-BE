@@ -1,4 +1,4 @@
-import { ForbiddenException } from '@nestjs/common';
+import { ForbiddenException, NotFoundException } from '@nestjs/common';
 import { MfgStage } from '../../generated/prisma/client';
 import type { AuthenticatedUser } from '../../common/interfaces/jwt-payload.interface';
 import type { WorkshopScopeService } from '../../common/workshop-scope/workshop-scope.service';
@@ -46,7 +46,9 @@ const plan = (planned: number, passed: number) => ({
 
 describe('FloorStageService', () => {
   let prisma: {
-    productionInvoice: { findMany: jest.Mock };
+    productionInvoice: { findMany: jest.Mock; findUnique: jest.Mock };
+    floorReport: { findMany: jest.Mock };
+    pieceStepBatch: { findMany: jest.Mock };
     productionInvoiceItem: { findMany: jest.Mock };
     productionBatch: { findMany: jest.Mock };
     productionOrder: { findMany: jest.Mock };
@@ -66,7 +68,12 @@ describe('FloorStageService', () => {
   beforeEach(() => {
     wsOfPi = { '45': PHU_AN, '46': PHU_AN, '47': PHUOC_AN };
     prisma = {
-      productionInvoice: { findMany: jest.fn().mockResolvedValue([]) },
+      productionInvoice: {
+        findMany: jest.fn().mockResolvedValue([]),
+        findUnique: jest.fn().mockResolvedValue({ id: 45n }),
+      },
+      floorReport: { findMany: jest.fn().mockResolvedValue([]) },
+      pieceStepBatch: { findMany: jest.fn().mockResolvedValue([]) },
       productionInvoiceItem: {
         findMany: jest
           .fn()
@@ -434,6 +441,81 @@ describe('FloorStageService', () => {
       await service.detail(user(), 'SON', '47');
       expect(scope.assertCanManage).toHaveBeenCalledWith(expect.anything(), [PHU_AN], 'lệnh này');
       expect(admin.stageDetail).toHaveBeenCalledWith('SON', '47');
+    });
+  });
+
+  describe('daily', () => {
+    it('KCS -> 403, không đọc sổ', async () => {
+      await expect(service.daily(user({ roles: ['KCS_STAFF'] }), 'HAN', '45')).rejects.toThrow(
+        ForbiddenException,
+      );
+      expect(prisma.floorReport.findMany).not.toHaveBeenCalled();
+    });
+
+    it('tài khoản tổ khác -> 403; đúng tổ thì xem được', async () => {
+      const han = user({ roles: ['FLOOR_WORKER'], mfgRole: 'HAN' });
+      await expect(service.daily(han, 'PHOI', '45')).rejects.toThrow(ForbiddenException);
+      await expect(service.daily(han, 'HAN', '45')).resolves.toMatchObject({ stage: 'HAN' });
+    });
+
+    it('lệnh không tồn tại -> 404', async () => {
+      prisma.productionInvoice.findUnique.mockResolvedValue(null);
+      await expect(service.daily(user(), 'PHOI', '99')).rejects.toThrow(NotFoundException);
+    });
+
+    it('QLSX gắn xưởng xem lệnh xưởng khác -> hỏi assertCanManage, 403', async () => {
+      scope.getScope.mockResolvedValue({ workshopId: PHU_AN, workshopName: 'Phú An' });
+      scope.assertCanManage.mockImplementation(() => {
+        throw new ForbiddenException('xưởng khác');
+      });
+      await expect(service.daily(user(), 'HAN', '47')).rejects.toThrow(ForbiddenException);
+      expect(scope.assertCanManage).toHaveBeenCalledWith(expect.anything(), [PHUOC_AN], 'lệnh này');
+      expect(prisma.floorReport.findMany).not.toHaveBeenCalled();
+    });
+
+    it('Phôi: gộp thêm PieceStepBatch của lệnh; Hàn không đọc bảng này', async () => {
+      prisma.pieceStepBatch.findMany.mockResolvedValue([
+        {
+          reportedAt: new Date('2026-12-01T01:00:00Z'),
+          step: 'CAT',
+          qty: 16,
+          piece: { id: 7n, code: 'PB-C', name: 'Mảnh C' },
+        },
+      ]);
+      const out = await service.daily(user(), 'PHOI', '45');
+      expect(prisma.pieceStepBatch.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { productionOrder: { productionInvoiceItem: { productionInvoiceId: 45n } } },
+        }),
+      );
+      expect(out.rows[0]).toMatchObject({ key: 'p7:CAT', total: 16 });
+      prisma.pieceStepBatch.findMany.mockClear();
+      await service.daily(user(), 'HAN', '45');
+      expect(prisma.pieceStepBatch.findMany).not.toHaveBeenCalled();
+    });
+
+    it('trả bảng gom từ sổ báo của đúng lệnh', async () => {
+      prisma.floorReport.findMany.mockResolvedValue([
+        {
+          createdAt: new Date('2026-12-01T01:00:00Z'),
+          kind: 'PIECE',
+          cutBundleId: null,
+          stepBatch: null,
+          productionBatch: { stage: 'HAN' },
+          reversalOf: null,
+          lines: [{ qty: 6, segmentSpec: null, piece: { id: 5n, code: 'M1', name: 'Mảnh 1' } }],
+        },
+      ]);
+      const out = await service.daily(user(), 'HAN', '45');
+      expect(prisma.floorReport.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({ where: { productionInvoiceId: 45n } }),
+      );
+      expect(out).toMatchObject({ productionInvoiceId: '45', stage: 'HAN', days: ['2026-12-01'] });
+      expect(out.rows[0]).toMatchObject({
+        key: 'p5',
+        total: 6,
+        cells: [{ day: '2026-12-01', morning: 6, afternoon: 0 }],
+      });
     });
   });
 });

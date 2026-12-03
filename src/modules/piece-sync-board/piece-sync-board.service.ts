@@ -18,6 +18,7 @@ import {
   type PieceSyncRow,
 } from './piece-sync-board.types';
 import { computePieceSync } from './piece-sync.util';
+import { waitingTagOf } from './piece-sync-waiting.util';
 
 interface PhoiSegOrder {
   productionOrderId: string | null;
@@ -75,6 +76,8 @@ export class PieceSyncBoardService {
         id: true,
         productionInvoiceId: true,
         productionInvoice: { select: { code: true } },
+        workshopId: true,
+        lsxCode: true,
         mfgProduct: { select: { factoryCode: true, name: true } },
         productionOrder: { select: { id: true, quantity: true, bomRevisionId: true } },
       },
@@ -330,6 +333,9 @@ export class PieceSyncBoardService {
                 ];
               });
 
+        const hanAheadOfPhoi = phoiSyncedQty !== null && hanDoneQty > phoiSyncedQty;
+        const notWeldedQty =
+          phoiSyncedQty === null ? null : Math.max(0, phoiSyncedQty - hanDoneQty);
         rows.push({
           productionInvoiceId: piId,
           piCode: item.productionInvoice?.code ?? '',
@@ -347,12 +353,26 @@ export class PieceSyncBoardService {
           syncPercent: phoiSyncedQty === null ? null : percentOf(phoiSyncedQty, requiredQty),
           hanDoneQty,
           hanTodayQty: Math.max(0, hanTodayMap.get(`${orderId}:${pieceId}`) ?? 0),
-          notWeldedQty: phoiSyncedQty === null ? null : Math.max(0, phoiSyncedQty - hanDoneQty),
+          notWeldedQty,
           phoiNotSyncedQty:
             phoiSyncedQty === null ? null : Math.max(0, requiredQty - phoiSyncedQty),
-          hanAheadOfPhoi: phoiSyncedQty !== null && hanDoneQty > phoiSyncedQty,
+          hanAheadOfPhoi,
           selfCalcPieceQty: unknown ? null : mainSelfQtyOf(p.pieceId),
           lines,
+          // Nguồn Hàn lỗi -> hanDoneQty bị coi 0, gắn nhãn sẽ sai: bỏ nhãn.
+          waitingTag:
+            planHan === null
+              ? null
+              : waitingTagOf({
+                  phoiSyncedQty,
+                  phoiPendingQcQty,
+                  hanDoneQty,
+                  requiredQty,
+                  notWeldedQty,
+                  hanAheadOfPhoi,
+                }),
+          workshopId: item.workshopId === null ? null : String(item.workshopId),
+          lsxCode: item.lsxCode ?? null,
         });
       }
     }

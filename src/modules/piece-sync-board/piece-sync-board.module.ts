@@ -8,5 +8,6 @@ import { PieceSyncBoardService } from './piece-sync-board.service';
   imports: [SteelIssuesModule, ProductionBatchesModule],
   controllers: [PieceSyncBoardController],
   providers: [PieceSyncBoardService],
+  exports: [PieceSyncBoardService],
 })
 export class PieceSyncBoardModule {}

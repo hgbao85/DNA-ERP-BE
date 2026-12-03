@@ -47,6 +47,8 @@ describe('PieceSyncBoardService', () => {
     id,
     productionInvoiceId: piId,
     productionInvoice: { code: `PI-${piId}` },
+    workshopId: 2n as bigint | null,
+    lsxCode: 'PBG-1' as string | null,
     mfgProduct: { factoryCode: `SKU-${id}`, name: `Ghế ${id}` },
     productionOrder: { id: id * 10n, quantity: 10, bomRevisionId: id * 100n },
   });
@@ -170,6 +172,87 @@ describe('PieceSyncBoardService', () => {
       batches as never,
       makeScope(),
     );
+  });
+
+  it('waitingTag / workshopId / lsxCode dựng đúng trên dòng thật', async () => {
+    phoiSynced = 0;
+    // Hàn chưa báo gì (lệnh Hàn chưa bắt đầu), Phôi chưa có -> CHUA_CO_PHOI cho mọi mảnh.
+    batches.getBatchPlanBatch.mockResolvedValue({ '10': { items: [] } });
+    const board = await service.getBoard(undefined, NOW);
+    expect(board.rows.length).toBeGreaterThan(0);
+    for (const r of board.rows) {
+      expect(r.waitingTag).toBe('CHUA_CO_PHOI');
+      expect(r.workshopId).toBe('2');
+      expect(r.lsxCode).toBe('PBG-1');
+    }
+  });
+
+  it('workshopId / lsxCode null giữ null (không thành chuỗi "null")', async () => {
+    prisma.productionInvoiceItem.findMany.mockResolvedValue([
+      { ...item(1n), workshopId: null, lsxCode: null },
+    ]);
+    const board = await service.getBoard(undefined, NOW);
+    expect(board.rows[0].workshopId).toBeNull();
+    expect(board.rows[0].lsxCode).toBeNull();
+  });
+
+  it('Phôi còn phần chờ KCS mà Hàn hết phôi -> CHO_KCS', async () => {
+    steelIssues.getPhoiProgressBatch.mockResolvedValue({
+      '7': [
+        {
+          segments: [
+            {
+              segmentSpecId: '900',
+              byOrder: [
+                { productionOrderId: '10', done: 30, failed: 5, openQty: 6, awaitingQcQty: 4 },
+              ],
+            },
+          ],
+          steps: [],
+        },
+      ],
+    });
+    // Số đồng bộ = số Cắt: đạt KCS 15, đã báo 25 -> chờ KCS 10.
+    mockedCompute.mockImplementation((input) =>
+      input.pieces.map((p) => ({
+        pieceId: p.pieceId,
+        requiredQty: 20,
+        phoiSyncedQty: Math.min(20, input.goodBySpecStep.get('900:CAT') ?? 0),
+        lines: [],
+      })),
+    );
+    // Hàn đã báo đúng bằng số Phôi đạt KCS (15) cho mọi mảnh.
+    batches.getBatchPlanBatch.mockResolvedValue({
+      '10': {
+        items: ['2', '3', '4', '5'].map((pieceId) => ({
+          pieceId,
+          plannedQty: 20,
+          passedQty: 15,
+          awaitingQcQty: 0,
+          openQty: 0,
+        })),
+      },
+    });
+    const board = await service.getBoard(undefined, NOW);
+    expect(board.rows[0]).toMatchObject({
+      phoiSyncedQty: 15,
+      phoiPendingQcQty: 5,
+      hanDoneQty: 15,
+      waitingTag: 'CHO_KCS',
+    });
+  });
+
+  it('nguồn production-batch-plan(HAN) lỗi -> waitingTag null cho mọi dòng', async () => {
+    phoiSynced = 0;
+    batches.getBatchPlanBatch.mockImplementation((_ids: string[], stage: string) =>
+      stage === 'HAN'
+        ? Promise.reject(new Error('boom'))
+        : Promise.resolve({ '10': { items: [] } }),
+    );
+    const board = await service.getBoard(undefined, NOW);
+    expect(board.failedSources).toContain('production-batch-plan(HAN)');
+    expect(board.rows.length).toBeGreaterThan(0);
+    expect(board.rows.every((r) => r.waitingTag === null)).toBe(true);
   });
 
   it('không có dòng -> bảng rỗng, không gọi nguồn tiến độ', async () => {

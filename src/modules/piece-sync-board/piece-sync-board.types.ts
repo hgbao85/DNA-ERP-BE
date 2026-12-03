@@ -75,6 +75,12 @@ export interface PieceSyncRow {
    *  đã tính vào phoiSyncedQty; null nếu mảnh không có. */
   selfCalcPieceQty: number | null;
   lines: PieceSyncLine[];
+  /** 03/12 (nghiệp vụ 1b+2b): nhãn mảnh đang chờ phôi; null = không gắn. Luật ở piece-sync-waiting.util.ts. */
+  waitingTag: 'CHUA_CO_PHOI' | 'CHO_KCS' | null;
+  /** Xưởng của SKU (ProductionInvoiceItem.workshopId) dạng chuỗi; null = chưa gắn xưởng. */
+  workshopId: string | null;
+  /** Số LSX của SKU (ProductionInvoiceItem.lsxCode); null = lệnh cũ chưa có. */
+  lsxCode: string | null;
 }
 
 export interface PieceSyncBoard {

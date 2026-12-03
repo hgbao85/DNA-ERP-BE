@@ -1,4 +1,4 @@
-import { ForbiddenException, Inject, Injectable, Logger } from '@nestjs/common';
+import { ForbiddenException, Inject, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import {
   MfgStage,
   Prisma,
@@ -17,6 +17,7 @@ import { SteelIssuesService } from '../steel-issues/steel-issues.service';
 import { CutAllocationService } from './cut-allocation.service';
 import { FloorAdminService } from './floor-admin.service';
 import { queueWorkshopIdsOfPis } from './floor-queue-workshop.util';
+import { buildStageDaily, type StageDailyBoard } from './floor-stage-daily';
 import { type FloorProgress, progressFrom } from './floor-stage-progress';
 import type { FloorWorkerStage } from './dto/floor-worker.dto';
 
@@ -456,5 +457,82 @@ export class FloorStageService {
       this.workshopScope.assertCanManage(scope, [wsOf.get(piId.toString())], 'lệnh này');
     }
     return this.admin.stageDetail(stage, productionInvoiceId);
+  }
+
+  // ─── GET /floor/stage-progress/:stage/:productionInvoiceId/daily ─────────────
+
+  /**
+   * Tiến độ theo ngày của tổ trên 1 lệnh (sổ FloorReport, chỉ đọc): số tổ BÁO mỗi ngày, tách sáng / chiều giờ VN.
+   * Vai + xưởng kiểm y hệt `detail`.
+   */
+  async daily(
+    user: AuthenticatedUser,
+    stage: FloorWorkerStage,
+    productionInvoiceId: string,
+  ): Promise<StageDailyBoard> {
+    this.assertCanViewStage(user, stage);
+    const piId = parseBigIntId(productionInvoiceId);
+    const scope = await this.workshopScope.getScope(user.id);
+    if (scope.workshopId != null) {
+      const wsOf = await queueWorkshopIdsOfPis(this.prisma, MfgStage[stage], [piId]);
+      this.workshopScope.assertCanManage(scope, [wsOf.get(piId.toString())], 'lệnh này');
+    }
+    const pi = await this.prisma.productionInvoice.findUnique({
+      where: { id: piId },
+      select: { id: true },
+    });
+    if (!pi) throw new NotFoundException('Không tìm thấy lệnh sản xuất');
+
+    const stepSel = { select: { step: true } } as const;
+    const batchSel = { select: { stage: true } } as const;
+    const reports = await this.prisma.floorReport.findMany({
+      where: { productionInvoiceId: piId },
+      select: {
+        createdAt: true,
+        kind: true,
+        cutBundleId: true,
+        stepBatch: stepSel,
+        productionBatch: batchSel,
+        reversalOf: {
+          select: {
+            createdAt: true,
+            cutBundleId: true,
+            stepBatch: stepSel,
+            productionBatch: batchSel,
+          },
+        },
+        lines: {
+          select: {
+            qty: true,
+            segmentSpec: {
+              select: {
+                id: true,
+                cutLengthMm: true,
+                materialId: true,
+                material: { select: { code: true, name: true } },
+              },
+            },
+            piece: { select: { id: true, code: true, name: true } },
+          },
+        },
+      },
+    });
+    // Mảnh Phôi có khai công đoạn ghi PieceStepBatch (không qua FloorReport, không có dòng đảo).
+    const pieceSteps =
+      stage === 'PHOI'
+        ? await this.prisma.pieceStepBatch.findMany({
+            where: { productionOrder: { productionInvoiceItem: { productionInvoiceId: piId } } },
+            select: {
+              reportedAt: true,
+              step: true,
+              qty: true,
+              piece: { select: { id: true, code: true, name: true } },
+            },
+          })
+        : [];
+    return {
+      productionInvoiceId: piId.toString(),
+      ...buildStageDaily(reports, stage, pieceSteps),
+    };
   }
 }
