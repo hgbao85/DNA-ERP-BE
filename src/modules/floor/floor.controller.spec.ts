@@ -97,6 +97,7 @@ const MATRIX: Record<string, Rule> = {
   // sản lượng theo lệnh của tổ (23/11/2026): chỉ cần quyền VIEW, vai kiểm trong FloorStageService (QLSX / BOSS / ADMIN / tổ mình)
   'GET stage-progress': { action: VIEW },
   'GET stage-progress/:stage/:productionInvoiceId': { action: VIEW },
+  'GET stage-progress/:stage/:productionInvoiceId/daily': { action: VIEW },
   // chia máy cắt (B1, 13/11/2026)
   'GET cut-allocation': qlsx(VIEW),
   'GET cut-allocation/log': qlsx(VIEW), // nhật ký điều chuyển (C, 14/11/2026)

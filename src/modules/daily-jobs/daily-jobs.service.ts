@@ -21,8 +21,12 @@ import {
   DeliveryAtRiskNotificationParams,
   MaterialsDeadlineAlertNotificationParams,
   MaterialsDigestNotificationParams,
+  PhoiWaitingDigestNotificationParams,
   ProductionDigestNotificationParams,
 } from '../notifications/notification-types';
+import { BUSINESS_ROLES } from '../../common/constants/roles.constant';
+import { PieceSyncBoardService } from '../piece-sync-board/piece-sync-board.service';
+import type { PieceSyncRow } from '../piece-sync-board/piece-sync-board.types';
 import { NotificationsService } from '../notifications/notifications.service';
 // Phần A – Đợt 3: cảnh báo sản lượng ngày gộp vào tin sáng.
 import { DailyOutputService } from '../production-capacity/daily-output.service';
@@ -49,6 +53,12 @@ const DELIVERY_ENTITY = 'PRODUCTION_INVOICE_ITEM';
 // Phần A – Đợt 4 (YC6)
 const MATERIALS_ALERT_ENTITY = 'MATERIALS_DUE';
 const MATERIALS_ALERT_ENTITY_ID = 'deadline';
+const PHOI_WAITING_ENTITY_ID = 'phoi-waiting';
+const PHOI_FAILED_ENTITY_ID = 'phoi-waiting-failed';
+/** Tin sáng tổ Phôi lỗi thì thử lại sau tối đa chừng này (không tải lại cả bảng mỗi 10 phút). */
+const PHOI_RETRY_MS = 60 * 60_000;
+/** Số mảnh tối đa ghi trong 1 dòng lệnh của tin tổ Phôi. */
+const MAX_PIECES = 4;
 
 export function vnHour(d: Date): number {
   return new Date(d.getTime() + VN_OFFSET_MS).getUTCHours();
@@ -98,6 +108,10 @@ export class DailyJobsService implements OnModuleInit, OnModuleDestroy {
   private running = false;
   /** Ngày VN đã xử lý xong tin sáng (kể cả khi không có gì để gửi) - khỏi tính lại mỗi 10 phút. Khởi động lại thì tra DB. */
   private digestDoneDay: string | null = null;
+  /** Như digestDoneDay, cho tin sáng tổ Phôi (nghiệp vụ 4c). */
+  private phoiDigestDoneDay: string | null = null;
+  /** Tin tổ Phôi vừa lỗi: không thử lại trước mốc này. */
+  private phoiRetryAfter: Date | null = null;
 
   constructor(
     @Inject(PRISMA_SERVICE) private readonly prisma: PrismaServiceType,
@@ -109,6 +123,8 @@ export class DailyJobsService implements OnModuleInit, OnModuleDestroy {
     private readonly bookingAlerts: BookingAlertsService,
     // Phần A – Đợt 4 (YC6)
     private readonly materialsDue: MaterialsDueService,
+    // nghiệp vụ 4c (03/12)
+    private readonly pieceSyncBoard: PieceSyncBoardService,
   ) {}
 
   onModuleInit(): void {
@@ -155,6 +171,8 @@ export class DailyJobsService implements OnModuleInit, OnModuleDestroy {
     await this.step('cảnh báo booking', () => this.bookingAlerts.syncShortAlerts(now));
     // Phần A – Đợt 4 (YC6): không phụ thuộc Bảng mốc - Bảng mốc lỗi vẫn báo được vật tư tới hạn chót.
     await this.step('cảnh báo vật tư tới hạn chót', () => this.syncMaterialsDeadlineAlert(now));
+    // nghiệp vụ 4c (03/12): tin sáng tổ Phôi - chạy riêng, Bảng mốc lỗi vẫn gửi được.
+    await this.step('tin sáng tổ Phôi', () => this.sendPhoiWaitingDigestIfDue(now));
     let board: MilestoneBoard | null = null;
     await this.step('bảng mốc', async () => {
       board = await this.milestoneBoard.getBoard(now);
@@ -248,6 +266,155 @@ export class DailyJobsService implements OnModuleInit, OnModuleDestroy {
         types: ['DELIVERY_AT_RISK'],
       });
     }
+  }
+
+  /**
+   * nghiệp vụ 4c (03/12): tin sáng riêng cho tổ Phôi - các mảnh đang "Chưa có phôi" (CHỈ nhãn CHUA_CO_PHOI, không gồm "Chờ KCS").
+   * Từ 07:00 giờ VN, 1 lần/ngày/người (dedupeKey theo ngày + người), lần gửi đầu trong ngày đóng tin hôm trước. Chạy riêng - không
+   * phụ thuộc Bảng mốc. Chỉ nguồn 'production-batch-plan(HAN)' lỗi mới chặn (số Hàn coi như 0 -> nhãn sai); các nguồn khác lỗi thì
+   * dòng liên quan đã không có nhãn nên vẫn gửi phần còn lại. Bị chặn / lỗi: báo Admin (1 thông báo/ngày), thử lại sau tối đa 60 phút.
+   */
+  async sendPhoiWaitingDigestIfDue(now: Date): Promise<void> {
+    const today = vnDayKey(now);
+    if (vnHour(now) < DIGEST_HOUR_VN || this.phoiDigestDoneDay === today) return;
+    if (this.phoiRetryAfter && now.getTime() < this.phoiRetryAfter.getTime()) return;
+    try {
+      await this.runPhoiWaitingDigest(now, today);
+    } catch (err) {
+      this.phoiRetryAfter = new Date(now.getTime() + PHOI_RETRY_MS);
+      await this.reportPhoiDigestFailure(today, (err as Error).message);
+      throw err;
+    }
+    this.phoiRetryAfter = null;
+    // Gửi được thì luôn đóng thông báo lỗi còn mở (1 lần/ngày, không có gì thì thôi) - không dựa vào biến nhớ, vì máy chủ khởi
+    // động lại giữa ngày thì biến mất mà thông báo lỗi hôm đó vẫn mở (Lead review 03/12).
+    try {
+      await this.notifications.resolve({
+        entityType: DIGEST_ENTITY,
+        entityId: PHOI_FAILED_ENTITY_ID,
+        types: ['MORNING_PHOI_DIGEST_FAILED'],
+      });
+    } catch (err) {
+      this.logger.error(
+        `Tin sáng tổ Phôi - không đóng được thông báo lỗi: ${(err as Error).message}`,
+      );
+    }
+  }
+
+  private async reportPhoiDigestFailure(today: string, reason: string): Promise<void> {
+    try {
+      await this.notifications.emit('MORNING_PHOI_DIGEST_FAILED', {
+        entityId: PHOI_FAILED_ENTITY_ID,
+        dedupeKey: `MORNING_PHOI_DIGEST_FAILED:${today}`,
+        params: { reason } as unknown as Record<string, unknown>,
+      });
+    } catch (err) {
+      this.logger.error(`Tin sáng tổ Phôi - không báo được cho Admin: ${(err as Error).message}`);
+    }
+  }
+
+  private async runPhoiWaitingDigest(now: Date, today: string): Promise<void> {
+    const prefix = `MORNING_PHOI_WAITING_DIGEST:${today}:`;
+    const sent = new Set(
+      (
+        await this.prisma.notification.findMany({
+          where: { dedupeKey: { startsWith: prefix } },
+          select: { dedupeKey: true },
+        })
+      ).map((n) => n.dedupeKey ?? ''),
+    );
+    const board = await this.pieceSyncBoard.getBoard(undefined, now);
+    if (board.failedSources.includes('production-batch-plan(HAN)')) {
+      throw new Error('không tải được số Hàn đã báo của bảng Đồng bộ Phôi – Hàn');
+    }
+    // PI còn đợt cắt cũ chưa gắn SKU: số đồng bộ chưa đáng tin, bỏ khỏi tin.
+    const unassigned = new Set(board.unassignedPhoiPiIds);
+    const waiting = board.rows.filter(
+      (r) => r.waitingTag === 'CHUA_CO_PHOI' && !unassigned.has(r.productionInvoiceId),
+    );
+    const users = waiting.length
+      ? await this.prisma.user.findMany({
+          where: {
+            isActive: true,
+            deletedAt: null,
+            roles: { some: { role: { name: BUSINESS_ROLES.PHOI_STAFF } } },
+            NOT: { roles: { some: { role: { name: BUSINESS_ROLES.FLOOR_WORKER } } } },
+          },
+          select: { id: true, workshopId: true },
+        })
+      : [];
+    if (sent.size === 0) {
+      await this.notifications.resolve({
+        entityType: DIGEST_ENTITY,
+        entityId: PHOI_WAITING_ENTITY_ID,
+        types: ['MORNING_PHOI_WAITING_DIGEST'],
+      });
+    }
+    for (const d of DailyJobsService.phoiWaitingDigests(
+      waiting,
+      users.map((u) => ({
+        id: u.id,
+        workshopId: u.workshopId === null ? null : String(u.workshopId),
+      })),
+    )) {
+      const key = `${prefix}${d.userId}`;
+      if (sent.has(key)) continue;
+      await this.notifications.emit('MORNING_PHOI_WAITING_DIGEST', {
+        entityId: PHOI_WAITING_ENTITY_ID,
+        dedupeKey: key,
+        params: d.params as unknown as Record<string, unknown>,
+      });
+    }
+    this.phoiDigestDoneDay = today;
+  }
+
+  /**
+   * Tin "chưa có phôi" cho TỪNG người tổ Phôi: user có xưởng chỉ thấy dòng của xưởng đó + dòng chưa gắn xưởng, user không gắn xưởng
+   * thấy mọi dòng; không có dòng nào thì không có tin. Mỗi lệnh 1 dòng (tối đa MAX_PIECES mảnh, dư thì "… +N mảnh khác"), tối đa
+   * MAX_LINES lệnh xếp theo mã lệnh kiểu số tự nhiên, dư thì thêm "… và K lệnh khác".
+   */
+  static phoiWaitingDigests(
+    waitingRows: PieceSyncRow[],
+    users: { id: string; workshopId: string | null }[],
+  ): { userId: string; params: PhoiWaitingDigestNotificationParams }[] {
+    const out: { userId: string; params: PhoiWaitingDigestNotificationParams }[] = [];
+    for (const u of users) {
+      const mine = waitingRows.filter(
+        (r) =>
+          r.waitingTag === 'CHUA_CO_PHOI' &&
+          (u.workshopId === null || r.workshopId === null || r.workshopId === u.workshopId),
+      );
+      if (mine.length === 0) continue;
+      const byOrder = new Map<string, { label: string; parts: string[] }>();
+      for (const r of mine) {
+        const g = byOrder.get(r.productionOrderId) ?? {
+          label: `${r.lsxCode ?? r.piCode} · ${r.skuCode}`,
+          parts: [],
+        };
+        g.parts.push(`${r.pieceName} (thiếu ${r.requiredQty - r.hanDoneQty})`);
+        byOrder.set(r.productionOrderId, g);
+      }
+      const groups = [...byOrder.values()].sort((a, b) =>
+        a.label.localeCompare(b.label, 'vi', { numeric: true }),
+      );
+      const lines = groups.slice(0, MAX_LINES).map((g) => {
+        const shown = g.parts.slice(0, MAX_PIECES).join(', ');
+        const more =
+          g.parts.length > MAX_PIECES ? `, … +${g.parts.length - MAX_PIECES} mảnh khác` : '';
+        return `${g.label}: ${shown}${more}`;
+      });
+      if (groups.length > MAX_LINES) lines.push(`… và ${groups.length - MAX_LINES} lệnh khác`);
+      out.push({
+        userId: u.id,
+        params: {
+          pieceCount: mine.length,
+          orderCount: groups.length,
+          lines: lines.join('\n'),
+          recipientIds: [u.id],
+        },
+      });
+    }
+    return out;
   }
 
   async sendDigestsIfDue(board: MilestoneBoard, now: Date): Promise<void> {

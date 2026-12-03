@@ -12,6 +12,7 @@ import {
 } from '../milestone-board/milestone-board.rules';
 import { addDays } from '../../common/utils/timeline-suggest.util';
 import type { DailyOutputAlert } from '../production-capacity/production-capacity.types';
+import type { PieceSyncBoard, PieceSyncRow } from '../piece-sync-board/piece-sync-board.types';
 import { DailyJobsService, vnHour } from './daily-jobs.service';
 
 const cell = (
@@ -105,6 +106,42 @@ const boardOf = (rows: MilestoneRow[]): MilestoneBoard => ({
   rows,
 });
 
+// nghiệp vụ 4c (03/12): dòng bảng Đồng bộ Phôi – Hàn.
+const syncRow = (over: Partial<PieceSyncRow> = {}): PieceSyncRow => ({
+  productionInvoiceId: '7',
+  piCode: 'PI-1',
+  productionOrderId: '100',
+  skuCode: 'PB-SP1',
+  skuName: null,
+  orderQuantity: 10,
+  pieceId: '1',
+  pieceCode: 'M1',
+  pieceName: 'PB mảnh đan',
+  qtyPerUnit: 1,
+  requiredQty: 10,
+  phoiSyncedQty: 0,
+  phoiPendingQcQty: 0,
+  syncPercent: 0,
+  hanDoneQty: 0,
+  hanTodayQty: 0,
+  notWeldedQty: 0,
+  phoiNotSyncedQty: 10,
+  hanAheadOfPhoi: false,
+  selfCalcPieceQty: null,
+  lines: [],
+  waitingTag: 'CHUA_CO_PHOI',
+  workshopId: '1',
+  lsxCode: 'PBG-1',
+  ...over,
+});
+const pieceBoardOf = (rows: PieceSyncRow[], failedSources: string[] = []): PieceSyncBoard => ({
+  today: '2026-10-29',
+  generatedAt: '',
+  failedSources,
+  unassignedPhoiPiIds: [],
+  rows,
+});
+
 describe('DailyJobsService', () => {
   // 08:00 sáng 29/10 giờ VN = 01:00 UTC.
   const MORNING = new Date('2026-10-29T01:00:00.000Z');
@@ -114,6 +151,7 @@ describe('DailyJobsService', () => {
   let prisma: {
     $transaction: jest.Mock;
     dataHealthRun: { findFirst: jest.Mock };
+    user: { findMany: jest.Mock };
     notification: { findMany: jest.Mock; findFirst: jest.Mock };
   };
   let dataHealth: { run: jest.Mock };
@@ -122,6 +160,7 @@ describe('DailyJobsService', () => {
   let dailyOutput: { alertsForDay: jest.Mock };
   let bookingAlerts: { syncShortAlerts: jest.Mock };
   let materialsDue: { listAllRows: jest.Mock };
+  let pieceSync: { getBoard: jest.Mock };
   let service: DailyJobsService;
 
   beforeEach(() => {
@@ -131,6 +170,7 @@ describe('DailyJobsService', () => {
         .fn()
         .mockImplementation((fn: (t: typeof tx) => Promise<unknown>) => fn(tx)),
       dataHealthRun: { findFirst: jest.fn().mockResolvedValue(null) },
+      user: { findMany: jest.fn().mockResolvedValue([]) },
       notification: {
         findMany: jest.fn().mockResolvedValue([]),
         findFirst: jest.fn().mockResolvedValue(null),
@@ -145,6 +185,7 @@ describe('DailyJobsService', () => {
     dailyOutput = { alertsForDay: jest.fn().mockResolvedValue([]) };
     bookingAlerts = { syncShortAlerts: jest.fn().mockResolvedValue(undefined) };
     materialsDue = { listAllRows: jest.fn().mockResolvedValue({ rows: [], today: '2026-10-29' }) };
+    pieceSync = { getBoard: jest.fn().mockResolvedValue(pieceBoardOf([])) };
     service = new DailyJobsService(
       prisma as never,
       dataHealth as never,
@@ -153,6 +194,7 @@ describe('DailyJobsService', () => {
       dailyOutput as never,
       bookingAlerts as never,
       materialsDue as never,
+      pieceSync as never,
     );
   });
 
@@ -220,6 +262,269 @@ describe('DailyJobsService', () => {
     it('Admin đang bấm "Kiểm ngay" (409) -> nuốt lỗi, lần sau kiểm lại', async () => {
       dataHealth.run.mockRejectedValue(new ConflictException());
       await expect(service.runDataHealthIfDue(MORNING)).resolves.toBeUndefined();
+    });
+  });
+
+  describe('tin sáng tổ Phôi (nghiệp vụ 4c)', () => {
+    const phoiUsers = [
+      { id: 'p-all', workshopId: null },
+      { id: 'p-x1', workshopId: 1n },
+      { id: 'p-x2', workshopId: 2n },
+    ];
+    const emitted = () =>
+      notifications.emit.mock.calls.filter(
+        (c: unknown[]) => c[0] === 'MORNING_PHOI_WAITING_DIGEST',
+      ) as [string, { dedupeKey: string; entityId: string; params: Record<string, unknown> }][];
+
+    beforeEach(() => {
+      prisma.user.findMany.mockResolvedValue(phoiUsers);
+    });
+
+    it('gửi đúng người theo xưởng: có xưởng chỉ thấy xưởng mình, không xưởng thấy hết', async () => {
+      pieceSync.getBoard.mockResolvedValue(
+        pieceBoardOf([
+          syncRow({ productionOrderId: '100', workshopId: '1' }),
+          syncRow({ productionOrderId: '200', workshopId: '2', lsxCode: 'PBG-2' }),
+        ]),
+      );
+      await service.sendPhoiWaitingDigestIfDue(MORNING);
+      const byKey = new Map(emitted().map((c) => [c[1].dedupeKey, c[1]]));
+      expect(byKey.size).toBe(3);
+      expect(byKey.get('MORNING_PHOI_WAITING_DIGEST:2026-10-29:p-all')!.params).toMatchObject({
+        pieceCount: 2,
+        orderCount: 2,
+        recipientIds: ['p-all'],
+      });
+      expect(byKey.get('MORNING_PHOI_WAITING_DIGEST:2026-10-29:p-x1')!.params).toMatchObject({
+        pieceCount: 1,
+        orderCount: 1,
+        lines: 'PBG-1 · PB-SP1: PB mảnh đan (thiếu 10)',
+      });
+      expect(byKey.get('MORNING_PHOI_WAITING_DIGEST:2026-10-29:p-x2')!.params).toMatchObject({
+        lines: 'PBG-2 · PB-SP1: PB mảnh đan (thiếu 10)',
+      });
+      expect(emitted()[0][1].entityId).toBe('phoi-waiting');
+      // lần gửi đầu trong ngày: đóng tin hôm trước
+      expect(notifications.resolve).toHaveBeenCalledWith(
+        expect.objectContaining({ entityType: 'MORNING_DIGEST', entityId: 'phoi-waiting' }),
+      );
+    });
+
+    it('lệnh có nhiều mảnh gộp 1 dòng; thiếu = cần − Hàn đã báo; lsxCode null thì dùng mã PI', async () => {
+      pieceSync.getBoard.mockResolvedValue(
+        pieceBoardOf([
+          syncRow({ lsxCode: null, piCode: 'PI-9', hanDoneQty: 4, phoiSyncedQty: 4 }),
+          syncRow({ pieceId: '2', pieceName: 'PB mảnh pat', requiredQty: 40 }),
+        ]),
+      );
+      prisma.user.findMany.mockResolvedValue([{ id: 'p-all', workshopId: null }]);
+      await service.sendPhoiWaitingDigestIfDue(MORNING);
+      expect(emitted()[0][1].params.lines).toBe(
+        'PI-9 · PB-SP1: PB mảnh đan (thiếu 6), PB mảnh pat (thiếu 40)',
+      );
+    });
+
+    it('không có dòng nào -> không gửi', async () => {
+      await service.sendPhoiWaitingDigestIfDue(MORNING);
+      expect(emitted()).toHaveLength(0);
+    });
+
+    it('chỉ lấy CHUA_CO_PHOI, không lấy CHO_KCS', async () => {
+      pieceSync.getBoard.mockResolvedValue(
+        pieceBoardOf([syncRow({ waitingTag: 'CHO_KCS' }), syncRow({ waitingTag: null })]),
+      );
+      await service.sendPhoiWaitingDigestIfDue(MORNING);
+      expect(emitted()).toHaveLength(0);
+    });
+
+    it('trước 07:00 giờ VN không gửi', async () => {
+      pieceSync.getBoard.mockResolvedValue(pieceBoardOf([syncRow()]));
+      await service.sendPhoiWaitingDigestIfDue(EARLY);
+      expect(emitted()).toHaveLength(0);
+      expect(pieceSync.getBoard).not.toHaveBeenCalled();
+    });
+
+    it('không gửi lần 2 cùng ngày (đã nhớ trong bộ nhớ, và đã có tin trong DB)', async () => {
+      pieceSync.getBoard.mockResolvedValue(pieceBoardOf([syncRow()]));
+      await service.sendPhoiWaitingDigestIfDue(MORNING);
+      const first = emitted().length;
+      expect(first).toBe(2);
+      await service.sendPhoiWaitingDigestIfDue(new Date('2026-10-29T05:00:00.000Z'));
+      expect(emitted()).toHaveLength(first);
+
+      // khởi động lại giữa ngày: tra DB, người đã có tin thì bỏ qua, không đóng nhầm tin hôm nay
+      notifications.emit.mockClear();
+      notifications.resolve.mockClear();
+      const fresh = new DailyJobsService(
+        prisma as never,
+        dataHealth as never,
+        board as never,
+        notifications as never,
+        dailyOutput as never,
+        bookingAlerts as never,
+        materialsDue as never,
+        pieceSync as never,
+      );
+      prisma.notification.findMany.mockResolvedValue([
+        { dedupeKey: 'MORNING_PHOI_WAITING_DIGEST:2026-10-29:p-all' },
+      ]);
+      await fresh.sendPhoiWaitingDigestIfDue(MORNING);
+      // Không đóng lại tin sáng (đã gửi hôm nay); đóng thông báo lỗi 'phoi-waiting-failed' (nếu còn mở) thì được.
+      expect(notifications.resolve).not.toHaveBeenCalledWith(
+        expect.objectContaining({ entityId: 'phoi-waiting' }),
+      );
+      expect(emitted().map((c) => c[1].dedupeKey)).toEqual([
+        'MORNING_PHOI_WAITING_DIGEST:2026-10-29:p-x1',
+      ]);
+    });
+
+    it('lỗi nguồn không chặn bước khác và để lần sau thử lại', async () => {
+      pieceSync.getBoard.mockRejectedValueOnce(new Error('boom'));
+      await service.tick(MORNING);
+      expect(board.getBoard).toHaveBeenCalled(); // Bảng mốc vẫn chạy
+      expect(emitted()).toHaveLength(0);
+      pieceSync.getBoard.mockResolvedValue(pieceBoardOf([syncRow()]));
+      await service.sendPhoiWaitingDigestIfDue(new Date(MORNING.getTime() + 61 * 60_000));
+      expect(emitted()).toHaveLength(2);
+    });
+
+    const failedEmits = () =>
+      notifications.emit.mock.calls.filter(
+        (c: unknown[]) => c[0] === 'MORNING_PHOI_DIGEST_FAILED',
+      ) as [string, { dedupeKey: string; params: { reason: string } }][];
+
+    it('nguồn phoi-progress / PHOI / floor-reports lỗi: vẫn gửi phần còn lại, không báo Admin', async () => {
+      pieceSync.getBoard.mockResolvedValue(
+        pieceBoardOf(
+          [syncRow(), syncRow({ productionOrderId: '300', waitingTag: null, phoiSyncedQty: null })],
+          ['phoi-progress', 'production-batch-plan(PHOI)', 'floor-reports'],
+        ),
+      );
+      await service.sendPhoiWaitingDigestIfDue(MORNING);
+      expect(emitted()).toHaveLength(2);
+      expect(failedEmits()).toHaveLength(0);
+    });
+
+    it('nguồn HAN lỗi: không gửi, báo Admin 1 lần/ngày, thử lại sau 60 phút; gửi được thì đóng thông báo lỗi', async () => {
+      pieceSync.getBoard.mockResolvedValue(
+        pieceBoardOf([syncRow()], ['production-batch-plan(HAN)']),
+      );
+      await expect(service.sendPhoiWaitingDigestIfDue(MORNING)).rejects.toThrow();
+      expect(emitted()).toHaveLength(0);
+      expect(failedEmits()).toHaveLength(1);
+      expect(failedEmits()[0][1].dedupeKey).toBe('MORNING_PHOI_DIGEST_FAILED:2026-10-29');
+      expect(failedEmits()[0][1].params.reason).toContain('Hàn');
+
+      // 30 phút sau: chưa thử lại (không tải lại bảng)
+      pieceSync.getBoard.mockClear();
+      await service.sendPhoiWaitingDigestIfDue(new Date(MORNING.getTime() + 30 * 60_000));
+      expect(pieceSync.getBoard).not.toHaveBeenCalled();
+
+      // 61 phút sau vẫn lỗi: thử lại, báo lại (dedupeKey cũ nên không thành tin thứ 2 ở DB)
+      await expect(
+        service.sendPhoiWaitingDigestIfDue(new Date(MORNING.getTime() + 61 * 60_000)),
+      ).rejects.toThrow();
+      expect(pieceSync.getBoard).toHaveBeenCalledTimes(1);
+      expect(new Set(failedEmits().map((c) => c[1].dedupeKey)).size).toBe(1);
+
+      // 2 giờ sau nguồn hết lỗi: gửi + đóng thông báo lỗi
+      pieceSync.getBoard.mockResolvedValue(pieceBoardOf([syncRow()]));
+      await service.sendPhoiWaitingDigestIfDue(new Date(MORNING.getTime() + 125 * 60_000));
+      expect(emitted()).toHaveLength(2);
+      expect(notifications.resolve).toHaveBeenCalledWith(
+        expect.objectContaining({
+          entityId: 'phoi-waiting-failed',
+          types: ['MORNING_PHOI_DIGEST_FAILED'],
+        }),
+      );
+    });
+
+    it('bước ném lỗi bất kỳ (vd DB) cũng báo Admin', async () => {
+      pieceSync.getBoard.mockRejectedValue(new Error('db sập'));
+      await expect(service.sendPhoiWaitingDigestIfDue(MORNING)).rejects.toThrow('db sập');
+      expect(failedEmits()).toHaveLength(1);
+    });
+
+    it('where tìm người nhận: PHOI_STAFF, loại FLOOR_WORKER, đang hoạt động, chưa xoá', async () => {
+      pieceSync.getBoard.mockResolvedValue(pieceBoardOf([syncRow()]));
+      await service.sendPhoiWaitingDigestIfDue(MORNING);
+      expect(prisma.user.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: {
+            isActive: true,
+            deletedAt: null,
+            roles: { some: { role: { name: 'PHOI_STAFF' } } },
+            NOT: { roles: { some: { role: { name: 'FLOOR_WORKER' } } } },
+          },
+        }),
+      );
+    });
+
+    it('dòng chưa gắn xưởng gửi cả người đã gắn xưởng', () => {
+      const [d] = DailyJobsService.phoiWaitingDigests(
+        [syncRow({ workshopId: null })],
+        [{ id: 'u', workshopId: '2' }],
+      );
+      expect(d.params.pieceCount).toBe(1);
+    });
+
+    it('bỏ dòng của PI nằm trong unassignedPhoiPiIds', async () => {
+      pieceSync.getBoard.mockResolvedValue({
+        ...pieceBoardOf([
+          syncRow({ productionInvoiceId: '7' }),
+          syncRow({ productionInvoiceId: '8', productionOrderId: '200', lsxCode: 'PBG-2' }),
+        ]),
+        unassignedPhoiPiIds: ['7'],
+      });
+      prisma.user.findMany.mockResolvedValue([{ id: 'p-all', workshopId: null }]);
+      await service.sendPhoiWaitingDigestIfDue(MORNING);
+      expect(emitted()).toHaveLength(1);
+      expect(emitted()[0][1].params).toMatchObject({
+        pieceCount: 1,
+        lines: expect.stringContaining('PBG-2') as unknown,
+      });
+    });
+
+    it('xếp lệnh theo mã số tự nhiên; mỗi lệnh tối đa 4 mảnh, dư "… +N mảnh khác"', () => {
+      const rows = [
+        syncRow({ productionOrderId: '10', lsxCode: 'PBG-10' }),
+        syncRow({ productionOrderId: '2', lsxCode: 'PBG-2' }),
+        ...Array.from({ length: 6 }, (_, i) =>
+          syncRow({
+            productionOrderId: '2',
+            lsxCode: 'PBG-2',
+            pieceId: `p${i}`,
+            pieceName: `M${i}`,
+          }),
+        ),
+      ];
+      const [d] = DailyJobsService.phoiWaitingDigests(rows, [{ id: 'u', workshopId: null }]);
+      const lines = d.params.lines.split('\n');
+      expect(lines[0].startsWith('PBG-2 ')).toBe(true);
+      expect(lines[1].startsWith('PBG-10 ')).toBe(true);
+      expect(lines[0]).toBe(
+        'PBG-2 · PB-SP1: PB mảnh đan (thiếu 10), M0 (thiếu 10), M1 (thiếu 10), M2 (thiếu 10), … +3 mảnh khác',
+      );
+    });
+
+    it('Bảng mốc lỗi vẫn gửi được tin tổ Phôi', async () => {
+      board.getBoard.mockRejectedValue(new Error('db'));
+      pieceSync.getBoard.mockResolvedValue(pieceBoardOf([syncRow()]));
+      await service.tick(MORNING);
+      expect(emitted()).toHaveLength(2);
+    });
+
+    it('cắt 5 lệnh, thêm "… và K lệnh khác"', () => {
+      const rows = Array.from({ length: 7 }, (_, i) =>
+        syncRow({ productionOrderId: String(i), lsxCode: `PBG-${i + 1}` }),
+      );
+      const [d] = DailyJobsService.phoiWaitingDigests(rows, [{ id: 'u', workshopId: null }]);
+      const lines = d.params.lines.split('\n');
+      expect(lines).toHaveLength(6);
+      expect(lines[0]).toBe('PBG-1 · PB-SP1: PB mảnh đan (thiếu 10)');
+      expect(lines[5]).toBe('… và 2 lệnh khác');
+      expect(d.params.orderCount).toBe(7);
+      expect(d.params.pieceCount).toBe(7);
     });
   });
 

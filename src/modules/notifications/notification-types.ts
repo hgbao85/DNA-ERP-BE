@@ -679,6 +679,24 @@ export interface MaterialsDigestNotificationParams {
   warehouseCodes: string[];
 }
 
+/** Tin sáng tổ Phôi (nghiệp vụ 4c, 03/12): các mảnh đang "Chưa có phôi" của bảng Đồng bộ Phôi – Hàn (không gồm "Chờ KCS"). */
+export interface PhoiWaitingDigestNotificationParams {
+  /** Số mảnh (dòng bảng) đang chưa có phôi, trong phạm vi người nhận. */
+  pieceCount: number;
+  /** Số lệnh có các mảnh đó. */
+  orderCount: number;
+  /** Mỗi lệnh 1 dòng (tối đa 5 lệnh), nối bằng xuống dòng. */
+  lines: string;
+  /** Người nhận (user tổ Phôi) - mỗi người 1 tin theo xưởng của mình. */
+  recipientIds: string[];
+}
+
+/** Tin sáng tổ Phôi không gửi được (báo Admin, 1 thông báo/ngày). */
+export interface PhoiDigestFailedNotificationParams {
+  /** Lý do ngắn, tiếng Việt. */
+  reason: string;
+}
+
 /** Phần A – Đợt 4 (YC6, Sếp câu 1): có vật tư tới hạn chót / quá hạn chót mà chưa về đủ - báo KHSX + Sếp. 1 tin/ngày toàn hệ thống. */
 export interface MaterialsDeadlineAlertNotificationParams {
   /** Số dòng mua có hạn chót là hôm nay. */
@@ -2146,6 +2164,38 @@ const notificationTypeDefinitions = {
       warehouseScopeExcludeRoles: [BUSINESS_ROLES.PURCHASER],
     }),
   } satisfies NotificationTypeDef<MaterialsDigestNotificationParams>,
+
+  /** nghiệp vụ 4c (03/12): tin sáng riêng cho tổ Phôi - mảnh đang "Chưa có phôi" (không gồm "Chờ KCS", đó là việc của KCS).
+   *  Mỗi người 1 tin theo xưởng của mình; dedupeKey theo ngày + người nhận. */
+  MORNING_PHOI_WAITING_DIGEST: {
+    category: 'INFO',
+    severity: 'WARNING',
+    entityType: 'MORNING_DIGEST',
+    title: (p: PhoiWaitingDigestNotificationParams) =>
+      `Chưa có phôi: ${p.pieceCount} mảnh ở ${p.orderCount} lệnh`,
+    message: (p: PhoiWaitingDigestNotificationParams) => p.lines,
+    link: () => ({
+      module: 'production',
+      page: 'dong-bo-phoi-han',
+      params: { loc: 'chua-co-phoi' },
+    }),
+    recipients: (p: PhoiWaitingDigestNotificationParams): RecipientCriteria => ({
+      userIds: p.recipientIds,
+    }),
+  } satisfies NotificationTypeDef<PhoiWaitingDigestNotificationParams>,
+
+  /** Tin sáng tổ Phôi (nghiệp vụ 4c) không gửi được (vd không tải được số Hàn) - báo Admin, 1 thông báo/ngày, tự đóng khi tin gửi được.
+   *  Máy tự thử lại mỗi giờ nên không có nút chạy lại. */
+  MORNING_PHOI_DIGEST_FAILED: {
+    category: 'ACTION_REQUIRED',
+    severity: 'WARNING',
+    entityType: 'MORNING_DIGEST',
+    title: () => 'Tin sáng tổ Phôi chưa gửi được',
+    message: (p: PhoiDigestFailedNotificationParams) =>
+      `Tin sáng tổ Phôi hôm nay chưa gửi được: ${p.reason}. Máy tự thử lại mỗi giờ.`,
+    link: () => ({ module: 'production', page: 'dong-bo-phoi-han' }),
+    recipients: () => ({ roles: [DEFAULT_ROLES.ADMIN] }),
+  } satisfies NotificationTypeDef<PhoiDigestFailedNotificationParams>,
 
   /** Phần A – Đợt 4 (YC6, Sếp câu 1): tới hạn chót mà vật tư chưa về đủ → báo KHSX + Sếp. CRITICAL nên NotificationsService tự thêm
    *  Sếp. 1 tin/ngày (dedupeKey theo ngày), tự đóng khi mọi dòng đó đã về đủ hoặc sang ngày mới. */

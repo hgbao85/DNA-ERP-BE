@@ -335,6 +335,20 @@ export class FloorController {
     return this.stageService.detail(user, parseStage(stage), productionInvoiceId);
   }
 
+  /**
+   * Tiến độ theo ngày của tổ trên 1 lệnh (thay bảng Excel tổ chụp gửi Zalo): số tổ BÁO mỗi ngày, tách sáng / chiều giờ VN,
+   * theo đoạn × công đoạn (Phôi) hoặc theo mảnh (Hàn / Sơn). Chỉ đọc; vai + xưởng kiểm như `stage-progress/:stage/:pi`.
+   */
+  @Get('stage-progress/:stage/:productionInvoiceId/daily')
+  @RequirePermissions(perm(PermissionAction.VIEW))
+  stageProgressDaily(
+    @Param('stage') stage: string,
+    @Param('productionInvoiceId') productionInvoiceId: string,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.stageService.daily(user, parseStage(stage), productionInvoiceId);
+  }
+
   // ─── QLSX: chia máy cắt (đợt B1, 13/11/2026) ────────────────────────────────
   // Chỉ là bảng kế hoạch - không đổi luồng quét QR / hàng đợi tổ. Xưởng lấy theo tài khoản
   // (WorkshopScopeService).
