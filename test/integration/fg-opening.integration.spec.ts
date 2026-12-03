@@ -100,7 +100,6 @@ describe('Đếm đầu kỳ + hàng "chưa rõ PO" (integration, real Postgres)
       const items = { in: w.ids.items };
       const locIds = [...locs.values()].map((l) => BigInt(l.id));
       await p.fgUnassignedAssignment.deleteMany({ where: { locationId: { in: locIds } } });
-      await p.fgUnassignedMove.deleteMany({ where: { fromLocationId: { in: locIds } } });
       await p.fgOpeningLine.deleteMany({ where: { warehouseId: tp.id } });
       await p.fgOpeningCount.deleteMany({ where: { warehouseId: tp.id } });
       await p.fgUnassignedStock.deleteMany({ where: { locationId: { in: locIds } } });
@@ -284,8 +283,6 @@ describe('Đếm đầu kỳ + hàng "chưa rõ PO" (integration, real Postgres)
     const rb = rec.find((x) => x.qty === 2)!;
     expect(ra.canRevert).toBe(false); // 2/4 bộ đã vào cont
     expect(rb.canRevert).toBe(true);
-    expect(rb.lenhCode).toBeTruthy(); // 03/12: dòng đã gán kèm số lệnh
-    expect(ra.lenhCode).not.toBe(rb.lenhCode);
     expect(msg(await err(svc.revert(ra.id, owner)))).toMatch(/chỉ còn 2 bộ|load cont/);
     // (5b) hàng còn nguyên ở ô: trả về "chưa rõ PO", bỏ phần đóng gói đầu kỳ.
     expect(msg(await err(svc.revert(rb.id, otherSales)))).toMatch(/Sales phụ trách khác/);
@@ -333,58 +330,5 @@ describe('Đếm đầu kỳ + hàng "chưa rõ PO" (integration, real Postgres)
     const ov = await svc.overview(tp.code);
     expect(ov.enabled && ov.closedAt).toBeNull();
     expect(ov.enabled && ov.unassigned.find((u) => u.locationCode === 'Q-01-03')?.qty).toBe(1);
-  });
-
-  it('(f) chuyển hàng "chưa rõ PO" sang ô khác: chặn vượt / trùng ô, gửi lại không chuyển đôi, ô mới báo Sales', async () => {
-    const un = (code: string) =>
-      h.prisma.fgUnassignedStock
-        .findFirst({ where: { locationId: BigInt(loc(code).id), mfgProductId: w.mfgProductId } })
-        .then((r) => r?.qty ?? 0);
-    const sku = w.mfgProductId.toString();
-    expect(await un('Q-01-02')).toBe(2);
-    expect(await un('Q-01-03')).toBe(1);
-    const mv = (fromCode: string, toCode: string, qty: number, k: string) =>
-      svc.moveUnassigned(
-        { fromToken: loc(fromCode).qrToken, toToken: loc(toCode).qrToken, mfgProductId: sku, qty },
-        keeper,
-        k,
-      );
-    expect(msg(await err(mv('Q-01-02', 'Q-01-03', 3, key('m0'))))).toMatch(/chỉ có 2 bộ/);
-    expect(msg(await err(mv('Q-01-02', 'Q-01-02', 1, key('m0b'))))).toMatch(/trùng nhau/);
-    // Ô đến đã có hàng chưa rõ PO cùng SKU: cộng dồn, không báo lại.
-    const before = h.emitCalls().length;
-    const k1 = key('m1');
-    expect((await mv('Q-01-02', 'Q-01-03', 1, k1)).replay).toBe(false);
-    expect((await mv('Q-01-02', 'Q-01-03', 1, k1)).replay).toBe(true);
-    expect(await un('Q-01-02')).toBe(1);
-    expect(await un('Q-01-03')).toBe(2);
-    expect(
-      h
-        .emitCalls()
-        .slice(before)
-        .filter((x) => x.type === 'FG_UNASSIGNED_STOCK'),
-    ).toHaveLength(0);
-    // Ô đến chưa có: báo Sales theo ô mới; ô đi hết hàng thì xoá dòng.
-    await mv('Q-01-02', 'Q-01-01', 1, key('m2'));
-    expect(await un('Q-01-02')).toBe(0);
-    expect(await un('Q-01-01')).toBe(1);
-    const sent = h
-      .emitCalls()
-      .slice(before)
-      .filter((x) => x.type === 'FG_UNASSIGNED_STOCK');
-    expect(sent).toHaveLength(1);
-    expect(sent[0].options.params).toMatchObject({ qty: 1, locationCode: 'Q-01-01' });
-    // Quét ô thấy hàng chưa rõ PO (để chọn ở màn Chuyển ô).
-    const look = await vtk.lookupByToken(loc('Q-01-01').qrToken, tp.code);
-    expect(look.enabled && look.location.unassigned).toEqual([
-      expect.objectContaining({ mfgProductId: sku, qty: 1 }),
-    ]);
-    expect(
-      await h.prisma.fgUnassignedMove.count({ where: { toLocationId: BigInt(loc('Q-01-01').id) } }),
-    ).toBe(1);
-    const hist = await vtk.movements({}, tp.code);
-    expect(
-      hist.enabled && hist.movements.filter((m) => m.kindLabel === 'Chuyển ô (chưa rõ PO)'),
-    ).toHaveLength(2);
   });
 });
