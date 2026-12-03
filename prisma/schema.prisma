@@ -189,7 +189,6 @@ model User {
   fgOpeningLinesCounted             FgOpeningLine[]                @relation("FgOpeningLineCountedBy")
   fgUnassignedAssigned              FgUnassignedAssignment[]       @relation("FgUnassignedAssignedBy")
   fgUnassignedReverted              FgUnassignedAssignment[]       @relation("FgUnassignedRevertedBy")
-  fgUnassignedMoved                 FgUnassignedMove[]             @relation("FgUnassignedMovedBy")
   warehouseTransfersCreated         WarehouseTransfer[]            @relation("WarehouseTransferCreatedBy")
   warehouseTransfersConfirmed       WarehouseTransfer[]            @relation("WarehouseTransferConfirmedBy")
   warehouseTransfersRejected        WarehouseTransfer[]            @relation("WarehouseTransferRejectedBy")
@@ -948,7 +947,6 @@ model MfgProduct {
   containerLines         BookingContainerLine[]
   fgOpeningLines         FgOpeningLine[]
   fgUnassignedStocks     FgUnassignedStock[]
-  fgUnassignedMoves      FgUnassignedMove[]
   fgUnassignedAssigments FgUnassignedAssignment[]
 
   @@index([factoryCode])
@@ -5371,8 +5369,6 @@ model WarehouseLocation {
   packingReports         PackingReport[]
   fgOpeningLines         FgOpeningLine[]
   fgUnassignedStocks     FgUnassignedStock[]
-  fgUnassignedMovesFrom  FgUnassignedMove[]       @relation("FgUnassignedMoveFrom")
-  fgUnassignedMovesTo    FgUnassignedMove[]       @relation("FgUnassignedMoveTo")
   fgUnassignedAssigments FgUnassignedAssignment[]
 
   @@unique([warehouseId, code])
@@ -5484,28 +5480,6 @@ model FgUnassignedAssignment {
   @@index([salesOrderItemId])
   @@index([productionInvoiceItemId])
   @@map("fg_unassigned_assignments")
-}
-
-/// Thủ kho chuyển hàng "chưa rõ PO" từ ô này sang ô khác cùng kho (03/12/2026). Sổ dịch chuyển ô bắt buộc có lệnh nên
-/// hàng chưa rõ PO ghi riêng ở đây: vết ai chuyển + khoá gửi lại chống chuyển đôi.
-model FgUnassignedMove {
-  id             BigInt   @id @default(autoincrement())
-  fromLocationId BigInt
-  toLocationId   BigInt
-  mfgProductId   BigInt
-  qty            Int
-  movedById      String
-  movedAt        DateTime @default(now())
-  idempotencyKey String?  @unique
-
-  fromLocation WarehouseLocation @relation("FgUnassignedMoveFrom", fields: [fromLocationId], references: [id], onDelete: Restrict)
-  toLocation   WarehouseLocation @relation("FgUnassignedMoveTo", fields: [toLocationId], references: [id], onDelete: Restrict)
-  mfgProduct   MfgProduct        @relation(fields: [mfgProductId], references: [id])
-  movedBy      User              @relation("FgUnassignedMovedBy", fields: [movedById], references: [id])
-
-  @@index([fromLocationId])
-  @@index([toLocationId])
-  @@map("fg_unassigned_moves")
 }
 
 /// Loại dịch chuyển tồn theo ô.

@@ -678,68 +678,23 @@ export class ViTriKhoService {
       this.prisma,
       rows.map((r) => r.productionInvoiceItemId),
     );
-    // Lần chuyển hàng "chưa rõ PO" (03/12/2026) ghi ở bảng riêng - gộp vào lịch sử, lọc theo lệnh thì không có.
-    const unMoves = query.itemId
-      ? []
-      : await this.prisma.fgUnassignedMove.findMany({
-          where: {
-            fromLocation: { warehouseId: wh.id },
-            ...(locationId
-              ? { OR: [{ fromLocationId: locationId }, { toLocationId: locationId }] }
-              : {}),
-          },
-          orderBy: { movedAt: 'desc' },
-          take: 300,
-          select: {
-            id: true,
-            qty: true,
-            movedAt: true,
-            fromLocation: { select: { code: true } },
-            toLocation: { select: { code: true } },
-            mfgProduct: { select: { factoryCode: true, name: true } },
-            movedBy: { select: { firstName: true, lastName: true, username: true } },
-          },
-        });
-    const unRows = unMoves.map((m) => ({
-      id: `u${m.id}`,
-      kind: LocationMovementKind.MOVE,
-      kindLabel: 'Chuyển ô (chưa rõ PO)',
-      qty: m.qty,
-      note: null,
-      createdAt: m.movedAt,
-      fromCode: m.fromLocation.code,
-      toCode: m.toLocation.code,
-      bookingNo: null,
-      containerNo: null,
-      actorName: nameOf(m.movedBy),
-      itemId: '',
-      lenhCode: 'Chưa rõ PO',
-      sku: m.mfgProduct.factoryCode,
-      productName: m.mfgProduct.name,
-      poCode: null,
-      salesOrderItemId: null,
-      orderQty: 0,
-    }));
-    const lsRows = rows.map((r) => ({
-      id: r.id.toString(),
-      kind: r.kind,
-      kindLabel: KIND_LABEL[r.kind],
-      qty: r.qty,
-      note: r.note,
-      createdAt: r.createdAt,
-      fromCode: r.fromLocation?.code ?? null,
-      toCode: r.toLocation?.code ?? null,
-      bookingNo: r.booking?.bookingNo ?? null,
-      containerNo: r.container?.containerNo ?? null,
-      actorName: nameOf(r.actor),
-      ...labelOf(items.get(r.productionInvoiceItemId.toString())!),
-    }));
     return {
       enabled: true as const,
       warehouse: this.toWarehouse(wh),
-      movements: [...lsRows, ...unRows]
-        .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())
-        .slice(0, 300),
+      movements: rows.map((r) => ({
+        id: r.id.toString(),
+        kind: r.kind,
+        kindLabel: KIND_LABEL[r.kind],
+        qty: r.qty,
+        note: r.note,
+        createdAt: r.createdAt,
+        fromCode: r.fromLocation?.code ?? null,
+        toCode: r.toLocation?.code ?? null,
+        bookingNo: r.booking?.bookingNo ?? null,
+        containerNo: r.container?.containerNo ?? null,
+        actorName: nameOf(r.actor),
+        ...labelOf(items.get(r.productionInvoiceItemId.toString())!),
+      })),
     };
   }
 
@@ -804,12 +759,6 @@ export class ViTriKhoService {
       where: { locationId: loc.id, qty: { gt: 0 } },
       select: { productionInvoiceItemId: true, qty: true },
     });
-    // Hàng "chưa rõ PO" của ô (lượt 6c) - Chuyển ô cho chọn cả loại này (03/12/2026).
-    const unassigned = await this.prisma.fgUnassignedStock.findMany({
-      where: { locationId: loc.id, qty: { gt: 0 } },
-      orderBy: { id: 'asc' },
-      select: { qty: true, mfgProduct: { select: { id: true, factoryCode: true, name: true } } },
-    });
     const items = await loadItems(
       this.prisma,
       stocks.map((s) => s.productionInvoiceItemId),
@@ -824,12 +773,6 @@ export class ViTriKhoService {
       lines: stocks.map((s) => ({
         ...labelOf(items.get(s.productionInvoiceItemId.toString()) as ItemRow),
         qty: s.qty,
-      })),
-      unassigned: unassigned.map((u) => ({
-        mfgProductId: u.mfgProduct.id.toString(),
-        sku: u.mfgProduct.factoryCode,
-        productName: u.mfgProduct.name,
-        qty: u.qty,
       })),
     };
   }

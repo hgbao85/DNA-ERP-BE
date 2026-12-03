@@ -73,32 +73,6 @@ export class AssignPartDto {
   qty!: number;
 }
 
-/** Thủ kho chuyển hàng "chưa rõ PO" sang ô khác cùng kho (03/12/2026). Header Idempotency-Key bắt buộc. */
-export class MoveUnassignedDto {
-  @ApiProperty({ description: 'qrToken tem ô lấy ra' })
-  @IsString()
-  @MinLength(1)
-  @MaxLength(200)
-  fromToken!: string;
-
-  @ApiProperty({ description: 'qrToken tem ô cất vào' })
-  @IsString()
-  @MinLength(1)
-  @MaxLength(200)
-  toToken!: string;
-
-  @ApiProperty({ description: 'Id SKU (MfgProduct)' })
-  @IsString()
-  @Matches(ID, { message: ID_MESSAGE })
-  mfgProductId!: string;
-
-  @ApiProperty({ minimum: 1 })
-  @IsInt()
-  @Min(1)
-  @Max(1_000_000)
-  qty!: number;
-}
-
 /** Câu 2b: Sales gán hàng "chưa rõ PO" của 1 ô cho 1 hoặc nhiều PO. Header Idempotency-Key bắt buộc. */
 export class AssignUnassignedDto {
   @ApiProperty({ description: 'Id dòng hàng "chưa rõ PO" (FgUnassignedStock)' })
