@@ -119,9 +119,9 @@ export class ViTriKhoController {
 
   // ─── Lượt 6c: Sales gán hàng "chưa rõ PO" ───────────────────────────────────────────────
 
+  // Xem như Quản lí đơn hàng: chỉ cần quyền xem đơn (Giám đốc xem được, FE ẩn nút). Gán / sửa gán vẫn chỉ Sales, Admin.
   @Get('unassigned')
   @RequirePermissions(SO_VIEW)
-  @RequireRole(BUSINESS_ROLES.SALES_STAFF, DEFAULT_ROLES.ADMIN)
   unassigned(@CurrentUser() user: AuthenticatedUser) {
     return this.opening.listForSales(user);
   }

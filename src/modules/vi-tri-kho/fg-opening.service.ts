@@ -368,6 +368,11 @@ export class FgOpeningService {
     const hereQty = new Map(
       stillHere.map((s) => [`${s.locationId}:${s.productionInvoiceItemId}`, s.qty]),
     );
+    // Góp ý Nhân 03/12: 2 lệnh cùng 1 PO (GG-11, GG-12 cùng US142) nhìn như nhau nếu chỉ ghi PO - kèm số lệnh.
+    const items = await loadItems(
+      this.prisma,
+      recent.map((a) => a.productionInvoiceItemId),
+    );
     return {
       enabled: true as const,
       rows: rows.map((r) => ({ ...r, candidates: candidates.get(r.mfgProductId) ?? [] })),
@@ -385,6 +390,10 @@ export class FgOpeningService {
           locationCode: a.location.code,
           sku: a.mfgProduct.factoryCode,
           poCode: so.orderCode,
+          lenhCode: (() => {
+            const it = items.get(a.productionInvoiceItemId.toString());
+            return it ? labelOf(it).lenhCode : null;
+          })(),
           customerName: so.customer.name,
           qty: a.qty,
           assignedAt: a.assignedAt.toISOString(),
