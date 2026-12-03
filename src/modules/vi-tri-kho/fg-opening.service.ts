@@ -43,6 +43,7 @@ import {
 } from './fg-opening.util';
 import type {
   AssignUnassignedDto,
+  MoveUnassignedDto,
   OpeningCountDto,
   OpeningLookupQueryDto,
 } from './dto/fg-opening.dto';
@@ -568,7 +569,7 @@ export class FgOpeningService {
         mfgProductId: true,
         productionInvoiceItemId: true,
         packagingRecordId: true,
-        location: { select: { code: true } },
+        location: { select: { code: true, warehouse: { select: { name: true } } } },
         salesOrderItem: {
           select: {
             salesOrder: {
@@ -627,7 +628,134 @@ export class FgOpeningService {
       },
       { timeout: 20_000 },
     );
+    // Hàng về lại "chưa rõ PO" -> báo lại Sales cần gán (thông báo cũ đã đóng khi gán hết).
+    await this.notifyUnassigned({
+      locationId: a.locationId,
+      warehouseName: a.location.warehouse.name,
+      locationCode: a.location.code,
+      mfgProductId: a.mfgProductId,
+      sku: label.sku,
+      qty: a.qty,
+      actorId: user.id,
+    });
     return { ok: true };
+  }
+
+  /**
+   * Thủ kho chuyển hàng "chưa rõ PO" sang ô khác cùng kho (03/12/2026) - trước đây chỉ chuyển được hàng đã có lệnh. Không cần
+   * kho còn mở đầu kỳ (hàng đã nằm ở ô). Ghi vết ở fg_unassigned_moves (sổ dịch chuyển ô bắt buộc có lệnh). Ô đi hết hàng thì đóng
+   * thông báo của ô đó; ô đến lần đầu có hàng chưa rõ PO của SKU thì báo Sales theo ô mới.
+   */
+  async moveUnassigned(
+    dto: MoveUnassignedDto,
+    user: AuthenticatedUser,
+    idempotencyKey: string | undefined,
+  ) {
+    this.assertEnabled();
+    if (!idempotencyKey) throw new BadRequestException('Header Idempotency-Key là bắt buộc');
+    const done = await this.prisma.fgUnassignedMove.findUnique({
+      where: { idempotencyKey },
+      select: { id: true, movedById: true },
+    });
+    if (done) {
+      if (done.movedById !== user.id) {
+        throw new ConflictException('Khoá gửi lại (Idempotency-Key) đã được dùng cho lần khác');
+      }
+      return { replay: true, moveId: done.id.toString() };
+    }
+    const from = await resolveLocationByToken(this.prisma, dto.fromToken, { allowInactive: true });
+    const to = await resolveLocationByToken(this.prisma, dto.toToken);
+    if (from.id === to.id) throw new BadRequestException('Ô đi và ô đến trùng nhau - quét ô khác');
+    if (from.warehouseId !== to.warehouseId) {
+      throw new BadRequestException(
+        `Ô ${from.code} và ô ${to.code} khác kho - chuyển kho Thành phẩm dùng phiếu chuyển kho`,
+      );
+    }
+    this.assertLocationScope(from, user.warehouseScope);
+    const mfgProductId = parseBigIntId(dto.mfgProductId);
+    const product = await this.prisma.mfgProduct.findUnique({
+      where: { id: mfgProductId },
+      select: { id: true, factoryCode: true },
+    });
+    if (!product) throw new NotFoundException(`Không có SKU ${dto.mfgProductId}`);
+
+    let toIsNew = false;
+    let fromLeft = 0;
+    let moveId: bigint;
+    try {
+      moveId = await this.prisma.$transaction(
+        async (tx) => {
+          await lockTriplesAndLocations(tx, [], [from.id, to.id]);
+          // Khoá (ô, SKU) theo thứ tự id ô tăng dần - 2 người chuyển ngược chiều không chờ nhau.
+          for (const locId of [from.id, to.id].sort(asc)) {
+            await lockBusinessKey(tx, unassignedLockKey(locId, product.id));
+          }
+          await this.assertLocationActive(tx, to);
+          const src = await tx.fgUnassignedStock.findUnique({
+            where: { locationId_mfgProductId: { locationId: from.id, mfgProductId: product.id } },
+            select: { id: true, qty: true },
+          });
+          if (!src || src.qty < dto.qty) {
+            throw new ConflictException(
+              `Ô ${from.code} chỉ có ${src?.qty ?? 0} bộ ${product.factoryCode} "chưa rõ PO" - không chuyển được ${dto.qty} bộ`,
+            );
+          }
+          const dst = await tx.fgUnassignedStock.findUnique({
+            where: { locationId_mfgProductId: { locationId: to.id, mfgProductId: product.id } },
+            select: { qty: true },
+          });
+          toIsNew = !dst || dst.qty <= 0;
+          fromLeft = src.qty - dto.qty;
+          await this.takeUnassigned(tx, src.id, dto.qty);
+          await this.addUnassigned(tx, to.id, product.id, dto.qty);
+          const m = await tx.fgUnassignedMove.create({
+            data: {
+              fromLocationId: from.id,
+              toLocationId: to.id,
+              mfgProductId: product.id,
+              qty: dto.qty,
+              movedById: user.id,
+              idempotencyKey,
+            },
+            select: { id: true },
+          });
+          return m.id;
+        },
+        { timeout: 20_000 },
+      );
+    } catch (e) {
+      if (isUniqueViolationAny(e)) {
+        const again = await this.prisma.fgUnassignedMove.findUnique({
+          where: { idempotencyKey },
+          select: { id: true },
+        });
+        if (again) return { replay: true, moveId: again.id.toString() };
+      }
+      throw e;
+    }
+    if (fromLeft <= 0) {
+      try {
+        await this.notifications.resolve({
+          entityType: 'FG_UNASSIGNED_STOCK',
+          entityId: unassignedEntityId(from.id, product.id),
+          types: ['FG_UNASSIGNED_STOCK'],
+        });
+      } catch (e) {
+        this.logger.warn(`Đóng thông báo "chưa rõ PO" lỗi: ${(e as Error).message}`);
+      }
+    }
+    if (toIsNew) {
+      await this.notifyUnassigned({
+        locationId: to.id,
+        warehouseName: to.warehouse.name,
+        locationCode: to.code,
+        mfgProductId: product.id,
+        sku: product.factoryCode,
+        qty: dto.qty,
+        actorId: user.id,
+      });
+    }
+    return { replay: false, moveId: moveId.toString() };
   }
 
   // ─── Nội bộ ──────────────────────────────────────────────────────────────────────────────
