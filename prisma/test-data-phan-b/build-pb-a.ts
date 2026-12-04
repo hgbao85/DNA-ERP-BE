@@ -31,6 +31,7 @@ import { SupplierOrdersService } from 'D:/DNA-ERP-BE/src/modules/purchase-propos
 import { PurchaseReceiptsService } from 'D:/DNA-ERP-BE/src/modules/purchase-proposals/purchase-receipts.service';
 import { MaterialYieldIssuesService } from 'D:/DNA-ERP-BE/src/modules/material-yield-issues/material-yield-issues.service';
 import { PackagingIssuesService } from 'D:/DNA-ERP-BE/src/modules/packaging-issues/packaging-issues.service';
+import { BUSINESS_ROLES } from 'D:/DNA-ERP-BE/src/common/constants/roles.constant';
 
 const ORDER_CODE = 'PB-DH-A';
 const LSX = 'PBA-1';
@@ -118,6 +119,8 @@ async function build(ctx: Ctx) {
     const u = await prisma.user.findFirstOrThrow({ where: { username: name } });
     U[name] = { id: u.id, mfgRole: u.mfgRole ?? null, roles: [] };
   }
+  // C3 (04/12): ghi chuyền kiểm / đóng gói chỉ cho thủ kho Thành phẩm của đúng kho chứa SKU (hoặc Admin).
+  const FG_KEEPER = { roles: [BUSINESS_ROLES.WAREHOUSE_STAFF], warehouseScope: FG_WAREHOUSE };
   const product = await prisma.mfgProduct.findFirstOrThrow({
     where: { id: 127n, factoryCode: PRODUCT },
   });
@@ -458,6 +461,7 @@ async function build(ctx: Ctx) {
       itemId,
       { pieceId: pieces['PB-A'], checkedQty: 8 } as any,
       U.trinh.id,
+      FG_KEEPER,
     ),
   );
   await asUser(ctx, U.trinh.id, () =>
@@ -466,6 +470,7 @@ async function build(ctx: Ctx) {
       itemId,
       { pieceId: pieces['PB-B'], checkedQty: 16 } as any,
       U.trinh.id,
+      FG_KEEPER,
     ),
   );
   await asUser(ctx, U.trinh.id, () =>
@@ -474,6 +479,7 @@ async function build(ctx: Ctx) {
       itemId,
       { pieceId: pieces['PB-C'], checkedQty: PAT_QTY } as any,
       U.trinh.id,
+      FG_KEEPER,
     ),
   );
   log(`transfer checks A=8 B=16 C=${PAT_QTY}`);
@@ -492,7 +498,7 @@ async function build(ctx: Ctx) {
 
   // 14. Đóng gói 6 thùng
   const pk = await asUser(ctx, U.trinh.id, () =>
-    pis.recordPackaging(piId, itemId, { boxesPacked: 6 } as any, U.trinh.id),
+    pis.recordPackaging(piId, itemId, { boxesPacked: 6 } as any, U.trinh.id, FG_KEEPER),
   );
   log('packaging', j(pk));
 

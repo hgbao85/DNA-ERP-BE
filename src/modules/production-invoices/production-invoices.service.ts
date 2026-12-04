@@ -27,6 +27,11 @@ import { Paginated } from '../../common/dto/paginated-response.dto';
 import { PaginationQueryDto } from '../../common/dto/pagination-query.dto';
 import { AppClsStore } from '../../common/interfaces/cls-store.interface';
 import { DEFAULT_ROLES } from '../../common/constants/roles.constant';
+import {
+  assertFinishedGoodsKeeper,
+  isFinishedGoodsKeeper,
+  type FgKeeperActor,
+} from './fg-keeper.util';
 import { nextProductionInvoiceCode } from '../../common/utils/production-invoice-code.util';
 import { assertPiHasActiveFloor, assertItemNotCancelled } from '../../common/utils/floor-gate.util';
 import { toMaterialChoiceRef } from '../../common/utils/material-choice-ref.util';
@@ -3390,10 +3395,12 @@ export class ProductionInvoicesService {
     itemId: string,
     dto: RecordTransferCheckDto,
     actorUserId: string,
+    actor: FgKeeperActor,
   ): Promise<TransferCheckPieceResponseDto> {
     assertManualCkDgAllowed('chuyền kiểm');
     const pi = await this.findOneOrThrow(piId);
     const item = await this.findItemOrThrow(pi.id, itemId);
+    await this.assertFgKeeper(actor, item, 'ghi chuyền kiểm');
     const productionOrder = await this.findProductionOrderOrThrow(item.id, itemId);
     // Lỗi 6 (nghiệp vụ báo 28/11): kiểm SKU đã huỷ TRƯỚC - lệnh huỷ hết thì không còn SKU nào "Bắt đầu", trước báo nhầm câu đó.
     await assertItemNotCancelled(this.prisma, item.id, 'ghi nhận chuyền kiểm');
@@ -3656,14 +3663,37 @@ export class ProductionInvoicesService {
     return result;
   }
 
+  /** Lỗi C3 (04/12): chỉ Admin / thủ kho Thành phẩm của đúng kho chứa SKU. Tra tên kho chỉ khi bị chặn. */
+  private async assertFgKeeper(
+    actor: FgKeeperActor,
+    item: { warehouseCode: string | null },
+    action: string,
+  ): Promise<void> {
+    if (isFinishedGoodsKeeper(actor, item)) return;
+    let name: string | null = null;
+    if (item.warehouseCode != null) {
+      const wh = await this.prisma.warehouse.findUnique({
+        where: { code: item.warehouseCode },
+        select: { name: true },
+      });
+      name = wh?.name ?? null;
+    }
+    assertFinishedGoodsKeeper(actor, item, name, action);
+  }
+
   /** Luôn tạo dòng MỚI (không update-in-place) - cùng lý do TransferCheckResult làm vậy. */
   async recordPackaging(
     piId: string,
     itemId: string,
     dto: RecordPackagingDto,
     actorUserId: string,
+    actor: FgKeeperActor,
   ): Promise<PackagingResponseDto> {
     assertManualCkDgAllowed('đóng gói');
+    // Lỗi C3: chỉ kiểm ở đường nhập tay - recordPackagingEntry dùng chung với công nhân quét QR nên không kiểm thủ kho ở đó.
+    const pi = await this.findOneOrThrow(piId);
+    const item = await this.findItemOrThrow(pi.id, itemId);
+    await this.assertFgKeeper(actor, item, 'ghi đóng gói');
     const { response } = await this.recordPackagingEntry({
       piId,
       itemId,

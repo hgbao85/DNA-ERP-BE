@@ -550,7 +550,15 @@ describe('Vị trí kho Thành phẩm + load cont (integration, real Postgres)',
 
     // Huỷ lần báo 5 bộ: ô A-02-01 chỉ còn 2 -> chặn, không trả số đóng gói.
     expect(
-      msg(await err(ck.cancelPackingReport(p1.report.id, { reason: 'đếm nhầm' }, { id: keeper }))),
+      msg(
+        await err(
+          ck.cancelPackingReport(
+            p1.report.id,
+            { reason: 'đếm nhầm' },
+            { id: keeper, roles: ['WAREHOUSE_STAFF'], warehouseScope: tp.code },
+          ),
+        ),
+      ),
     ).toMatch(/chỉ còn 2 bộ/);
     expect(
       await h.prisma.packagingRecord.count({ where: { productionInvoiceItemId: l.itemId } }),
@@ -567,7 +575,11 @@ describe('Vị trí kho Thành phẩm + load cont (integration, real Postgres)',
       tp.code,
       key('mv'),
     );
-    await ck.cancelPackingReport(p1.report.id, { reason: 'đếm nhầm' }, { id: keeper });
+    await ck.cancelPackingReport(
+      p1.report.id,
+      { reason: 'đếm nhầm' },
+      { id: keeper, roles: ['WAREHOUSE_STAFF'], warehouseScope: tp.code },
+    );
     expect(await stockAt(loc('A-02-01').id, l)).toBe(0);
     expect(
       await h.prisma.locationStockMovement.count({

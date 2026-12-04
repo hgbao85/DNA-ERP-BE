@@ -567,7 +567,11 @@ describe('N1 nhóm 1: hàng đợi, chia máy tay, nhắc Kết thúc, nhắc ch
       (await readyTins(itemId)).filter((t) => t.recipients.some((r) => r.resolvedAt == null))
         .length;
     const pack = (pi: bigint, item: bigint, boxes: number) =>
-      invoices.recordPackaging(pi.toString(), item.toString(), { boxesPacked: boxes }, qlsxId);
+      invoices.recordPackaging(pi.toString(), item.toString(), { boxesPacked: boxes }, qlsxId, {
+        // C3 04/12: chỉ thủ kho đúng kho / Admin được ghi
+        roles: ['ADMIN'],
+        warehouseScope: null,
+      });
 
     it('đóng chưa đủ: không tin; đóng vừa đủ: đúng 1 tin (đúng người, đúng link); đóng thêm bị 400 và vẫn 1 tin; Kết thúc: tin đóng', async () => {
       const pi = await makePi('A');

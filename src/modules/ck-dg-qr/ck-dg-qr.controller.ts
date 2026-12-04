@@ -137,7 +137,8 @@ export class CkDgQrController {
   ) {
     return this.service.cancelPackingReport(id, dto, {
       id: user.id,
-      warehouseScope: user.warehouseScope,
+      roles: user.roles,
+      warehouseScope: user.warehouseScope ?? null,
     });
   }
 }
