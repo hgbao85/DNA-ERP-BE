@@ -125,6 +125,9 @@ export class NotificationsService {
     'PI_WORKSHOP_CHANGED',
     'PI_TIMELINE_NEEDS_REPLAN',
     'PI_CUTTING_RECHECK_REQUIRED',
+    // 04/12/2026: số mua sắt sai.
+    'STEEL_OVER_ISSUED',
+    'CUTTING_SOLVE_INTERRUPTED',
   ]);
 
   private async withLenhCode<T extends object>(

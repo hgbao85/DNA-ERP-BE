@@ -133,6 +133,7 @@ describe('ProductionInvoicesService', () => {
     assertReadyForApproval: jest.Mock;
     releaseForInvoice: jest.Mock;
     approve: jest.Mock;
+    registerInterruptedSolveFollowUp: jest.Mock;
   };
   let pieceMaterialYieldPurchaseService: { computeAndUpsertProposals: jest.Mock };
   let consumableMaterialPurchaseService: { computeAndUpsertProposals: jest.Mock };
@@ -310,6 +311,7 @@ describe('ProductionInvoicesService', () => {
       fetchActiveBomRevisionIds: jest.fn().mockResolvedValue(new Map()),
     };
     cuttingProposalsService = {
+      registerInterruptedSolveFollowUp: jest.fn(),
       // Mock gọi luôn onComplete (nếu có) để mô phỏng finally block thật của runSolverAndSave() -
       // các test bên dưới cần pieceMaterialYieldPurchaseService/consumableMaterialPurchaseService
       // thực sự được gọi sau requestForOrder, đúng thứ tự "Đề xuất mua hàng hiển thị sau khi Tính
@@ -401,6 +403,20 @@ describe('ProductionInvoicesService', () => {
   const updateItemsDeadlinesAs = (
     ...args: [string, Parameters<ProductionInvoicesService['updateItemsDeadlines']>[1]]
   ) => service.updateItemsDeadlines(args[0], args[1], ACTOR);
+
+  describe('onModuleInit (04/12/2026)', () => {
+    it('đăng ký hook chạy lại bước mua ngoài sắt cho lệnh có lượt tính bị ngắt khi khởi động lại', async () => {
+      service.onModuleInit();
+
+      expect(cuttingProposalsService.registerInterruptedSolveFollowUp).toHaveBeenCalledTimes(1);
+      const [[hook]] = cuttingProposalsService.registerInterruptedSolveFollowUp.mock.calls as [
+        [(piId: bigint) => Promise<void>],
+      ];
+      const spy = jest.spyOn(service, 'computeNonSteelPurchaseProposals').mockResolvedValue();
+      await hook(50n);
+      expect(spy).toHaveBeenCalledWith(50n, 'khởi động lại máy chủ');
+    });
+  });
 
   describe('create', () => {
     // Medium fix: create() trước đây tạo xong với code đúng định dạng "PI-2026-0xx"

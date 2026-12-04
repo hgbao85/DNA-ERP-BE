@@ -1647,7 +1647,11 @@ export class OrderCancellationService {
     await this.notifications.resolve({
       entityType: 'PRODUCTION_INVOICE',
       entityId,
-      types: ['PURCHASE_RECEIVE_WAREHOUSE_CHANGED', 'PO_CANCEL_REPLAN_KEPT'],
+      types: [
+        'PURCHASE_RECEIVE_WAREHOUSE_CHANGED',
+        'PO_CANCEL_REPLAN_KEPT',
+        'CUTTING_SOLVE_INTERRUPTED',
+      ],
     });
   }
 

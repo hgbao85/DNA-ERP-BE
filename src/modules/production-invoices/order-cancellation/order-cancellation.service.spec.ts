@@ -125,7 +125,11 @@ describe('OrderCancellationService - 2 lỗi Cao đợt 1', () => {
     expect(notifications.resolve).toHaveBeenCalledWith({
       entityType: 'PRODUCTION_INVOICE',
       entityId: '89',
-      types: ['PURCHASE_RECEIVE_WAREHOUSE_CHANGED', 'PO_CANCEL_REPLAN_KEPT'],
+      types: [
+        'PURCHASE_RECEIVE_WAREHOUSE_CHANGED',
+        'PO_CANCEL_REPLAN_KEPT',
+        'CUTTING_SOLVE_INTERRUPTED',
+      ],
     });
   });
 
