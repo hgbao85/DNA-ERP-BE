@@ -82,6 +82,13 @@ export class NotificationsController {
     return this.notificationsService.markRead(id, userId);
   }
 
+  @Post(':id/resolve')
+  @HttpCode(HttpStatus.OK)
+  @RequirePermissions({ module: PERMISSION_MODULES.NOTIFICATION, action: PermissionAction.VIEW })
+  manualResolve(@Param('id') id: string, @CurrentUser('id') userId: string) {
+    return this.notificationsService.manualResolve(id, userId);
+  }
+
   @Post(':id/archive')
   @HttpCode(HttpStatus.OK)
   @RequirePermissions({ module: PERMISSION_MODULES.NOTIFICATION, action: PermissionAction.VIEW })

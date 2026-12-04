@@ -25,6 +25,8 @@ export class NotificationResponseDto {
   @Expose() @ApiProperty() createdAt!: Date;
   @Expose() @ApiProperty() isRead!: boolean;
   @Expose() @ApiProperty() isResolved!: boolean;
+  /** Loại cho đóng tay (POST :id/resolve) và người gọi chưa đóng. */
+  @Expose() @ApiProperty() manualResolvable!: boolean;
 
   constructor(partial: Partial<NotificationResponseDto>) {
     Object.assign(this, partial);

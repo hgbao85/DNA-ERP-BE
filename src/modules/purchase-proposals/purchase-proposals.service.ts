@@ -38,7 +38,11 @@ import { RealtimeService } from '../../realtime/realtime.service';
 import { StockLedgerService } from '../stock/stock-ledger.service';
 import { StockReservationsService } from '../stock/stock-reservations.service';
 import { recomputeProposalStatus } from './purchase-proposal-status.util';
-import { notifyPurchaseProposalCreated } from './purchase-proposal-notify.util';
+import {
+  notifyPurchaseProposalCreated,
+  purchaseReceiveWarehouseChangedKey,
+  resolvePurchaseMaterialNotices,
+} from './purchase-proposal-notify.util';
 import { BossApprovePurchaseProposalDto } from './dto/boss-approve-purchase-proposal.dto';
 import {
   PurchaseProposalItemResponseDto,
@@ -303,7 +307,25 @@ export class PurchaseProposalsService {
    *  - đề xuất KHÔNG còn dòng nào "Đang mua" -> đóng "hàng mua sắp về - chờ nhận kho" (thủ kho không còn gì để nhận);
    *  - mở lại "n vật tư cần mua" (PURCHASE_PROPOSAL_CREATED) cho người mua - các dòng cần xin ký lại.
    */
-  async afterSupplierOrderRevised(proposalIds: bigint[], actorUserId: string): Promise<void> {
+  async afterSupplierOrderRevised(
+    proposalIds: bigint[],
+    actorUserId: string,
+    /** Các dòng vừa về chờ duyệt (NEW): phiếu ký cũ không còn hiệu lực nên "nhu cầu giảm so với số đã ký" hết đúng (04/12/2026). */
+    reopenedLines: { productionInvoiceId: bigint | null; materialId: bigint }[] = [],
+  ): Promise<void> {
+    const materialsByPi = new Map<string, { pi: bigint; materialIds: bigint[] }>();
+    for (const line of reopenedLines) {
+      if (line.productionInvoiceId == null) continue;
+      const key = line.productionInvoiceId.toString();
+      const entry = materialsByPi.get(key) ?? { pi: line.productionInvoiceId, materialIds: [] };
+      entry.materialIds.push(line.materialId);
+      materialsByPi.set(key, entry);
+    }
+    for (const { pi, materialIds } of materialsByPi.values()) {
+      await resolvePurchaseMaterialNotices(this.notifications, pi, materialIds, [
+        'PURCHASE_DEMAND_DROPPED',
+      ]);
+    }
     for (const proposalId of proposalIds) {
       try {
         const waiting = await this.prisma.purchaseProposalItem.count({
@@ -591,6 +613,15 @@ export class PurchaseProposalsService {
       },
     });
 
+    // Dòng đã ký sang PURCHASING = số mua đã chốt -> "số mua bị đặt lại" của các dòng này hết việc. KHÔNG đóng
+    // PURCHASE_DEMAND_DROPPED (phiếu mới ký mà nhu cầu vẫn thấp hơn thì người mua vẫn phải xử lý).
+    await resolvePurchaseMaterialNotices(
+      this.notifications,
+      proposal.productionInvoiceId,
+      myPendingItems.map((i) => i.materialId),
+      ['PURCHASE_ORDER_QTY_RESET'],
+    );
+
     // Còn vật tư khác (người mua khác phụ trách) của CÙNG đề xuất chưa duyệt thì KHÔNG đóng
     // PURCHASE_PROPOSAL_CREATED - "n vật tư cần mua" của Mua hàng phải phản ánh đúng phần còn lại.
     const stillPending = await this.prisma.purchaseProposalItem.count({
@@ -785,6 +816,14 @@ export class PurchaseProposalsService {
         include: ITEM_INCLUDE,
       });
     });
+
+    // Người mua đã nhập lại số mua (kể cả đúng bằng số cần mua = lưu null) -> "số mua bị đặt lại, nhập lại" hết việc.
+    await resolvePurchaseMaterialNotices(
+      this.notifications,
+      proposal.productionInvoiceId,
+      [item.materialId],
+      ['PURCHASE_ORDER_QTY_RESET'],
+    );
 
     // updateMany không được extension audit tự ghi - ghi tay như bossApprove().
     await this.auditProposalDecision({
@@ -1067,18 +1106,59 @@ export class PurchaseProposalsService {
   async notifyIfFullyPurchased(proposalId: bigint, actorUserId: string): Promise<void> {
     const refreshed = await this.prisma.purchaseProposal.findUnique({
       where: { id: proposalId },
-      select: { status: true, _count: { select: { items: true } } },
+      select: {
+        status: true,
+        productionInvoiceId: true,
+        items: { select: { materialId: true } },
+        _count: { select: { items: true } },
+      },
     });
     if (refreshed?.status !== PurchaseProposalStatus.PURCHASED) return;
     const piCode = await this.resolvePiCodeFor(proposalId);
     await this.resolveReadyToReceive(proposalId);
     await this.resolveReceiptRejected(proposalId);
+    await this.resolveNoticesOfPurchasedProposal(
+      refreshed.productionInvoiceId,
+      (refreshed.items ?? []).map((i) => i.materialId),
+    );
     await this.notifyPurchaseProposal(
       'PURCHASE_PROPOSAL_PURCHASED',
       proposalId,
       { piCode, count: refreshed._count.items },
       actorUserId,
     );
+  }
+
+  /**
+   * Đề xuất đã PURCHASED (04/12/2026): đóng "nhu cầu giảm" của mọi vật tư trong đề xuất; đóng "đổi xưởng, dòng mua đổi nơi nhận"
+   * của lệnh khi lệnh không còn dòng mua nào chưa PURCHASED trên MỌI đề xuất của nó. Best-effort, không ném lỗi.
+   */
+  private async resolveNoticesOfPurchasedProposal(
+    piId: bigint | null | undefined,
+    materialIds: bigint[],
+  ): Promise<void> {
+    if (piId == null) return;
+    await resolvePurchaseMaterialNotices(this.notifications, piId, materialIds, [
+      'PURCHASE_DEMAND_DROPPED',
+    ]);
+    try {
+      const notPurchased = await this.prisma.purchaseProposalItem.count({
+        where: {
+          proposal: { productionInvoiceId: piId },
+          status: { not: PurchaseProposalStatus.PURCHASED },
+        },
+      });
+      if (notPurchased === 0) {
+        await this.notifications.resolveByDedupeKey(
+          'PURCHASE_RECEIVE_WAREHOUSE_CHANGED',
+          purchaseReceiveWarehouseChangedKey(piId),
+        );
+      }
+    } catch (error) {
+      this.logger.error(
+        `Failed to resolve PURCHASE_RECEIVE_WAREHOUSE_CHANGED (PI ${piId}): ${(error as Error).message}`,
+      );
+    }
   }
 
   /** Dòng đã đổi sau 1 lần nhận - trả cho FE (cùng mapping với danh sách). */

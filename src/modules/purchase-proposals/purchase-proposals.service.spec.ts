@@ -60,7 +60,11 @@ describe('PurchaseProposalsService', () => {
   let stockReservationsService: { creditPool: jest.Mock };
   let cls: { isActive: jest.Mock; get: jest.Mock; getId: jest.Mock };
   let cloudinaryService: { deleteByUrl: jest.Mock };
-  let notificationsService: { emit: jest.Mock; resolve: jest.Mock };
+  let notificationsService: {
+    emit: jest.Mock;
+    resolve: jest.Mock;
+    resolveByDedupeKey: jest.Mock;
+  };
 
   const material = (overrides: Record<string, unknown> = {}) => ({
     code: 'SAT-25',
@@ -239,6 +243,7 @@ describe('PurchaseProposalsService', () => {
     notificationsService = {
       emit: jest.fn().mockResolvedValue(undefined),
       resolve: jest.fn().mockResolvedValue(undefined),
+      resolveByDedupeKey: jest.fn().mockResolvedValue(undefined),
     };
     const realtimeStub = { publishEntityChanged: jest.fn(), publishNotificationCreated: jest.fn() };
     service = new PurchaseProposalsService(
@@ -608,6 +613,24 @@ describe('PurchaseProposalsService', () => {
       return calls[0][0].where.id.in;
     };
 
+    it('duyệt dòng sang PURCHASING: đóng PURCHASE_ORDER_QTY_RESET của các dòng được duyệt, KHÔNG đóng PURCHASE_DEMAND_DROPPED (04/12/2026)', async () => {
+      prisma.purchaseProposal.findUnique.mockResolvedValue(
+        proposal({
+          productionInvoiceId: 50n,
+          items: [
+            item({ id: 400n, materialId: 30n, material: material({ buyerId: 'user-1' }) }),
+            item({ id: 401n, materialId: 31n, material: material({ buyerId: 'user-2' }) }),
+          ],
+        }),
+      );
+
+      await service.bossApprove('300', 'user-1', ['PURCHASER'], { approvalFileUrl: FILE });
+
+      expect(notificationsService.resolveByDedupeKey.mock.calls).toEqual([
+        ['PURCHASE_ORDER_QTY_RESET', 'PURCHASE_ORDER_QTY_RESET:50:30'],
+      ]);
+    });
+
     it('chuyển NEW -> PURCHASING cho đúng dòng của actor, ghi đủ file duyệt + người duyệt', async () => {
       prisma.purchaseProposal.findUnique.mockResolvedValue(
         proposal({
@@ -919,6 +942,35 @@ describe('PurchaseProposalsService', () => {
         data: { orderQty: 10 },
       });
       expect(prisma.auditLog.create).toHaveBeenCalled();
+    });
+
+    it('đóng PURCHASE_ORDER_QTY_RESET của đúng (lệnh, vật tư) - kể cả khi số nhập = số cần mua (04/12/2026)', async () => {
+      const it = item({ buyQty: decimal(6), materialId: 30n });
+      prisma.purchaseProposal.findUnique.mockResolvedValue(
+        proposal({ productionInvoiceId: 50n, items: [it] }),
+      );
+      prisma.purchaseProposalItem.findUniqueOrThrow.mockResolvedValue(it);
+
+      await service.updateOrderQty('300', '400', { orderQty: 6 }, 'buyer-1', ['PURCHASER']);
+
+      expect(notificationsService.resolveByDedupeKey).toHaveBeenCalledTimes(1);
+      expect(notificationsService.resolveByDedupeKey).toHaveBeenCalledWith(
+        'PURCHASE_ORDER_QTY_RESET',
+        'PURCHASE_ORDER_QTY_RESET:50:30',
+      );
+    });
+
+    it('đóng thông báo lỗi thì vẫn lưu số mua bình thường', async () => {
+      const it = item({ buyQty: decimal(6) });
+      prisma.purchaseProposal.findUnique.mockResolvedValue(
+        proposal({ productionInvoiceId: 50n, items: [it] }),
+      );
+      prisma.purchaseProposalItem.findUniqueOrThrow.mockResolvedValue(it);
+      notificationsService.resolveByDedupeKey.mockRejectedValue(new Error('db'));
+
+      await expect(
+        service.updateOrderQty('300', '400', { orderQty: 10 }, 'buyer-1', ['PURCHASER']),
+      ).resolves.toBeDefined();
     });
 
     it('chặn (400) số mua nhỏ hơn số cần mua', async () => {
@@ -2251,6 +2303,72 @@ describe('PurchaseProposalsService', () => {
         ),
       ).rejects.toThrow(ForbiddenException);
       expect(prisma.purchaseProposalItem.update).not.toHaveBeenCalled();
+    });
+  });
+  describe('notifyIfFullyPurchased - đóng thông báo cần xử lý (04/12/2026)', () => {
+    const purchasedProposal = () =>
+      proposal({
+        status: PurchaseProposalStatus.PURCHASED,
+        productionInvoiceId: 50n,
+        items: [item({ materialId: 30n, status: PurchaseProposalStatus.PURCHASED })],
+        _count: { items: 1 },
+      });
+
+    it('đóng DEMAND_DROPPED của vật tư trong đề xuất; lệnh hết dòng chưa PURCHASED thì đóng luôn RECEIVE_WAREHOUSE_CHANGED', async () => {
+      prisma.purchaseProposal.findUnique.mockResolvedValue(purchasedProposal());
+      prisma.purchaseProposalItem.count.mockResolvedValue(0);
+
+      await service.notifyIfFullyPurchased(300n, 'user-1');
+
+      expect(notificationsService.resolveByDedupeKey).toHaveBeenCalledWith(
+        'PURCHASE_DEMAND_DROPPED',
+        'PURCHASE_DEMAND_DROPPED:50:30',
+      );
+      expect(notificationsService.resolveByDedupeKey).toHaveBeenCalledWith(
+        'PURCHASE_RECEIVE_WAREHOUSE_CHANGED',
+        'PURCHASE_RECEIVE_WAREHOUSE_CHANGED:50',
+      );
+    });
+
+    it('lệnh còn dòng mua chưa PURCHASED (đề xuất khác) thì RECEIVE_WAREHOUSE_CHANGED vẫn mở', async () => {
+      prisma.purchaseProposal.findUnique.mockResolvedValue(purchasedProposal());
+      prisma.purchaseProposalItem.count.mockResolvedValue(1);
+
+      await service.notifyIfFullyPurchased(300n, 'user-1');
+
+      expect(notificationsService.resolveByDedupeKey).not.toHaveBeenCalledWith(
+        'PURCHASE_RECEIVE_WAREHOUSE_CHANGED',
+        expect.anything(),
+      );
+    });
+
+    it('afterSupplierOrderRevised: đóng DEMAND_DROPPED của từng (lệnh, vật tư) dòng bị đưa về chờ duyệt', async () => {
+      prisma.purchaseProposalItem.count.mockResolvedValue(1);
+      prisma.purchaseProposal.findUnique.mockResolvedValue(null);
+
+      await service.afterSupplierOrderRevised([300n], 'user-1', [
+        { productionInvoiceId: 50n, materialId: 30n },
+        { productionInvoiceId: 51n, materialId: 31n },
+        { productionInvoiceId: null, materialId: 32n },
+      ]);
+
+      expect(notificationsService.resolveByDedupeKey.mock.calls).toEqual([
+        ['PURCHASE_DEMAND_DROPPED', 'PURCHASE_DEMAND_DROPPED:50:30'],
+        ['PURCHASE_DEMAND_DROPPED', 'PURCHASE_DEMAND_DROPPED:51:31'],
+      ]);
+    });
+
+    it('đóng lỗi không làm hỏng việc báo "đủ hàng"', async () => {
+      prisma.purchaseProposal.findUnique.mockResolvedValue(purchasedProposal());
+      prisma.purchaseProposalItem.count.mockResolvedValue(0);
+      notificationsService.resolveByDedupeKey.mockRejectedValue(new Error('db'));
+
+      await service.notifyIfFullyPurchased(300n, 'user-1');
+
+      expect(notificationsService.emit).toHaveBeenCalledWith(
+        'PURCHASE_PROPOSAL_PURCHASED',
+        expect.anything(),
+      );
     });
   });
 });

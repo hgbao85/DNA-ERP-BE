@@ -1478,6 +1478,9 @@ export class OrderCancellationService {
       await this.step('đóng dòng mua của lệnh huỷ', async () => {
         outcome.signedLineCount = await this.closePurchaseLinesOfCancelledInvoice(piId);
       });
+      await this.step('đóng thông báo cần xử lý của lệnh huỷ', () =>
+        this.resolveNoticesOfCancelledInvoice(piId),
+      );
       return;
     }
 
@@ -1627,6 +1630,25 @@ export class OrderCancellationService {
         `Không báo được giữ phương án cũ (PI ${piId}): ${(error as Error).message}`,
       );
     }
+  }
+
+  /**
+   * Lệnh huỷ cả lệnh (04/12/2026): 4 loại thông báo "cần xử lý" gắn lệnh hết việc để làm - nhu cầu giảm / số mua đặt lại (khai
+   * entityType PURCHASE_PROPOSAL nhưng entityId là id lệnh), đổi nơi nhận dòng mua, giữ phương án cắt cũ. Gọi sau commit; lỗi do
+   * `step()` ghi log.
+   */
+  private async resolveNoticesOfCancelledInvoice(piId: bigint): Promise<void> {
+    const entityId = piId.toString();
+    await this.notifications.resolve({
+      entityType: 'PURCHASE_PROPOSAL',
+      entityId,
+      types: ['PURCHASE_DEMAND_DROPPED', 'PURCHASE_ORDER_QTY_RESET'],
+    });
+    await this.notifications.resolve({
+      entityType: 'PRODUCTION_INVOICE',
+      entityId,
+      types: ['PURCHASE_RECEIVE_WAREHOUSE_CHANGED', 'PO_CANCEL_REPLAN_KEPT'],
+    });
   }
 
   /**

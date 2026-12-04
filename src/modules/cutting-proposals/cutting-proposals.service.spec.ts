@@ -76,7 +76,11 @@ describe('CuttingProposalsService', () => {
   };
   // notifyProductionManagers() đi qua NotificationsService.emit() (2026-09-25) thay vì
   // prisma.notification.create trực tiếp - xem các test đọc `notificationsService.emit.mock.calls`.
-  let notificationsService: { emit: jest.Mock };
+  let notificationsService: {
+    emit: jest.Mock;
+    resolve: jest.Mock;
+    resolveByDedupeKey: jest.Mock;
+  };
 
   /** Mô phỏng `Prisma.Decimal` tối thiểu - đủ cho `.toNumber()` mà approve() gọi. */
   const qtyRow = (n: number) => [{ qty: { toNumber: () => n } }];
@@ -311,7 +315,11 @@ describe('CuttingProposalsService', () => {
       ),
       releaseByRef: jest.fn(),
     };
-    notificationsService = { emit: jest.fn() };
+    notificationsService = {
+      emit: jest.fn(),
+      resolve: jest.fn().mockResolvedValue(undefined),
+      resolveByDedupeKey: jest.fn().mockResolvedValue(undefined),
+    };
     const realtimeStub = { publishEntityChanged: jest.fn(), publishNotificationCreated: jest.fn() };
     // SolverClientService giả: HiGHS là bộ giải duy nhất, test chỉ cần bắt (body, timeoutMs) gửi đi.
     service = new CuttingProposalsService(
@@ -3860,6 +3868,44 @@ describe('CuttingProposalsService', () => {
           'PURCHASE_ORDER_QTY_RESET',
           expect.anything(),
         );
+      });
+
+      it('nhu cầu không còn dưới số đã ký: đóng PURCHASE_DEMAND_DROPPED cũ của (lệnh, vật tư) (04/12/2026)', async () => {
+        // Lệnh 50 đang có "nhu cầu giảm" mở cho vật tư 30 (emitPurchaseRecomputeNotifications đọc 1 lần cho cả lệnh).
+        Object.assign(prisma, {
+          notification: {
+            findMany: jest.fn().mockResolvedValue([{ dedupeKey: 'PURCHASE_DEMAND_DROPPED:50:30' }]),
+          },
+        });
+        await setupApprove({
+          gross: 130,
+          existing: [{ status: PurchaseProposalStatus.NEW, buyQty: 100, orderQty: 110 }],
+          proposalItems: [
+            { id: 5000n, status: PurchaseProposalStatus.NEW, buyQty: 100, orderQty: 110 },
+          ],
+        });
+
+        expect(notificationsService.resolveByDedupeKey).toHaveBeenCalledWith(
+          'PURCHASE_DEMAND_DROPPED',
+          'PURCHASE_DEMAND_DROPPED:50:30',
+        );
+      });
+
+      it('duyệt phương án cho lệnh: đóng PO_CANCEL_REPLAN_KEPT của lệnh; đóng lỗi không làm hỏng việc duyệt', async () => {
+        notificationsService.resolve.mockRejectedValue(new Error('db'));
+        await setupApprove({
+          gross: 130,
+          existing: [{ status: PurchaseProposalStatus.NEW, buyQty: 100, orderQty: 110 }],
+          proposalItems: [
+            { id: 5000n, status: PurchaseProposalStatus.NEW, buyQty: 100, orderQty: 110 },
+          ],
+        });
+
+        expect(notificationsService.resolve).toHaveBeenCalledWith({
+          entityType: 'PRODUCTION_INVOICE',
+          entityId: '50',
+          types: ['PO_CANCEL_REPLAN_KEPT'],
+        });
       });
 
       it('nhu cầu 40 dưới số đã ký 100 (PURCHASING): không sửa dòng nào, báo PURCHASE_DEMAND_DROPPED', async () => {

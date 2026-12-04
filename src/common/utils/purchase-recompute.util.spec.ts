@@ -1,6 +1,9 @@
 import { PurchaseProposalStatus as S } from '../../generated/prisma/client';
+import { NotificationsService } from '../../modules/notifications/notifications.service';
+import { PrismaServiceType } from '../../prisma/prisma.service';
 import {
   PurchaseRecomputeItem,
+  emitPurchaseRecomputeNotifications,
   eventFromPlan,
   planPurchaseRecompute,
   planSignedLowering,
@@ -208,8 +211,11 @@ describe('planPurchaseRecompute', () => {
 });
 
 describe('eventFromPlan / toRecomputeItem', () => {
-  it('plan không có sự kiện -> null', () => {
-    expect(eventFromPlan(5n, planPurchaseRecompute([item(1, S.NEW, 10)], 8))).toBeNull();
+  it('plan không có sự kiện -> sự kiện rỗng của vật tư (để đóng "nhu cầu giảm" cũ)', () => {
+    const ev = eventFromPlan(5n, planPurchaseRecompute([item(1, S.NEW, 10)], 8));
+    expect(ev.materialId).toBe(5n);
+    expect(ev.orderQtyReset).toBeFalsy();
+    expect(ev.demandDropped).toBeFalsy();
   });
   it('plan có reset -> gói theo vật tư', () => {
     const ev = eventFromPlan(5n, planPurchaseRecompute([item(1, S.NEW, 10, 12)], 8));
@@ -273,5 +279,94 @@ describe('planSignedLowering / lowerSignedOnDrop', () => {
 
   it('đã nhận đủ thì không hạ được (về tồn chung ngay lúc nhận)', () => {
     expect(planSignedLowering([item(1, S.PURCHASING, 100, null, 100)], 0)).toEqual([]);
+  });
+});
+
+describe('emitPurchaseRecomputeNotifications - đóng "nhu cầu giảm" cũ', () => {
+  const mk = () => {
+    const notifications = {
+      emit: jest.fn().mockResolvedValue(undefined),
+      resolveByDedupeKey: jest.fn().mockResolvedValue(undefined),
+    };
+    const prisma = {
+      productionInvoice: { findUnique: jest.fn().mockResolvedValue({ code: 'PI-1' }) },
+      material: {
+        findUnique: jest.fn().mockResolvedValue({ code: 'VT', unit: 'cai', buyerId: null }),
+      },
+      // Thông báo "nhu cầu giảm" đang mở của lệnh 7: vật tư 5.
+      notification: {
+        findMany: jest.fn().mockResolvedValue([{ dedupeKey: 'PURCHASE_DEMAND_DROPPED:7:5' }]),
+      },
+    };
+    return { notifications, prisma };
+  };
+  const run = (
+    m: ReturnType<typeof mk>,
+    events: Parameters<typeof emitPurchaseRecomputeNotifications>[3],
+  ) =>
+    emitPurchaseRecomputeNotifications(
+      m.prisma as unknown as PrismaServiceType,
+      m.notifications as unknown as NotificationsService,
+      7n,
+      events,
+    );
+
+  it('không còn demandDropped -> đóng đúng khoá (lệnh, vật tư) đang mở, đọc 1 lần cho cả lệnh', async () => {
+    const m = mk();
+    await run(m, [{ materialId: 5n }, { materialId: 6n }]);
+    expect(m.prisma.notification.findMany).toHaveBeenCalledTimes(1);
+    expect(m.prisma.notification.findMany).toHaveBeenCalledWith({
+      where: {
+        type: 'PURCHASE_DEMAND_DROPPED',
+        dedupeKey: { startsWith: 'PURCHASE_DEMAND_DROPPED:7:' },
+        recipients: { some: { resolvedAt: null } },
+      },
+      select: { dedupeKey: true },
+    });
+    // Vật tư 6 không có thông báo mở -> không gọi đóng.
+    expect(m.notifications.resolveByDedupeKey).toHaveBeenCalledTimes(1);
+    expect(m.notifications.resolveByDedupeKey).toHaveBeenCalledWith(
+      'PURCHASE_DEMAND_DROPPED',
+      'PURCHASE_DEMAND_DROPPED:7:5',
+    );
+  });
+
+  it('lệnh không có "nhu cầu giảm" nào đang mở -> không gọi đóng', async () => {
+    const m = mk();
+    m.prisma.notification.findMany.mockResolvedValue([]);
+    await run(m, [{ materialId: 5n }, { materialId: 6n }]);
+    expect(m.notifications.resolveByDedupeKey).not.toHaveBeenCalled();
+  });
+
+  it('mọi sự kiện đều còn demandDropped -> không đọc thông báo mở', async () => {
+    const m = mk();
+    await run(m, [{ materialId: 5n, demandDropped: { neededQty: 2, signedQty: 5 } }]);
+    expect(m.prisma.notification.findMany).not.toHaveBeenCalled();
+  });
+
+  it('lỗi khi đọc thông báo mở không làm hỏng việc chính, vẫn phát thông báo khác', async () => {
+    const m = mk();
+    m.prisma.notification.findMany.mockRejectedValue(new Error('db'));
+    await expect(
+      run(m, [
+        { materialId: 5n },
+        { materialId: 6n, demandDropped: { neededQty: 2, signedQty: 5 } },
+      ]),
+    ).resolves.toBeUndefined();
+    expect(m.notifications.resolveByDedupeKey).not.toHaveBeenCalled();
+    expect(m.notifications.emit).toHaveBeenCalledTimes(1);
+  });
+
+  it('còn demandDropped -> phát thông báo, không đóng', async () => {
+    const m = mk();
+    await run(m, [{ materialId: 5n, demandDropped: { neededQty: 2, signedQty: 5 } }]);
+    expect(m.notifications.emit).toHaveBeenCalledTimes(1);
+    expect(m.notifications.resolveByDedupeKey).not.toHaveBeenCalled();
+  });
+
+  it('lỗi khi đóng không làm hỏng việc chính', async () => {
+    const m = mk();
+    m.notifications.resolveByDedupeKey.mockRejectedValue(new Error('db'));
+    await expect(run(m, [{ materialId: 5n }])).resolves.toBeUndefined();
   });
 });

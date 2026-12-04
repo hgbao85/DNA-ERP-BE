@@ -445,7 +445,18 @@ export class SupplierOrdersService {
     });
     // MH5: đóng "hàng mua sắp về - chờ nhận kho" của đề xuất không còn dòng nào chờ nhận (thủ kho bấm nhận ra lỗi), mở lại
     // "n vật tư cần mua" cho người mua (dòng vừa về chờ duyệt, cần xin ký lại).
-    await this.purchaseProposalsService.afterSupplierOrderRevised(proposalIds, actorUserId);
+    const reopenedSet = new Set(reopenedIds);
+    const reopenedLines = order.items
+      .filter((it) => reopenedSet.has(it.id.toString()))
+      .map((it) => ({
+        productionInvoiceId: it.proposal.productionInvoiceId,
+        materialId: it.materialId,
+      }));
+    await this.purchaseProposalsService.afterSupplierOrderRevised(
+      proposalIds,
+      actorUserId,
+      reopenedLines,
+    );
     this.publish(proposalIds, actorUserId);
     return this.findOne(id);
   }

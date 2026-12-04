@@ -111,3 +111,37 @@ export async function notifyPurchaseDemandDropped(
     );
   }
 }
+
+export type PurchaseMaterialNoticeType = 'PURCHASE_DEMAND_DROPPED' | 'PURCHASE_ORDER_QTY_RESET';
+
+/**
+ * Đóng thông báo "cần xử lý" theo cặp (lệnh, vật tư) khi việc đã xong (04/12/2026): khoá dedupe đúng như lúc phát
+ * (`<LOẠI>:<piId>:<materialId>`). Gọi SAU commit. Best-effort: không bao giờ ném lỗi ra ngoài (chỉ ghi log), thao tác chính
+ * không được hỏng vì việc đóng thông báo. Người nhận vẫn đóng tay được (POST /notifications/:id/resolve).
+ */
+export async function resolvePurchaseMaterialNotices(
+  notifications: NotificationsService,
+  productionInvoiceId: bigint | null | undefined,
+  materialIds: bigint[],
+  types: PurchaseMaterialNoticeType[],
+): Promise<void> {
+  if (productionInvoiceId == null || materialIds.length === 0) return;
+  try {
+    for (const materialId of new Set(materialIds)) {
+      for (const type of types) {
+        await notifications.resolveByDedupeKey(
+          type,
+          `${type}:${productionInvoiceId}:${materialId}`,
+        );
+      }
+    }
+  } catch (error) {
+    logger.error(
+      `Failed to resolve ${types.join('/')} (PI ${productionInvoiceId}): ${(error as Error).message}`,
+    );
+  }
+}
+
+/** Khoá dedupe của "Lệnh đổi xưởng, dòng mua đổi nơi nhận" - 1 thông báo cho cả lệnh. */
+export const purchaseReceiveWarehouseChangedKey = (productionInvoiceId: bigint | string): string =>
+  `PURCHASE_RECEIVE_WAREHOUSE_CHANGED:${productionInvoiceId}`;
