@@ -41,6 +41,7 @@ function build(overrides: Record<string, unknown> = {}) {
     transferCheckBatch: { findUnique: jest.fn(), findMany: jest.fn(), count: jest.fn() },
     packingReport: { findUnique: jest.fn(), findMany: jest.fn() },
     defectReason: { findUnique: jest.fn() },
+    warehouse: { findUnique: jest.fn() },
     $transaction: jest.fn(),
     ...overrides,
   };
@@ -96,7 +97,11 @@ describe('CkDgQrService', () => {
         service.gradeBatch('1', { passedQty: 1, reworkQty: 0, scrapQty: 0 }, 'k1'),
       ).rejects.toBeInstanceOf(BadRequestException);
       await expect(
-        service.cancelPackingReport('1', { reason: 'nhầm' }, { id: 'u' }),
+        service.cancelPackingReport(
+          '1',
+          { reason: 'nhầm' },
+          { id: 'u', roles: [], warehouseScope: null },
+        ),
       ).rejects.toBeInstanceOf(BadRequestException);
     });
   });
@@ -275,11 +280,34 @@ describe('CkDgQrService', () => {
       const { service, prisma } = build();
       prisma.packingReport.findUnique.mockResolvedValueOnce(null);
       await expect(
-        service.cancelPackingReport('1', { reason: 'đếm nhầm' }, { id: 'tk' }),
+        service.cancelPackingReport(
+          '1',
+          { reason: 'đếm nhầm' },
+          { id: 'tk', roles: [], warehouseScope: null },
+        ),
       ).rejects.toBeInstanceOf(NotFoundException);
-      prisma.packingReport.findUnique.mockResolvedValueOnce({ id: 1n, cancelledAt: new Date() });
+      const huy = (warehouseCode: string | null) => ({
+        id: 1n,
+        cancelledAt: new Date(),
+        productionInvoiceItem: { id: 1n, warehouseCode },
+      });
+      // Kiểm quyền đứng TRƯỚC 409: người không có quyền gặp 403 dù lần báo đã huỷ
+      prisma.packingReport.findUnique.mockResolvedValueOnce(huy('thanh-pham-2'));
       await expect(
-        service.cancelPackingReport('1', { reason: 'đếm nhầm' }, { id: 'tk' }),
+        service.cancelPackingReport(
+          '1',
+          { reason: 'đếm nhầm' },
+          { id: 'tk', roles: [], warehouseScope: null },
+        ),
+      ).rejects.toBeInstanceOf(ForbiddenException);
+      // Thủ kho đúng kho + lần báo đã huỷ -> 409
+      prisma.packingReport.findUnique.mockResolvedValueOnce(huy('thanh-pham-2'));
+      await expect(
+        service.cancelPackingReport(
+          '1',
+          { reason: 'đếm nhầm' },
+          { id: 'tk', roles: ['WAREHOUSE_STAFF'], warehouseScope: 'thanh-pham-2' },
+        ),
       ).rejects.toBeInstanceOf(ConflictException);
       prisma.packingReport.findUnique.mockResolvedValueOnce({
         id: 1n,
@@ -290,9 +318,46 @@ describe('CkDgQrService', () => {
         service.cancelPackingReport(
           '1',
           { reason: 'đếm nhầm' },
-          { id: 'tk', warehouseScope: 'thanh-pham' },
+          { id: 'tk', roles: ['WAREHOUSE_STAFF'], warehouseScope: 'thanh-pham' },
         ),
       ).rejects.toBeInstanceOf(ForbiddenException);
+    });
+
+    it('Lỗi C3: người không gắn kho / SKU chưa chọn kho bị chặn huỷ; Admin được qua', async () => {
+      const { service, prisma } = build();
+      const report = (warehouseCode: string | null) => ({
+        id: 1n,
+        cancelledAt: null,
+        productionInvoiceItem: { id: 1n, warehouseCode },
+      });
+      prisma.warehouse.findUnique.mockResolvedValue({ name: 'Kho thành phẩm 2' });
+      prisma.packingReport.findUnique.mockResolvedValueOnce(report('thanh-pham-2'));
+      await expect(
+        service.cancelPackingReport(
+          '1',
+          { reason: 'đếm nhầm' },
+          { id: 'tk', roles: ['WAREHOUSE_STAFF'], warehouseScope: null },
+        ),
+      ).rejects.toThrow(
+        'Chỉ thủ kho của Kho thành phẩm 2 hoặc Admin được huỷ lần báo đóng gói cho SKU này (nếu bạn phụ trách kho đó, đổi kho đang làm sang kho đó rồi thử lại)',
+      );
+      prisma.packingReport.findUnique.mockResolvedValueOnce(report(null));
+      await expect(
+        service.cancelPackingReport(
+          '1',
+          { reason: 'đếm nhầm' },
+          { id: 'tk', roles: ['WAREHOUSE_STAFF'], warehouseScope: 'thanh-pham' },
+        ),
+      ).rejects.toThrow('chưa chọn kho thành phẩm');
+      // Admin qua kiểm quyền: dừng ở luật lý do (400), không phải 403
+      prisma.packingReport.findUnique.mockResolvedValueOnce(report(null));
+      await expect(
+        service.cancelPackingReport(
+          '1',
+          { reason: 'x' },
+          { id: 'ad', roles: ['ADMIN'], warehouseScope: null },
+        ),
+      ).rejects.toBeInstanceOf(BadRequestException);
     });
   });
 });

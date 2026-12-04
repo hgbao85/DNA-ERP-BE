@@ -61,6 +61,8 @@ type SolverOverrideColumns = {
   solverOverrideReason: string | null;
 };
 
+const ADMIN_ACTOR = { roles: ['ADMIN'], warehouseScope: null };
+
 describe('ProductionInvoicesService', () => {
   let service: ProductionInvoicesService;
   let prisma: {
@@ -106,6 +108,7 @@ describe('ProductionInvoicesService', () => {
     weavingReceipt: { groupBy: jest.Mock; aggregate: jest.Mock };
     cancelledGoodsTransfer: { groupBy: jest.Mock; aggregate: jest.Mock };
     warehouseTransferPieceItem: { groupBy: jest.Mock; aggregate: jest.Mock };
+    warehouse: { findUnique: jest.Mock };
     packagingRecord: { create: jest.Mock; aggregate: jest.Mock; groupBy: jest.Mock };
     auditLog: { create: jest.Mock };
     systemConfig: { findUniqueOrThrow: jest.Mock };
@@ -275,6 +278,7 @@ describe('ProductionInvoicesService', () => {
         groupBy: jest.fn().mockResolvedValue([]),
         aggregate: jest.fn().mockResolvedValue({ _sum: { qty: 100 } }),
       },
+      warehouse: { findUnique: jest.fn() },
       warehouseTransferPieceItem: {
         groupBy: jest.fn().mockResolvedValue([]),
         aggregate: jest.fn().mockResolvedValue({ _sum: { quantity: null } }),
@@ -5031,6 +5035,37 @@ describe('ProductionInvoicesService', () => {
     });
 
     describe('recordTransferCheck', () => {
+      it('Lỗi C3: vai không phải thủ kho đúng kho bị 403 TRƯỚC luật nghiệp vụ, không ghi gì', async () => {
+        prisma.productionInvoice.findUnique.mockResolvedValue(pi());
+        prisma.productionInvoiceItem.findUnique.mockResolvedValue(
+          piItem({ warehouseCode: 'thanh-pham-2' }),
+        );
+        prisma.warehouse.findUnique.mockResolvedValue({ name: 'Kho thành phẩm 2' });
+        const dto = { pieceId: '30', checkedQty: 4 };
+
+        const kho1 = { roles: ['WAREHOUSE_STAFF'], warehouseScope: 'thanh-pham' };
+        await expect(service.recordTransferCheck('7', '20', dto, 'u', kho1)).rejects.toThrow(
+          'Chỉ thủ kho của Kho thành phẩm 2 hoặc Admin được ghi chuyền kiểm cho SKU này (nếu bạn phụ trách kho đó, đổi kho đang làm sang kho đó rồi thử lại)',
+        );
+        const khongKho = { roles: ['PLANNER'], warehouseScope: null };
+        await expect(service.recordTransferCheck('7', '20', dto, 'u', khongKho)).rejects.toThrow(
+          ForbiddenException,
+        );
+        expect(prisma.productionOrder.findUnique).not.toHaveBeenCalled();
+        expect(prisma.transferCheckResult.create).not.toHaveBeenCalled();
+      });
+
+      it('Lỗi C3: SKU chưa chọn kho -> chỉ Admin', async () => {
+        prisma.productionInvoice.findUnique.mockResolvedValue(pi());
+        prisma.productionInvoiceItem.findUnique.mockResolvedValue(piItem());
+        await expect(
+          service.recordTransferCheck('7', '20', { pieceId: '30', checkedQty: 4 }, 'u', {
+            roles: ['WAREHOUSE_STAFF'],
+            warehouseScope: 'thanh-pham',
+          }),
+        ).rejects.toThrow('chưa chọn kho thành phẩm');
+      });
+
       it('creates a new check row (append-only) with defects and returns the updated aggregate', async () => {
         prisma.productionInvoice.findUnique.mockResolvedValue(pi());
         prisma.productionInvoiceItem.findUnique.mockResolvedValue(piItem());
@@ -5047,6 +5082,7 @@ describe('ProductionInvoicesService', () => {
           '20',
           { pieceId: '30', checkedQty: 4, defects: [{ reason: 'Móp góc' }] },
           'user-kho',
+          ADMIN_ACTOR,
         );
 
         expect(prisma.transferCheckResult.create).toHaveBeenCalledWith(
@@ -5087,6 +5123,7 @@ describe('ProductionInvoicesService', () => {
             defects: [{ reason: 'Móp góc' }, { reason: 'Trầy sơn' }],
           },
           'user-kho',
+          ADMIN_ACTOR,
         );
 
         expect(notificationsService.emit).toHaveBeenCalledWith('TRANSFER_CHECK_DEFECT_FOUND', {
@@ -5111,7 +5148,13 @@ describe('ProductionInvoicesService', () => {
           { pieceId: 30n, checkedQty: 4, defects: [] },
         ]);
 
-        await service.recordTransferCheck('7', '20', { pieceId: '30', checkedQty: 4 }, 'user-kho');
+        await service.recordTransferCheck(
+          '7',
+          '20',
+          { pieceId: '30', checkedQty: 4 },
+          'user-kho',
+          ADMIN_ACTOR,
+        );
 
         expect(notificationsService.emit).not.toHaveBeenCalled();
       });
@@ -5125,7 +5168,13 @@ describe('ProductionInvoicesService', () => {
         prisma.transferCheckResult.aggregate.mockResolvedValue({ _sum: { checkedQty: 7 } });
 
         await expect(
-          service.recordTransferCheck('7', '20', { pieceId: '30', checkedQty: 4 }, 'user-kho'),
+          service.recordTransferCheck(
+            '7',
+            '20',
+            { pieceId: '30', checkedQty: 4 },
+            'user-kho',
+            ADMIN_ACTOR,
+          ),
         ).rejects.toThrow(BadRequestException);
         expect(prisma.transferCheckResult.create).not.toHaveBeenCalled();
       });
@@ -5140,11 +5189,23 @@ describe('ProductionInvoicesService', () => {
         prisma.warehouseTransferPieceItem.aggregate.mockResolvedValue({ _sum: { quantity: 3 } });
 
         await expect(
-          service.recordTransferCheck('7', '20', { pieceId: '30', checkedQty: 4 }, 'user-kho'),
+          service.recordTransferCheck(
+            '7',
+            '20',
+            { pieceId: '30', checkedQty: 4 },
+            'user-kho',
+            ADMIN_ACTOR,
+          ),
         ).rejects.toThrow(BadRequestException);
         expect(prisma.weavingReceipt.aggregate).not.toHaveBeenCalled();
 
-        await service.recordTransferCheck('7', '20', { pieceId: '30', checkedQty: 3 }, 'user-kho');
+        await service.recordTransferCheck(
+          '7',
+          '20',
+          { pieceId: '30', checkedQty: 3 },
+          'user-kho',
+          ADMIN_ACTOR,
+        );
         expect(prisma.transferCheckResult.create).toHaveBeenCalledTimes(1);
       });
 
@@ -5155,7 +5216,13 @@ describe('ProductionInvoicesService', () => {
         prisma.bomPiece.findUnique.mockResolvedValue(null);
 
         await expect(
-          service.recordTransferCheck('7', '20', { pieceId: '999', checkedQty: 1 }, 'user-kho'),
+          service.recordTransferCheck(
+            '7',
+            '20',
+            { pieceId: '999', checkedQty: 1 },
+            'user-kho',
+            ADMIN_ACTOR,
+          ),
         ).rejects.toThrow(NotFoundException);
         expect(prisma.transferCheckResult.create).not.toHaveBeenCalled();
       });
@@ -5178,12 +5245,14 @@ describe('ProductionInvoicesService', () => {
           '20',
           { pieceId: '30', checkedQty: 3 },
           'user-kho',
+          ADMIN_ACTOR,
         );
         const second = await service.recordTransferCheck(
           '7',
           '20',
           { pieceId: '30', checkedQty: 2 },
           'user-kho',
+          ADMIN_ACTOR,
         );
 
         expect(first.checkedQty).toBe(3);
@@ -5198,7 +5267,13 @@ describe('ProductionInvoicesService', () => {
         prisma.productionOrder.findFirst.mockResolvedValue(null);
 
         await expect(
-          service.recordTransferCheck('7', '20', { pieceId: '30', checkedQty: 1 }, 'user-kho'),
+          service.recordTransferCheck(
+            '7',
+            '20',
+            { pieceId: '30', checkedQty: 1 },
+            'user-kho',
+            ADMIN_ACTOR,
+          ),
         ).rejects.toThrow(ConflictException);
         expect(prisma.transferCheckResult.create).not.toHaveBeenCalled();
       });
@@ -5326,6 +5401,50 @@ describe('ProductionInvoicesService', () => {
     });
 
     describe('recordPackaging', () => {
+      it('Lỗi C3: vai sai bị 403 TRƯỚC luật nghiệp vụ, không ghi gì', async () => {
+        prisma.productionInvoice.findUnique.mockResolvedValue(pi());
+        prisma.productionInvoiceItem.findUnique.mockResolvedValue(
+          piItem({ warehouseCode: 'thanh-pham-2' }),
+        );
+        prisma.warehouse.findUnique.mockResolvedValue(null);
+        await expect(
+          service.recordPackaging('7', '20', { boxesPacked: 1 }, 'u', {
+            roles: ['PLANNER'],
+            warehouseScope: null,
+          }),
+        ).rejects.toThrow("Chỉ thủ kho của kho 'thanh-pham-2' hoặc Admin được ghi đóng gói");
+        expect(prisma.productionOrder.findUnique).not.toHaveBeenCalled();
+        expect(prisma.packagingRecord.create).not.toHaveBeenCalled();
+      });
+
+      it('Lỗi C3: thủ kho đúng kho qua kiểm quyền; đường QR recordPackagingEntry không kiểm thủ kho', async () => {
+        prisma.productionInvoice.findUnique.mockResolvedValue(pi());
+        prisma.productionInvoiceItem.findUnique.mockResolvedValue(
+          piItem({ warehouseCode: 'thanh-pham-2' }),
+        );
+        prisma.productionOrder.findUnique.mockResolvedValue(productionOrder);
+        prisma.packagingRecord.aggregate.mockResolvedValue({
+          _sum: { boxesPacked: productionOrder.quantity },
+        });
+        // Đúng kho: qua kiểm quyền, dừng ở luật vượt số (400)
+        await expect(
+          service.recordPackaging('7', '20', { boxesPacked: 1 }, 'u', {
+            roles: ['WAREHOUSE_STAFF'],
+            warehouseScope: 'thanh-pham-2',
+          }),
+        ).rejects.toThrow(BadRequestException);
+        // Lõi dùng chung (QR) không đòi vai: vẫn tới luật nghiệp vụ, không 403
+        await expect(
+          service.recordPackagingEntry({
+            piId: '7',
+            itemId: '20',
+            boxesPacked: 1,
+            actorUserId: 'cong-nhan',
+          }),
+        ).rejects.toThrow(BadRequestException);
+        expect(prisma.warehouse.findUnique).not.toHaveBeenCalled();
+      });
+
       it('L4 16/11: khoá theo SKU TRƯỚC khi đọc số đã đóng; vượt trần thì không ghi', async () => {
         prisma.productionInvoice.findUnique.mockResolvedValue(pi());
         prisma.productionInvoiceItem.findUnique.mockResolvedValue(piItem());
@@ -5335,7 +5454,7 @@ describe('ProductionInvoicesService', () => {
         });
 
         await expect(
-          service.recordPackaging('7', '20', { boxesPacked: 1 }, 'user-kho'),
+          service.recordPackaging('7', '20', { boxesPacked: 1 }, 'user-kho', ADMIN_ACTOR),
         ).rejects.toThrow(BadRequestException);
 
         expect(prisma.$executeRaw).toHaveBeenCalled();
@@ -5358,6 +5477,7 @@ describe('ProductionInvoicesService', () => {
           '20',
           { boxesPacked: 2, note: 'Đợt 2' },
           'user-kho',
+          ADMIN_ACTOR,
         );
 
         expect(prisma.packagingRecord.create).toHaveBeenCalledWith({
@@ -5382,7 +5502,7 @@ describe('ProductionInvoicesService', () => {
           .mockResolvedValueOnce({ _sum: { boxesPacked: 8 } })
           .mockResolvedValueOnce({ _sum: { boxesPacked: 10 } });
 
-        await service.recordPackaging('7', '20', { boxesPacked: 2 }, 'user-kho');
+        await service.recordPackaging('7', '20', { boxesPacked: 2 }, 'user-kho', ADMIN_ACTOR);
 
         expect(notificationsService.emit).toHaveBeenCalledWith('PI_ITEM_PACKAGING_COMPLETE', {
           entityId: '20',
@@ -5405,7 +5525,7 @@ describe('ProductionInvoicesService', () => {
           .mockResolvedValueOnce({ _sum: { boxesPacked: 4 } })
           .mockResolvedValueOnce({ _sum: { boxesPacked: 6 } });
 
-        await service.recordPackaging('7', '20', { boxesPacked: 2 }, 'user-kho');
+        await service.recordPackaging('7', '20', { boxesPacked: 2 }, 'user-kho', ADMIN_ACTOR);
 
         expect(notificationsService.emit).not.toHaveBeenCalled();
       });
@@ -5418,7 +5538,7 @@ describe('ProductionInvoicesService', () => {
           .mockResolvedValueOnce({ _sum: { boxesPacked: 8 } })
           .mockResolvedValueOnce({ _sum: { boxesPacked: 10 } });
 
-        await service.recordPackaging('7', '20', { boxesPacked: 2 }, 'user-kho');
+        await service.recordPackaging('7', '20', { boxesPacked: 2 }, 'user-kho', ADMIN_ACTOR);
 
         expect(notificationsService.emit).not.toHaveBeenCalledWith(
           'PI_ITEM_PACKAGING_COMPLETE',
@@ -5449,7 +5569,7 @@ describe('ProductionInvoicesService', () => {
           prisma.packagingRecord.aggregate
             .mockResolvedValueOnce({ _sum: { boxesPacked: 8 } })
             .mockResolvedValueOnce({ _sum: { boxesPacked: 10 } });
-          await service.recordPackaging('7', '20', { boxesPacked: 2 }, 'user-kho');
+          await service.recordPackaging('7', '20', { boxesPacked: 2 }, 'user-kho', ADMIN_ACTOR);
 
           expect(notificationsService.emit).toHaveBeenCalledWith('PI_ITEM_READY_TO_FINISH', {
             entityId: '20',
@@ -5472,7 +5592,7 @@ describe('ProductionInvoicesService', () => {
           prisma.packagingRecord.aggregate
             .mockResolvedValueOnce({ _sum: { boxesPacked: 8 } })
             .mockResolvedValueOnce({ _sum: { boxesPacked: 10 } });
-          await service.recordPackaging('7', '20', { boxesPacked: 2 }, 'user-kho');
+          await service.recordPackaging('7', '20', { boxesPacked: 2 }, 'user-kho', ADMIN_ACTOR);
 
           expect(notificationsService.emit).toHaveBeenCalledTimes(1);
           expect(notificationsService.emit).toHaveBeenCalledWith(
@@ -5491,7 +5611,7 @@ describe('ProductionInvoicesService', () => {
           prisma.packagingRecord.aggregate
             .mockResolvedValueOnce({ _sum: { boxesPacked: 4 } })
             .mockResolvedValueOnce({ _sum: { boxesPacked: 6 } });
-          await service.recordPackaging('7', '20', { boxesPacked: 2 }, 'user-kho');
+          await service.recordPackaging('7', '20', { boxesPacked: 2 }, 'user-kho', ADMIN_ACTOR);
 
           expect(notificationsService.emit).not.toHaveBeenCalledWith(
             'PI_ITEM_READY_TO_FINISH',
@@ -5509,7 +5629,7 @@ describe('ProductionInvoicesService', () => {
           prisma.packagingRecord.aggregate
             .mockResolvedValueOnce({ _sum: { boxesPacked: 8 } })
             .mockResolvedValueOnce({ _sum: { boxesPacked: 10 } });
-          await service.recordPackaging('7', '20', { boxesPacked: 2 }, 'user-kho');
+          await service.recordPackaging('7', '20', { boxesPacked: 2 }, 'user-kho', ADMIN_ACTOR);
 
           expect(notificationsService.emit).not.toHaveBeenCalledWith(
             'PI_ITEM_READY_TO_FINISH',
@@ -5530,7 +5650,7 @@ describe('ProductionInvoicesService', () => {
           notificationsService.emit.mockRejectedValue(new Error('boom'));
 
           await expect(
-            service.recordPackaging('7', '20', { boxesPacked: 2 }, 'user-kho'),
+            service.recordPackaging('7', '20', { boxesPacked: 2 }, 'user-kho', ADMIN_ACTOR),
           ).resolves.toMatchObject({ packedQty: 10 });
         });
       });
@@ -5542,7 +5662,7 @@ describe('ProductionInvoicesService', () => {
         prisma.packagingRecord.aggregate.mockResolvedValue({ _sum: { boxesPacked: 9 } });
 
         await expect(
-          service.recordPackaging('7', '20', { boxesPacked: 2 }, 'user-kho'),
+          service.recordPackaging('7', '20', { boxesPacked: 2 }, 'user-kho', ADMIN_ACTOR),
         ).rejects.toThrow(BadRequestException);
         expect(prisma.packagingRecord.create).not.toHaveBeenCalled();
       });
@@ -5553,7 +5673,7 @@ describe('ProductionInvoicesService', () => {
         prisma.productionOrder.findUnique.mockResolvedValue(null);
 
         await expect(
-          service.recordPackaging('7', '20', { boxesPacked: 2 }, 'user-kho'),
+          service.recordPackaging('7', '20', { boxesPacked: 2 }, 'user-kho', ADMIN_ACTOR),
         ).rejects.toThrow(ConflictException);
         expect(prisma.packagingRecord.create).not.toHaveBeenCalled();
       });
@@ -5565,7 +5685,7 @@ describe('ProductionInvoicesService', () => {
         prisma.productionOrder.findFirst.mockResolvedValue(null);
 
         await expect(
-          service.recordPackaging('7', '20', { boxesPacked: 2 }, 'user-kho'),
+          service.recordPackaging('7', '20', { boxesPacked: 2 }, 'user-kho', ADMIN_ACTOR),
         ).rejects.toThrow(ConflictException);
         expect(prisma.packagingRecord.create).not.toHaveBeenCalled();
       });

@@ -201,6 +201,8 @@ describe('Chuyền kiểm + Đóng gói QR (integration, real Postgres)', () => 
   };
 
   const itemOf = (world: World) => world.itemIds[0].toString();
+  // C3 04/12: ghi nhập tay / huỷ lần báo chỉ cho thủ kho đúng kho của SKU (kho TP test) hoặc Admin.
+  const keeperActor = () => ({ roles: ['WAREHOUSE_STAFF'], warehouseScope: tp.code });
 
   const reportCk = (world: World, piece: bigint, passedQty: number, defectQty = 0, k = key('ck')) =>
     ck.reportTransferCheck(
@@ -270,6 +272,7 @@ describe('Chuyền kiểm + Đóng gói QR (integration, real Postgres)', () => 
       itemOf(world),
       { boxesPacked: 2 },
       keeper,
+      keeperActor(),
     );
     expect(res.packedQty).toBe(2);
     expect(
@@ -301,7 +304,13 @@ describe('Chuyền kiểm + Đóng gói QR (integration, real Postgres)', () => 
     expect(
       msg(
         await err(
-          pis.recordPackaging(world.piId.toString(), itemOf(world), { boxesPacked: 1 }, keeper),
+          pis.recordPackaging(
+            world.piId.toString(),
+            itemOf(world),
+            { boxesPacked: 1 },
+            keeper,
+            keeperActor(),
+          ),
         ),
       ),
     ).toMatch(/không nhập tay đóng gói/);
@@ -381,6 +390,7 @@ describe('Chuyền kiểm + Đóng gói QR (integration, real Postgres)', () => 
             itemOf(world),
             { pieceId: pieceA.toString(), checkedQty: 2 },
             keeper,
+            keeperActor(),
           ),
         ),
       ),
@@ -511,7 +521,7 @@ describe('Chuyền kiểm + Đóng gói QR (integration, real Postgres)', () => 
     const cancelled = await ck.cancelPackingReport(
       p1.report.id,
       { reason: 'Đếm nhầm thùng' },
-      { id: keeper, warehouseScope: tp.code },
+      { id: keeper, ...keeperActor() },
     );
     expect(cancelled).toMatchObject({ cancelled: true, cancelReason: 'Đếm nhầm thùng' });
     expect(await sumPacked(world)).toBe(1);
@@ -521,7 +531,15 @@ describe('Chuyền kiểm + Đóng gói QR (integration, real Postgres)', () => 
       }),
     ).toBe(1);
     expect(
-      msg(await err(ck.cancelPackingReport(p1.report.id, { reason: 'lần 2' }, { id: keeper }))),
+      msg(
+        await err(
+          ck.cancelPackingReport(
+            p1.report.id,
+            { reason: 'lần 2' },
+            { id: keeper, ...keeperActor() },
+          ),
+        ),
+      ),
     ).toMatch(/đã bị huỷ/);
     expect(h.emitCalls().some((c) => c.type === 'PACKING_REPORT_CANCELLED')).toBe(true);
     // Huỷ xong đóng lại được.

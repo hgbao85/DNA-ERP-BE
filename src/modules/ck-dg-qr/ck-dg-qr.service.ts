@@ -30,6 +30,10 @@ import { parseBigIntId } from '../../common/utils/parse-bigint-id.util';
 import { writeAuditLog } from '../../prisma/extensions/audit-log.extension';
 import { PRISMA_SERVICE, PrismaServiceType } from '../../prisma/prisma.service';
 import { NotificationsService } from '../notifications/notifications.service';
+import {
+  assertFinishedGoodsKeeper,
+  isFinishedGoodsKeeper,
+} from '../production-invoices/fg-keeper.util';
 import { ProductionInvoicesService } from '../production-invoices/production-invoices.service';
 import { PIECE_TRANSFER_LEAVES_FRAME } from '../warehouse-transfers/transfer-routes.constant';
 import { isViTriKhoEnabled } from '../vi-tri-kho/vi-tri-kho.config';
@@ -548,7 +552,7 @@ export class CkDgQrService {
   async cancelPackingReport(
     id: string,
     dto: CancelPackingReportDto,
-    actor: { id: string; warehouseScope?: string | null },
+    actor: { id: string; roles: string[]; warehouseScope: string | null },
   ) {
     this.assertEnabled();
     const reportId = parseBigIntId(id);
@@ -568,12 +572,18 @@ export class CkDgQrService {
       },
     });
     if (!report) throw new NotFoundException(`Không có lần báo đóng gói ${id}`);
-    if (report.cancelledAt) throw new ConflictException('Lần báo này đã bị huỷ rồi');
     const item = report.productionInvoiceItem;
-    // Thủ kho gắn kho: chỉ huỷ lần báo của SKU thuộc kho mình (SKU chưa chọn kho thì ai cũng huỷ được, như màn kho).
-    if (actor.warehouseScope && item.warehouseCode && item.warehouseCode !== actor.warehouseScope) {
-      throw new ForbiddenException('Lần báo này thuộc SKU của kho Thành phẩm khác');
+    // Lỗi C3 (04/12): chỉ Admin / thủ kho Thành phẩm của đúng kho chứa SKU được huỷ (trước: người không gắn kho huỷ được mọi lần).
+    if (!isFinishedGoodsKeeper(actor, item)) {
+      const wh = item.warehouseCode
+        ? await this.prisma.warehouse.findUnique({
+            where: { code: item.warehouseCode },
+            select: { name: true },
+          })
+        : null;
+      assertFinishedGoodsKeeper(actor, item, wh?.name ?? null, 'huỷ lần báo đóng gói');
     }
+    if (report.cancelledAt) throw new ConflictException('Lần báo này đã bị huỷ rồi');
     const reason = dto.reason.trim();
     if (reason.length < 3) throw new BadRequestException('Ghi lý do huỷ (ít nhất 3 ký tự)');
 

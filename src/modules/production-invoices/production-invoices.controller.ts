@@ -387,8 +387,12 @@ export class ProductionInvoicesController {
     @Param('itemId') itemId: string,
     @Body() dto: RecordTransferCheckDto,
     @CurrentUser('id') userId: string,
+    @CurrentUser() user: AuthenticatedUser,
   ) {
-    return this.productionInvoicesService.recordTransferCheck(id, itemId, dto, userId);
+    return this.productionInvoicesService.recordTransferCheck(id, itemId, dto, userId, {
+      roles: user.roles,
+      warehouseScope: user.warehouseScope ?? null,
+    });
   }
 
   /**
@@ -451,7 +455,11 @@ export class ProductionInvoicesController {
     @Param('itemId') itemId: string,
     @Body() dto: RecordPackagingDto,
     @CurrentUser('id') userId: string,
+    @CurrentUser() user: AuthenticatedUser,
   ) {
-    return this.productionInvoicesService.recordPackaging(id, itemId, dto, userId);
+    return this.productionInvoicesService.recordPackaging(id, itemId, dto, userId, {
+      roles: user.roles,
+      warehouseScope: user.warehouseScope ?? null,
+    });
   }
 }
