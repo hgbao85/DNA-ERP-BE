@@ -1,13 +1,18 @@
-import { Inject, Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { BadRequestException, Inject, Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { ClsService } from 'nestjs-cls';
 import {
+  AuditAction,
   NotificationAudience,
   NotificationCategory,
   NotificationSeverity,
   Prisma,
+  PrismaClient,
 } from '../../generated/prisma/client';
 import { PaginationMetaDto, Paginated } from '../../common/dto/paginated-response.dto';
 import { PaginationQueryDto } from '../../common/dto/pagination-query.dto';
 import { BUSINESS_ROLES } from '../../common/constants/roles.constant';
+import { AppClsStore } from '../../common/interfaces/cls-store.interface';
+import { writeAuditLog } from '../../prisma/extensions/audit-log.extension';
 import {
   assertSameIdempotentRequest,
   IdempotencyKeyInUseException,
@@ -20,6 +25,7 @@ import { CreateNotificationDto } from './dto/create-notification.dto';
 import { ListNotificationsQueryDto } from './dto/list-notifications-query.dto';
 import { NotificationResponseDto } from './dto/notification-response.dto';
 import { UnreadCountResponseDto } from './dto/unread-count-response.dto';
+import { isManualResolveType } from './notification-manual-resolve';
 import { NotificationLink, NotificationType, NOTIFICATION_TYPES } from './notification-types';
 import { RecipientResolverService } from './recipient-resolver.service';
 import { RealtimeService } from '../../realtime/realtime.service';
@@ -64,6 +70,7 @@ export class NotificationsService {
     @Inject(PRISMA_SERVICE) private readonly prisma: PrismaServiceType,
     private readonly recipientResolver: RecipientResolverService,
     private readonly realtime: RealtimeService,
+    private readonly cls: ClsService<AppClsStore>,
   ) {}
 
   // ─── Sự kiện nghiệp vụ (gọi từ các service khác, vd CuttingProposalsService) ──────────────────
@@ -396,6 +403,84 @@ export class NotificationsService {
     }
   }
 
+  /**
+   * Đóng mọi người nhận còn mở của thông báo có đúng (type, dedupeKey). Không có thông báo khớp thì không lỗi.
+   * Không có `tx` thì báo realtime RESOLVED như resolve(); có `tx` thì caller tự lo (ghi chưa commit).
+   */
+  async resolveByDedupeKey(
+    type: NotificationType,
+    dedupeKey: string,
+    tx?: PrismaTx,
+  ): Promise<void> {
+    const client = tx ?? this.prisma;
+    const where = { resolvedAt: null, notification: { type, dedupeKey } };
+    const open = await client.notificationRecipient.findMany({
+      where,
+      select: { userId: true, notificationId: true },
+    });
+    if (open.length === 0) return;
+    await client.notificationRecipient.updateMany({ where, data: { resolvedAt: new Date() } });
+    if (!tx) this.publishResolved(open);
+  }
+
+  private publishResolved(open: Array<{ userId: string; notificationId: string }>): void {
+    const byUser = new Map<string, Set<string>>();
+    for (const row of open) {
+      const set = byUser.get(row.userId) ?? new Set<string>();
+      set.add(row.notificationId);
+      byUser.set(row.userId, set);
+    }
+    for (const [userId, ids] of byUser) {
+      this.publishChanged([userId], 'RESOLVED', [...ids]);
+    }
+  }
+
+  /**
+   * Người nhận đóng TAY 1 thông báo "cần xử lý" (chỉ các loại trong MANUAL_RESOLVE_TYPES). Đóng cho MỌI người nhận
+   * còn mở (việc là của cả nhóm), ghi audit, trả DTO của chính người gọi. Gọi lại khi đã đóng: vẫn trả DTO, không
+   * đổi mốc đóng, không ghi audit lần nữa.
+   */
+  async manualResolve(notificationId: string, userId: string): Promise<NotificationResponseDto> {
+    const recipient = await this.prisma.notificationRecipient.findUnique({
+      where: { notificationId_userId: { notificationId, userId } },
+      include: { notification: true },
+    });
+    if (!recipient) throw new NotFoundException('Không tìm thấy thông báo');
+    if (!isManualResolveType(recipient.notification.type)) {
+      throw new BadRequestException('Thông báo này tự đóng khi việc xong, không đóng tay được');
+    }
+
+    const where = { notificationId, resolvedAt: null };
+    const closed = await this.prisma.$transaction(async (tx) => {
+      const open = await tx.notificationRecipient.findMany({
+        where,
+        select: { userId: true, notificationId: true },
+      });
+      if (open.length === 0) return open;
+      await tx.notificationRecipient.updateMany({ where, data: { resolvedAt: new Date() } });
+      await writeAuditLog(tx as unknown as Pick<PrismaClient, 'auditLog'>, this.cls, {
+        action: AuditAction.UPDATE,
+        tableName: 'Notification',
+        recordId: notificationId,
+        newValue: {
+          event: 'manual-resolve',
+          type: recipient.notification.type,
+          resolvedBy: userId,
+          closedRecipients: open.length,
+        },
+      });
+      return open;
+    });
+    this.publishResolved(closed);
+
+    const fresh = await this.prisma.notificationRecipient.findUnique({
+      where: { notificationId_userId: { notificationId, userId } },
+      include: { notification: true },
+    });
+    const row = fresh ?? recipient;
+    return this.toResponseDto(row.notification, row);
+  }
+
   /** Báo đổi trạng thái thông báo tới các tab/thiết bị của người dùng (room user:<id>). */
   private publishChanged(
     userIds: string[],
@@ -687,6 +772,10 @@ export class NotificationsService {
       createdAt: notification.createdAt,
       isRead: recipient ? recipient.readAt !== null : false,
       isResolved: recipient ? recipient.resolvedAt !== null : false,
+      manualResolvable:
+        recipient != null &&
+        recipient.resolvedAt === null &&
+        isManualResolveType(notification.type),
     });
   }
 }

@@ -168,6 +168,9 @@ export class WorkshopMoveService {
           await this.notifications.emit('PURCHASE_RECEIVE_WAREHOUSE_CHANGED', {
             entityId: piKey,
             actorId: actorUserId,
+            // 1 thông báo / lệnh: đổi xưởng lần 2 khi còn mở thì gộp (emit cập nhật nội dung mới nhất); tự đóng khi lệnh hết
+            // dòng mua chưa về (PurchaseProposalsService.notifyIfFullyPurchased) hoặc người mua đóng tay.
+            dedupeKey: `PURCHASE_RECEIVE_WAREHOUSE_CHANGED:${piKey}`,
             params: {
               lenhCode,
               count: rerouted.length,

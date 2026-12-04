@@ -133,6 +133,8 @@ describe('WorkshopMoveService', () => {
     expect(notifications.emit).toHaveBeenCalledWith(
       'PURCHASE_RECEIVE_WAREHOUSE_CHANGED',
       expect.objectContaining({
+        // 1 thông báo / lệnh (04/12/2026): khoá để tự đóng khi lệnh hết dòng mua chưa về + để đổi xưởng lần 2 gộp vào tin đang mở.
+        dedupeKey: 'PURCHASE_RECEIVE_WAREHOUSE_CHANGED:500',
         // eslint-disable-next-line @typescript-eslint/no-unsafe-assignment -- jest matcher typing
         params: expect.objectContaining({ count: 2, buyerIds: ['b1', 'b2'] }),
       }),

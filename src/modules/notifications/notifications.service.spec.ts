@@ -1,9 +1,11 @@
 // jest's `expect.objectContaining` is typed `any`, which trips no-unsafe-assignment on
 // every `toHaveBeenCalledWith(expect.objectContaining({...}))` below - standard jest usage.
 /* eslint-disable @typescript-eslint/no-unsafe-assignment */
-import { NotFoundException } from '@nestjs/common';
+import { BadRequestException, NotFoundException } from '@nestjs/common';
+import { ClsService } from 'nestjs-cls';
 import { NotificationAudience } from '../../generated/prisma/client';
 import { BUSINESS_ROLES } from '../../common/constants/roles.constant';
+import { AppClsStore } from '../../common/interfaces/cls-store.interface';
 import { PrismaServiceType } from '../../prisma/prisma.service';
 import {
   IdempotencyKeyInUseException,
@@ -65,6 +67,7 @@ describe('NotificationsService', () => {
       findUnique: jest.Mock;
     };
     $transaction?: jest.Mock;
+    auditLog: { create: jest.Mock };
     notificationRecipient: {
       createMany: jest.Mock;
       updateMany: jest.Mock;
@@ -76,6 +79,7 @@ describe('NotificationsService', () => {
     };
   };
   let recipientResolver: { resolve: jest.Mock; dropQlsxOfOtherWorkshops: jest.Mock };
+  let cls: { isActive: jest.Mock; get: jest.Mock; getId: jest.Mock };
 
   const notification = {
     id: 'notif-1',
@@ -113,6 +117,7 @@ describe('NotificationsService', () => {
 
   beforeEach(() => {
     prisma = {
+      auditLog: { create: jest.fn() },
       notification: {
         create: jest.fn().mockResolvedValue(notification),
         update: jest.fn(),
@@ -137,6 +142,11 @@ describe('NotificationsService', () => {
       // Mặc định không lọc theo xưởng - test riêng ở dưới.
       dropQlsxOfOtherWorkshops: jest.fn((ids: string[]) => Promise.resolve(ids)),
     };
+    cls = {
+      isActive: jest.fn().mockReturnValue(true),
+      get: jest.fn().mockReturnValue('user-1'),
+      getId: jest.fn().mockReturnValue('corr-1'),
+    };
     realtime = {
       publishNotificationCreated: jest.fn(),
       publishNotificationChanged: jest.fn(),
@@ -146,6 +156,7 @@ describe('NotificationsService', () => {
       prisma as unknown as PrismaServiceType,
       recipientResolver as unknown as RecipientResolverService,
       realtime as unknown as RealtimeService,
+      cls as unknown as ClsService<AppClsStore>,
     );
   });
 
@@ -1193,6 +1204,116 @@ describe('NotificationsService', () => {
         where: { notificationId_userId: { notificationId: 'notif-1', userId: 'user-1' } },
         data: { archivedAt: expect.any(Date) },
       });
+    });
+  });
+
+  describe('resolveByDedupeKey', () => {
+    it('đóng người nhận còn mở của đúng (type, dedupeKey) và báo realtime RESOLVED khi không có tx', async () => {
+      prisma.notificationRecipient.findMany.mockResolvedValue([
+        { userId: 'user-1', notificationId: 'n1' },
+        { userId: 'user-2', notificationId: 'n1' },
+      ]);
+
+      await service.resolveByDedupeKey('PURCHASE_ORDER_QTY_RESET', 'K1');
+
+      const where = {
+        resolvedAt: null,
+        notification: { type: 'PURCHASE_ORDER_QTY_RESET', dedupeKey: 'K1' },
+      };
+      expect(prisma.notificationRecipient.updateMany).toHaveBeenCalledWith({
+        where,
+        data: { resolvedAt: expect.any(Date) },
+      });
+      expect(realtime.publishNotificationChanged).toHaveBeenCalledWith(['user-1'], {
+        action: 'RESOLVED',
+        notificationIds: ['n1'],
+      });
+      expect(realtime.publishNotificationChanged).toHaveBeenCalledTimes(2);
+    });
+
+    it('không có thông báo khớp thì không lỗi, không ghi gì', async () => {
+      await expect(
+        service.resolveByDedupeKey('PO_CANCEL_REPLAN_KEPT', 'K'),
+      ).resolves.toBeUndefined();
+      expect(prisma.notificationRecipient.updateMany).not.toHaveBeenCalled();
+      expect(realtime.publishNotificationChanged).not.toHaveBeenCalled();
+    });
+
+    it('có tx thì dùng tx và không phát realtime', async () => {
+      const tx = {
+        notificationRecipient: {
+          findMany: jest.fn().mockResolvedValue([{ userId: 'user-1', notificationId: 'n1' }]),
+          updateMany: jest.fn(),
+        },
+      };
+
+      await service.resolveByDedupeKey('PURCHASE_DEMAND_DROPPED', 'K', tx as never);
+
+      expect(tx.notificationRecipient.updateMany).toHaveBeenCalled();
+      expect(prisma.notificationRecipient.updateMany).not.toHaveBeenCalled();
+      expect(realtime.publishNotificationChanged).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('manualResolve', () => {
+    const recipientRow = (type: string, resolvedAt: Date | null = null) => ({
+      notificationId: 'n1',
+      userId: 'user-1',
+      readAt: null,
+      resolvedAt,
+      notification: { ...notification, id: 'n1', type },
+    });
+
+    it('404 khi người gọi không phải người nhận', async () => {
+      prisma.notificationRecipient.findUnique.mockResolvedValue(null);
+
+      await expect(service.manualResolve('n1', 'user-9')).rejects.toThrow(
+        new NotFoundException('Không tìm thấy thông báo'),
+      );
+    });
+
+    it('400 khi loại không cho đóng tay', async () => {
+      prisma.notificationRecipient.findUnique.mockResolvedValue(
+        recipientRow('PURCHASE_PROPOSAL_CREATED'),
+      );
+
+      await expect(service.manualResolve('n1', 'user-1')).rejects.toThrow(
+        new BadRequestException('Thông báo này tự đóng khi việc xong, không đóng tay được'),
+      );
+      expect(prisma.notificationRecipient.updateMany).not.toHaveBeenCalled();
+    });
+
+    it('đóng cho mọi người nhận còn mở, ghi audit, báo realtime từng người, trả isResolved', async () => {
+      prisma.notificationRecipient.findUnique
+        .mockResolvedValueOnce(recipientRow('PURCHASE_ORDER_QTY_RESET'))
+        .mockResolvedValueOnce(recipientRow('PURCHASE_ORDER_QTY_RESET', new Date()));
+      prisma.notificationRecipient.findMany.mockResolvedValue([
+        { userId: 'user-1', notificationId: 'n1' },
+        { userId: 'user-2', notificationId: 'n1' },
+      ]);
+
+      const dto = await service.manualResolve('n1', 'user-1');
+
+      expect(prisma.notificationRecipient.updateMany).toHaveBeenCalledWith({
+        where: { notificationId: 'n1', resolvedAt: null },
+        data: { resolvedAt: expect.any(Date) },
+      });
+      expect(prisma.auditLog.create).toHaveBeenCalledTimes(1);
+      expect(realtime.publishNotificationChanged).toHaveBeenCalledTimes(2);
+      expect(dto.isResolved).toBe(true);
+      expect(dto.manualResolvable).toBe(false);
+    });
+
+    it('gọi lại khi đã đóng: trả DTO, không ghi gì thêm', async () => {
+      prisma.notificationRecipient.findUnique.mockResolvedValue(
+        recipientRow('PO_CANCEL_REPLAN_KEPT', new Date()),
+      );
+
+      const dto = await service.manualResolve('n1', 'user-1');
+
+      expect(dto.isResolved).toBe(true);
+      expect(prisma.notificationRecipient.updateMany).not.toHaveBeenCalled();
+      expect(prisma.auditLog.create).not.toHaveBeenCalled();
     });
   });
 });

@@ -477,9 +477,11 @@ describe('SupplierOrdersService (bản v8 mục 4.10 - đơn đặt hàng NCC)',
       await service.revise('90', 'Bỏ bớt 1 dòng', 'buyer-1', ['PURCHASER']);
 
       // MH5 14/11: đóng "chờ nhận kho" / mở lại "cần mua" cho đề xuất của đơn.
+      // 04/12/2026: kèm các dòng vừa về chờ duyệt (lệnh, vật tư) để đóng "nhu cầu giảm so với số đã ký".
       expect(proposals.afterSupplierOrderRevised).toHaveBeenCalledWith(
         [expect.any(BigInt)],
         'buyer-1',
+        [{ productionInvoiceId: 50n, materialId: 30n }],
       );
 
       expect(prisma.supplierOrder.updateMany).toHaveBeenCalledWith({

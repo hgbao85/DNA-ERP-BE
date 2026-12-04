@@ -31,10 +31,14 @@ describe('OrderCancellationService - 2 lỗi Cao đợt 1', () => {
       computeNonSteelPurchaseProposals: jest.fn().mockResolvedValue(undefined),
     };
     const segmentProduction: any = { recomputeAfterQc: jest.fn().mockResolvedValue(undefined) };
+    const notifications: any = {
+      emit: jest.fn(),
+      resolve: jest.fn().mockResolvedValue(undefined),
+    };
     const svc = new OrderCancellationService(
       prisma,
       {} as never,
-      { emit: jest.fn(), resolve: jest.fn() } as never,
+      notifications as never,
       { publishEntityChanged: jest.fn() } as never,
       cuttingProposals,
       productionOrders,
@@ -42,7 +46,14 @@ describe('OrderCancellationService - 2 lỗi Cao đợt 1', () => {
       segmentProduction,
       {} as never,
     );
-    return { svc: svc as any, prisma, cuttingProposals, productionOrders, productionInvoices };
+    return {
+      svc: svc as any,
+      prisma,
+      cuttingProposals,
+      productionOrders,
+      productionInvoices,
+      notifications,
+    };
   }
   const outcome = (over: Record<string, unknown> = {}) => ({
     orderId: 70n,
@@ -99,6 +110,33 @@ describe('OrderCancellationService - 2 lỗi Cao đợt 1', () => {
     expect(o.replanNote).toMatch(/cả lệnh đã huỷ/);
     expect(cuttingProposals.requestForInvoice).not.toHaveBeenCalled();
     expect(productionInvoices.computeNonSteelPurchaseProposals).not.toHaveBeenCalled();
+  });
+
+  it('huỷ cả lệnh -> đóng 4 loại thông báo cần xử lý của lệnh (04/12/2026)', async () => {
+    const { svc, prisma, notifications } = make();
+    prisma.productionInvoice.findUnique.mockResolvedValue({ status: 'CANCELLED', isMerged: true });
+    svc.closePurchaseLinesOfCancelledInvoice = jest.fn().mockResolvedValue(0);
+    await svc.afterApproved(outcome(), 'u1');
+    expect(notifications.resolve).toHaveBeenCalledWith({
+      entityType: 'PURCHASE_PROPOSAL',
+      entityId: '89',
+      types: ['PURCHASE_DEMAND_DROPPED', 'PURCHASE_ORDER_QTY_RESET'],
+    });
+    expect(notifications.resolve).toHaveBeenCalledWith({
+      entityType: 'PRODUCTION_INVOICE',
+      entityId: '89',
+      types: ['PURCHASE_RECEIVE_WAREHOUSE_CHANGED', 'PO_CANCEL_REPLAN_KEPT'],
+    });
+  });
+
+  it('huỷ cả lệnh: đóng thông báo lỗi không làm hỏng việc chính', async () => {
+    const { svc, prisma, notifications } = make();
+    prisma.productionInvoice.findUnique.mockResolvedValue({ status: 'CANCELLED', isMerged: true });
+    svc.closePurchaseLinesOfCancelledInvoice = jest.fn().mockResolvedValue(3);
+    notifications.resolve.mockRejectedValue(new Error('db'));
+    const o = outcome();
+    await expect(svc.afterApproved(o, 'u1')).resolves.toBeUndefined();
+    expect(o.signedLineCount).toBe(3);
   });
 
   it('lỗi 2: mọi SKU còn lại đã Kết thúc -> nhả giữ chỗ, KHÔNG tính lại phương án / dòng mua', async () => {

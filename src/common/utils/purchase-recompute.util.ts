@@ -2,7 +2,10 @@ import { Logger } from '@nestjs/common';
 import { PurchaseProposalStatus } from '../../generated/prisma/client';
 import { PrismaServiceType } from '../../prisma/prisma.service';
 import { NotificationsService } from '../../modules/notifications/notifications.service';
-import { notifyPurchaseDemandDropped } from '../../modules/purchase-proposals/purchase-proposal-notify.util';
+import {
+  notifyPurchaseDemandDropped,
+  resolvePurchaseMaterialNotices,
+} from '../../modules/purchase-proposals/purchase-proposal-notify.util';
 import { effectiveOrderQty } from '../../modules/purchase-proposals/purchase-order-qty.util';
 
 const logger = new Logger('PurchaseRecompute');
@@ -245,12 +248,15 @@ export interface PurchaseRecomputeEvent {
   demandDropped?: PurchaseRecomputePlan['demandDropped'];
 }
 
-/** Gom sự kiện từ 1 plan (rỗng thì trả null) để service gửi thông báo sau commit. */
+/**
+ * Gom kết quả tính lại của 1 vật tư để service gửi / đóng thông báo sau commit. Luôn trả sự kiện (04/12/2026): plan không có
+ * "số mua bị đặt lại" / "nhu cầu giảm" cũng là tin cần biết - "nhu cầu giảm" đang mở của vật tư này đã hết đúng (nhu cầu
+ * tăng lại), `emitPurchaseRecomputeNotifications` sẽ đóng nó.
+ */
 export function eventFromPlan(
   materialId: bigint,
   plan: PurchaseRecomputePlan,
-): PurchaseRecomputeEvent | null {
-  if (!plan.orderQtyReset && !plan.demandDropped) return null;
+): PurchaseRecomputeEvent {
   return {
     materialId,
     orderQtyReset: plan.orderQtyReset,
@@ -304,6 +310,36 @@ export async function notifyPurchaseOrderQtyReset(
   }
 }
 
+/**
+ * Trong `materialIds`, vật tư nào của lệnh đang có thông báo "nhu cầu giảm dưới số đã ký" còn mở (khoá dedupe
+ * `PURCHASE_DEMAND_DROPPED:<piId>:<materialId>`). 1 truy vấn cho cả lệnh. Best-effort: lỗi thì ghi log, trả rỗng.
+ */
+async function findOpenDemandDroppedMaterialIds(
+  prisma: PrismaServiceType,
+  productionInvoiceId: bigint,
+  materialIds: bigint[],
+): Promise<bigint[]> {
+  if (materialIds.length === 0) return [];
+  const prefix = `PURCHASE_DEMAND_DROPPED:${productionInvoiceId}:`;
+  try {
+    const open = await prisma.notification.findMany({
+      where: {
+        type: 'PURCHASE_DEMAND_DROPPED',
+        dedupeKey: { startsWith: prefix },
+        recipients: { some: { resolvedAt: null } },
+      },
+      select: { dedupeKey: true },
+    });
+    const openKeys = new Set(open.map((n) => n.dedupeKey));
+    return materialIds.filter((id) => openKeys.has(`${prefix}${id}`));
+  } catch (error) {
+    logger.error(
+      `Failed to read open demand-dropped notices (PI ${productionInvoiceId}): ${(error as Error).message}`,
+    );
+    return [];
+  }
+}
+
 export async function emitPurchaseRecomputeNotifications(
   prisma: PrismaServiceType,
   notifications: NotificationsService,
@@ -311,6 +347,20 @@ export async function emitPurchaseRecomputeNotifications(
   events: PurchaseRecomputeEvent[],
   actorUserId?: string | null,
 ): Promise<void> {
+  // Vật tư vừa tính lại mà KHÔNG còn "nhu cầu giảm" dưới số đã ký: "nhu cầu giảm" cũ (nếu còn mở) hết đúng, đóng lại. Đọc 1 lần
+  // các thông báo đang mở của lệnh rồi chỉ đóng vật tư có thông báo - lượt tính lại thường (không có gì mở) không phát sinh
+  // thêm truy vấn theo từng vật tư.
+  const quietMaterialIds = events.filter((ev) => !ev.demandDropped).map((ev) => ev.materialId);
+  const openDropMaterialIds = await findOpenDemandDroppedMaterialIds(
+    prisma,
+    productionInvoiceId,
+    quietMaterialIds,
+  );
+  if (openDropMaterialIds.length > 0) {
+    await resolvePurchaseMaterialNotices(notifications, productionInvoiceId, openDropMaterialIds, [
+      'PURCHASE_DEMAND_DROPPED',
+    ]);
+  }
   for (const ev of events) {
     if (ev.orderQtyReset) {
       await notifyPurchaseOrderQtyReset(

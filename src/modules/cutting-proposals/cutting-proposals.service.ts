@@ -3415,6 +3415,9 @@ export class CuttingProposalsService implements OnModuleInit {
                   materialId,
                   demandDropped: { neededQty: n.gross, signedQty: n.firmed },
                 });
+              } else if (n.gross >= n.firmed) {
+                // Không còn "nhu cầu giảm" -> sự kiện rỗng để đóng thông báo cũ (04/12/2026).
+                recomputeEvents.push({ materialId });
               }
             }
           }
@@ -3651,6 +3654,21 @@ export class CuttingProposalsService implements OnModuleInit {
         purchaseProposalIdForNotify,
         actorUserId,
       );
+    }
+
+    // Đã duyệt phương án cắt mới cho lệnh -> "giữ phương án cũ sau khi huỷ SKU" (cần KHSX xem) hết đúng (04/12/2026). Best-effort.
+    if (targetProductionInvoiceId != null) {
+      try {
+        await this.notifications.resolve({
+          entityType: 'PRODUCTION_INVOICE',
+          entityId: targetProductionInvoiceId.toString(),
+          types: ['PO_CANCEL_REPLAN_KEPT'],
+        });
+      } catch (error) {
+        this.logger.error(
+          `Không đóng được PO_CANCEL_REPLAN_KEPT (lệnh ${targetProductionInvoiceId}): ${(error as Error).message}`,
+        );
+      }
     }
 
     // Duyệt đã commit (giữ chỗ tồn, đề xuất mua...) -> bản nhớ gộp đợt phải đọc lại.

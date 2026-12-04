@@ -44,6 +44,7 @@ describe('WorkQueueService', () => {
     planFormManhReview: { count: jest.Mock };
     planFormDetailReview: { count: jest.Mock };
     purchaseProposalItem: { count: jest.Mock };
+    purchaseProposal: { count: jest.Mock };
     warehouseTransfer: { count: jest.Mock };
     steelIssue: { count: jest.Mock };
     materialYieldIssue: { count: jest.Mock };
@@ -73,6 +74,7 @@ describe('WorkQueueService', () => {
       planFormManhReview: { count: jest.fn().mockResolvedValue(0) },
       planFormDetailReview: { count: jest.fn().mockResolvedValue(0) },
       purchaseProposalItem: { count: jest.fn().mockResolvedValue(0) },
+      purchaseProposal: { count: jest.fn().mockResolvedValue(0) },
       warehouseTransfer: { count: jest.fn().mockResolvedValue(0) },
       steelIssue: { count: jest.fn().mockResolvedValue(0) },
       materialYieldIssue: { count: jest.fn().mockResolvedValue(0) },
@@ -176,10 +178,14 @@ describe('WorkQueueService', () => {
     expect(result.counts.specSteelQuota).toBe(6);
     expect(prisma.planForm.count).toHaveBeenCalledWith({
       where: {
-        origin: { not: 'PRODUCTION_CONFIRM' },
-        OR: [
-          { manhReviews: { none: { group: 'SAT' } } },
-          { manhReviews: { some: { group: 'SAT', status: 'REJECTED' } } },
+        AND: [
+          { OR: [{ origin: null }, { origin: { not: 'PRODUCTION_CONFIRM' } }] },
+          {
+            OR: [
+              { manhReviews: { none: { group: 'SAT' } } },
+              { manhReviews: { some: { group: 'SAT', status: 'REJECTED' } } },
+            ],
+          },
         ],
       },
     });
@@ -196,23 +202,55 @@ describe('WorkQueueService', () => {
     expect(result.counts.specDetailQuota).toBe(1);
     expect(prisma.planForm.count).toHaveBeenCalledWith({
       where: {
-        origin: { not: 'PRODUCTION_CONFIRM' },
-        OR: [
-          { detailReviews: { none: { group: 'DAY_SON' } } },
-          { detailReviews: { some: { group: 'DAY_SON', status: 'REJECTED' } } },
+        AND: [
+          { OR: [{ origin: null }, { origin: { not: 'PRODUCTION_CONFIRM' } }] },
+          {
+            OR: [
+              { detailReviews: { none: { group: 'DAY_SON' } } },
+              { detailReviews: { some: { group: 'DAY_SON', status: 'REJECTED' } } },
+            ],
+          },
         ],
       },
     });
   });
 
-  it('Mua hàng (PURCHASER) - dùng PENDING_APPROVAL_STATUSES (NEW/QUOTING/SUBMITTED/REJECTED), không phải chỉ NEW/QUOTING như plan gốc', async () => {
-    prisma.purchaseProposalItem.count.mockResolvedValue(9);
+  it('Mua hàng (PURCHASER) - đếm ĐỀ XUẤT chưa PURCHASED có dòng chờ của mình hoặc vật tư chưa gán người mua', async () => {
+    prisma.purchaseProposal.count.mockResolvedValue(4);
 
-    const result = await service.getWorkQueue({ roles: ['PURCHASER'], warehouseScope: null });
+    const result = await service.getWorkQueue({
+      id: 'u1',
+      roles: ['PURCHASER'],
+      warehouseScope: null,
+    });
 
-    expect(result.counts.purchaserPending).toBe(9);
-    expect(prisma.purchaseProposalItem.count).toHaveBeenCalledWith({
-      where: { status: { in: ['NEW', 'QUOTING', 'SUBMITTED', 'REJECTED'] } },
+    expect(result.counts.purchaserPending).toBe(4);
+    expect(prisma.purchaseProposal.count).toHaveBeenCalledWith({
+      where: {
+        status: { not: 'PURCHASED' },
+        items: {
+          some: {
+            status: { in: ['NEW', 'QUOTING', 'SUBMITTED', 'REJECTED'] },
+            material: { is: { OR: [{ buyerId: 'u1' }, { buyerId: null }] } },
+          },
+        },
+      },
+    });
+  });
+
+  it('Mua hàng (PURCHASER) - không có user.id thì chỉ đếm vật tư chưa gán người mua', async () => {
+    await service.getWorkQueue({ roles: ['PURCHASER'], warehouseScope: null });
+
+    expect(prisma.purchaseProposal.count).toHaveBeenCalledWith({
+      where: {
+        status: { not: 'PURCHASED' },
+        items: {
+          some: {
+            status: { in: ['NEW', 'QUOTING', 'SUBMITTED', 'REJECTED'] },
+            material: { is: { buyerId: null } },
+          },
+        },
+      },
     });
   });
 

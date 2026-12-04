@@ -108,12 +108,7 @@ export class WorkQueueService {
       set('specDetailQuota', this.countSpecDetailQuota());
     }
     if (has(BUSINESS_ROLES.PURCHASER)) {
-      set(
-        'purchaserPending',
-        this.prisma.purchaseProposalItem.count({
-          where: { status: { in: PENDING_APPROVAL_STATUSES } },
-        }),
-      );
+      set('purchaserPending', this.countPurchaserPending(user.id));
     }
     if (has(BUSINESS_ROLES.WAREHOUSE_STAFF)) {
       set('warehouseTransferPending', this.countWarehouseTransferPending(user.warehouseScope));
@@ -243,6 +238,26 @@ export class WorkQueueService {
     return (await this.paintReminder.isPaintLegWeldWarehouse(warehouseScope)) ? 0 : null;
   }
 
+  /**
+   * Số ĐỀ XUẤT mua (chưa PURCHASED) có ít nhất 1 dòng chờ xử lý của vật tư mình phụ trách hoặc chưa gán người mua.
+   * Khớp `pendingCount` của tab "Lệnh mua vật tư". Không có user.id thì chỉ đếm vật tư chưa gán người mua.
+   */
+  private async countPurchaserPending(userId: string | undefined): Promise<number> {
+    return this.prisma.purchaseProposal.count({
+      where: {
+        status: { not: 'PURCHASED' },
+        items: {
+          some: {
+            status: { in: PENDING_APPROVAL_STATUSES },
+            material: {
+              is: userId ? { OR: [{ buyerId: userId }, { buyerId: null }] } : { buyerId: null },
+            },
+          },
+        },
+      },
+    });
+  }
+
   /** Định mức mảnh (SAT) + chi tiết (DAY_SON) đã nộp, đang chờ KHSX ra quyết định (status=null -
    *  xem PlanFormManhReview/PlanFormDetailReview doc comment, MANH_GROUPS/DETAIL_GROUPS trong
    *  skus.service.ts chỉ thật sự dùng đúng 1 group mỗi bên, không phải cả 3 giá trị enum). */
@@ -259,10 +274,15 @@ export class WorkQueueService {
   private async countSpecManhQuota(): Promise<number> {
     return this.prisma.planForm.count({
       where: {
-        origin: { not: 'PRODUCTION_CONFIRM' },
-        OR: [
-          { manhReviews: { none: { group: 'SAT' } } },
-          { manhReviews: { some: { group: 'SAT', status: 'REJECTED' } } },
+        AND: [
+          // origin NULL (SKU tạo tay / cũ) cũng đếm: `not` của SQL loại cả NULL.
+          { OR: [{ origin: null }, { origin: { not: 'PRODUCTION_CONFIRM' } }] },
+          {
+            OR: [
+              { manhReviews: { none: { group: 'SAT' } } },
+              { manhReviews: { some: { group: 'SAT', status: 'REJECTED' } } },
+            ],
+          },
         ],
       },
     });
@@ -272,10 +292,15 @@ export class WorkQueueService {
   private async countSpecDetailQuota(): Promise<number> {
     return this.prisma.planForm.count({
       where: {
-        origin: { not: 'PRODUCTION_CONFIRM' },
-        OR: [
-          { detailReviews: { none: { group: 'DAY_SON' } } },
-          { detailReviews: { some: { group: 'DAY_SON', status: 'REJECTED' } } },
+        AND: [
+          // origin NULL (SKU tạo tay / cũ) cũng đếm: `not` của SQL loại cả NULL.
+          { OR: [{ origin: null }, { origin: { not: 'PRODUCTION_CONFIRM' } }] },
+          {
+            OR: [
+              { detailReviews: { none: { group: 'DAY_SON' } } },
+              { detailReviews: { some: { group: 'DAY_SON', status: 'REJECTED' } } },
+            ],
+          },
         ],
       },
     });
