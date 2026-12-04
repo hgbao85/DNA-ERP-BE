@@ -2575,7 +2575,63 @@ const notificationTypeDefinitions = {
     link: () => ({ module: 'production', page: 'sat-sku-huy' }),
     recipients: () => ({ roles: [BUSINESS_ROLES.PRODUCTION_MANAGER] }),
   } satisfies NotificationTypeDef<SteelReturnShortNotificationParams>,
+
+  // ─── 04/12/2026: số mua sắt sai (tính lại sau khi Phôi đã xuất sắt; khởi động lại giữa lượt tính) ───
+  /** Tính lại phương án cắt: nhu cầu mới của lệnh thấp hơn số cây Phôi ĐÃ xuất. Phần dư nằm ở tổ Phôi - phần mềm không tự tạo
+   *  phiếu trả, không mua thêm. Báo Kế hoạch + thủ kho Phôi của kho đang tính; 1 tin / (lệnh, loại sắt) (dedupe). */
+  STEEL_OVER_ISSUED: {
+    category: 'ALERT',
+    severity: 'WARNING',
+    entityType: 'PRODUCTION_INVOICE',
+    // Người Kế hoạch bấm duyệt cũng phải nhận tin này (mặc định loại người gây ra sự kiện).
+    notifyActor: true,
+    title: (p: SteelOverIssuedParams) =>
+      `${p.piCode}: ${p.materialCode} đã xuất dư ${p.overQty} cây`,
+    message: (p: SteelOverIssuedParams) =>
+      `Phôi đã nhận ${p.issuedQty} cây, nhu cầu mới của lệnh chỉ còn ${p.neededQty} cây. ` +
+      'Phần dư đang ở tổ Phôi - dùng cho lệnh khác hoặc trả kho theo cách xưởng đang làm. ' +
+      'Phần mềm không tự tạo phiếu trả.',
+    link: () => ({
+      module: 'inbound_warehouse',
+      page: 'xuat-sat',
+      alternatives: [{ module: 'production_plan', page: 'lenh-sx' }],
+    }),
+    recipients: (p: SteelOverIssuedParams) => ({
+      roles: [BUSINESS_ROLES.PRODUCTION_PLANNER],
+      warehouseIds: p.warehouseCodes,
+      warehouseScopeRoles: [BUSINESS_ROLES.WAREHOUSE_STAFF],
+      warehouseScopeExcludeRoles: [BUSINESS_ROLES.PURCHASER],
+    }),
+  } satisfies NotificationTypeDef<SteelOverIssuedParams>,
+
+  /** Máy chủ khởi động lại giữa lượt tính cắt sắt của 1 lệnh đã duyệt: phương án đánh FAILED, lệnh chưa có phương án cắt mới /
+   *  dòng mua sắt. Báo Admin + Kế hoạch bấm Tính lại; tự đóng khi lệnh duyệt được phương án mới. 1 tin / lệnh (dedupe). */
+  CUTTING_SOLVE_INTERRUPTED: {
+    category: 'ACTION_REQUIRED',
+    severity: 'WARNING',
+    entityType: 'PRODUCTION_INVOICE',
+    title: (p: PiNotificationParams) => `${p.piCode}: lượt tính cắt sắt bị ngắt`,
+    message: (p: PiNotificationParams) =>
+      `${p.piCode}: lượt tính cắt sắt bị ngắt do máy chủ khởi động lại - lệnh chưa có phương án cắt mới / dòng mua sắt. Bấm Tính lại.`,
+    link: () => ({
+      module: 'admin',
+      page: 'business-data',
+      params: { tab: 'cutting-proposals' },
+      alternatives: [{ module: 'production_plan', page: 'lenh-sx' }],
+    }),
+    recipients: () => ({ roles: [DEFAULT_ROLES.ADMIN, BUSINESS_ROLES.PRODUCTION_PLANNER] }),
+  } satisfies NotificationTypeDef<PiNotificationParams>,
 };
+
+/** STEEL_OVER_ISSUED (04/12/2026): số cây Phôi đã xuất vượt nhu cầu mới của lệnh. `warehouseCodes` = kho đang tính (người nhận, không hiển thị). */
+export interface SteelOverIssuedParams {
+  piCode: string;
+  materialCode: string;
+  issuedQty: number;
+  neededQty: number;
+  overQty: number;
+  warehouseCodes: string[];
+}
 
 /** Danh mục loại thông báo - 1 nguồn duy nhất cho text/link/mức độ/người nhận (mục 5.2 changelog
  *  2026-09-25). Thêm type mới ở Phase 3 thì thêm 1 khoá vào đây, KHÔNG rải rác ở service khác. */

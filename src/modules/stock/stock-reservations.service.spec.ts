@@ -982,7 +982,14 @@ describe('StockReservationsService', () => {
     // phỏng bằng cách tra lại đúng dòng theo id truyền vào template, dùng CHUNG dữ liệu với
     // findMany() vì test không mô phỏng ai khác ghi đè giữa 2 lần đọc.
     const mockRowLocks = (
-      rows: { id: bigint; warehouseId: bigint; quantity: unknown; consumedQty: unknown }[],
+      rows: {
+        id: bigint;
+        warehouseId: bigint;
+        quantity: unknown;
+        consumedQty: unknown;
+        /** Trạng thái đọc lại SAU khoá (mặc định ACTIVE). */
+        lockedStatus?: string;
+      }[],
     ) => {
       const byId = new Map(rows.map((r) => [r.id, r]));
       prisma.$queryRaw.mockImplementation((..._args: unknown[]) => {
@@ -995,12 +1002,39 @@ describe('StockReservationsService', () => {
                   warehouseId: row.warehouseId,
                   quantity: row.quantity,
                   consumedQty: row.consumedQty,
+                  status: row.lockedStatus ?? 'ACTIVE',
                 },
               ]
             : [],
         );
       });
     };
+
+    it('đua nhả giữ chỗ: loadPool thấy ACTIVE nhưng sau khoá dòng đã RELEASED -> coi còn 0, không rút vào dòng đã nhả', async () => {
+      const rows = [
+        {
+          id: 901n,
+          refType: 'CUTTING_PROPOSAL',
+          refId: '23',
+          warehouseId: 800n,
+          quantity: decimal(10),
+          consumedQty: decimal(2),
+          lockedStatus: 'RELEASED',
+        },
+      ];
+      prisma.stockReservation.findMany.mockResolvedValueOnce(rows).mockResolvedValue([]);
+      mockRowLocks(rows);
+
+      await expect(
+        service.drainPool(prisma as unknown as PrismaTx, {
+          productionInvoiceId: 50n,
+          materialId: 30n,
+          qty: 1,
+          warehouseId: 800n,
+        }),
+      ).rejects.toThrow(BadRequestException);
+      expect(prisma.stockReservation.update).not.toHaveBeenCalled();
+    });
 
     it('rút đủ từ 1 dòng duy nhất', async () => {
       const rows = [

@@ -67,6 +67,23 @@ export function reservationKeyAtWarehouse(key: string | null, warehouseId: bigin
 /** Kho gắn theo xưởng - hàng của lệnh nằm ở loại kho này của xưởng khác sẽ được chuyển sang bằng phiếu chuyển của lệnh. */
 const WORKSHOP_BOUND_KINDS: readonly string[] = ['PHOI', 'HAN'];
 
+/**
+ * Kho `other` có phải kho "chờ chuyển sang" kho `here` không: cùng loại kho gắn xưởng (Phôi / Hàn) nhưng KHÁC xưởng - lệnh vừa đổi
+ * xưởng, hàng thật còn nằm ở kho xưởng cũ và sẽ sang bằng phiếu chuyển của lệnh. Dùng chung cho tính lại 3 nguồn mua ngoài sắt
+ * (releaseOwnHoldsForRecompute) và nhu cầu mua sắt (CuttingProposalsService.approve).
+ */
+export function isInTransitWarehouse(
+  here: { kind: string | null; workshopId: bigint | null } | undefined,
+  other: { kind: string | null; workshopId: bigint | null } | undefined,
+): boolean {
+  return (
+    !!other?.kind &&
+    other.kind === here?.kind &&
+    WORKSHOP_BOUND_KINDS.includes(other.kind) &&
+    other.workshopId !== here.workshopId
+  );
+}
+
 interface PoolRow {
   id: bigint;
   refType: StockReservationRefType;
@@ -276,15 +293,8 @@ export class StockReservationsService {
     });
     const whById = new Map(warehouses.map((w) => [w.id.toString(), w]));
     const here = whById.get(input.warehouseId.toString());
-    const isInTransit = (warehouseId: bigint): boolean => {
-      const w = whById.get(warehouseId.toString());
-      return (
-        !!w?.kind &&
-        w.kind === here?.kind &&
-        WORKSHOP_BOUND_KINDS.includes(w.kind) &&
-        w.workshopId !== here.workshopId
-      );
-    };
+    const isInTransit = (warehouseId: bigint): boolean =>
+      isInTransitWarehouse(here, whById.get(warehouseId.toString()));
     let ownConsumedQty = 0;
     let sourceConsumedQty = 0;
     let inTransitQty = 0;
@@ -565,15 +575,24 @@ export class StockReservationsService {
     const lockedRows: { id: bigint; warehouseId: bigint; remaining: number }[] = [];
     for (const row of pool) {
       const [locked] = await tx.$queryRaw<
-        { warehouseId: bigint; quantity: Prisma.Decimal; consumedQty: Prisma.Decimal }[]
+        {
+          warehouseId: bigint;
+          quantity: Prisma.Decimal;
+          consumedQty: Prisma.Decimal;
+          status?: string;
+        }[]
       >`
-        SELECT "warehouseId", "quantity", "consumedQty" FROM "stock_reservations"
+        SELECT "warehouseId", "quantity", "consumedQty", "status"::text AS "status" FROM "stock_reservations"
         WHERE "id" = ${row.id} FOR UPDATE
       `;
       lockedRows.push({
         id: row.id,
         warehouseId: locked.warehouseId,
-        remaining: locked.quantity.toNumber() - locked.consumedQty.toNumber(),
+        // Đua: loadPool thấy ACTIVE nhưng lượt duyệt khác vừa nhả dòng này trước khi ta khoá - dòng đã nhả không còn hứa gì (04/12/2026).
+        remaining:
+          locked.status != null && locked.status !== ReservationStatus.ACTIVE
+            ? 0
+            : locked.quantity.toNumber() - locked.consumedQty.toNumber(),
       });
     }
 

@@ -10,6 +10,8 @@ export const MANUAL_RESOLVE_TYPES: readonly NotificationType[] = [
   'PURCHASE_ORDER_QTY_RESET',
   'PURCHASE_RECEIVE_WAREHOUSE_CHANGED',
   'PO_CANCEL_REPLAN_KEPT',
+  // 04/12/2026: lượt tính bị ngắt - có ca không còn gì để Tính lại (lệnh đổi hướng), cho đóng tay.
+  'CUTTING_SOLVE_INTERRUPTED',
 ];
 
 export function isManualResolveType(type: string | null | undefined): boolean {

@@ -6,6 +6,7 @@ import {
   Injectable,
   Logger,
   NotFoundException,
+  OnModuleInit,
 } from '@nestjs/common';
 import { ClsService } from 'nestjs-cls';
 import { WOVEN_TRANSFER_RECEIVED } from '../woven-stock/woven-stock.service';
@@ -202,7 +203,7 @@ type PIWithProposalStatus = Prisma.ProductionInvoiceGetPayload<{
  * đã APPROVED.
  */
 @Injectable()
-export class ProductionInvoicesService {
+export class ProductionInvoicesService implements OnModuleInit {
   private readonly logger = new Logger(ProductionInvoicesService.name);
 
   constructor(
@@ -224,6 +225,17 @@ export class ProductionInvoicesService {
     // QLSX theo xưởng (12/11/2026): phạm vi xem/thao tác theo xưởng của người gọi.
     private readonly workshopScope: WorkshopScopeService,
   ) {}
+
+  /**
+   * (04/12/2026) Khởi động lại giữa lượt tính cắt sắt của lệnh đã duyệt: bước tạo dòng mua ngoài sắt (onComplete) nằm trong
+   * bộ nhớ nên mất. CuttingProposalsService dọn lượt mồ côi lúc khởi động xong thì gọi hook này để chạy lại đúng bước đó -
+   * đường thường: lỗi thì tự báo Admin (NON_STEEL_PURCHASE_FAILED).
+   */
+  onModuleInit(): void {
+    this.cuttingProposalsService.registerInterruptedSolveFollowUp((piId) =>
+      this.computeNonSteelPurchaseProposals(piId, 'khởi động lại máy chủ'),
+    );
+  }
 
   /** Phát realtime SAU KHI transaction đã commit (xem RealtimeService). */
   private publishRealtime(
