@@ -911,6 +911,7 @@ describe('UB8 AC2 - route close gọi đúng hàm chốt (controller -> FloorRev
       {} as never,
       {} as never,
       {} as never,
+      {} as never, // KcsPhoiStatsService (04/12)
     );
 
     const res = await controller.closeCutBundle('53', 'kcs-1');

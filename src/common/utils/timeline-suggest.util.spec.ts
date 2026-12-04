@@ -63,7 +63,7 @@ describe('suggestTimeline', () => {
       TRANSFER_CHECK: '2026-10-07',
       PACKAGING_START: '2026-10-08',
       PACKAGING: '2026-10-08',
-      finishedMaterialDeadline: '2026-10-01',
+      finishedMaterialDeadline: '2026-10-07',
     });
   });
 
@@ -88,9 +88,9 @@ describe('suggestTimeline', () => {
     expect(s.dates.WEAVING).toBe('2026-11-21');
     expect(s.dates.TRANSFER_CHECK).toBe('2026-11-22');
     expect(s.dates.PACKAGING_START).toBe('2026-11-23');
-    // Đóng gói 3 ngày: xong M4 + 2; M3 = M4 − 7
+    // Đóng gói 3 ngày: xong M4 + 2; M3 = M4 − 1
     expect(s.dates.PACKAGING).toBe('2026-11-25');
-    expect(s.dates.finishedMaterialDeadline).toBe('2026-11-16');
+    expect(s.dates.finishedMaterialDeadline).toBe('2026-11-22');
   });
 
   it('Phước An 1,5 cont: Phôi [N, N+5], Hàn [N+1, N+6], Sơn ở Phú An xong N+7', () => {
@@ -151,7 +151,7 @@ describe('suggestTimeline', () => {
       { packagingStart: '2026-12-01' },
     )!;
     expect(typed.dates.PACKAGING).toBe('2026-12-03');
-    expect(typed.dates.finishedMaterialDeadline).toBe('2026-11-24');
+    expect(typed.dates.finishedMaterialDeadline).toBe('2026-11-30');
   });
 
   it('không có mốc nào và không có hạn giao -> null; ngày sai dạng bị bỏ qua', () => {

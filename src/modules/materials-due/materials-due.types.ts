@@ -2,7 +2,8 @@
  * Phần A – Đợt 4 (YC6): màn "Vật tư cần về" - HỢP ĐỒNG dữ liệu BE ⇄ FE (FE chép y hệt ở `src/services/materials-due-api.ts`).
  *
  * Sếp trả lời 4 câu (05/11/2026, plan mục 4c):
- *  1. "Hôm nay" = mọi ngày trong khoảng được về [hạn chót − N, hạn chót] (N = SystemConfig.materialEarliestArrivalDays, mặc định 4);
+ *  1. "Hôm nay" = mọi ngày trong khoảng được về [hạn chót − N, hạn chót] (N = SystemConfig.materialEarliestArrivalDays, mặc định 4, cho VT khung & đan;
+ *     VT còn lại dùng SystemConfig.finishedMaterialEarliestArrivalDays, mặc định 6 = về từ trước ngày bắt đầu Đóng gói 7 ngày);
  *     riêng ngày hạn chót ghi nổi bật "HẠN CHÓT HÔM NAY". Tới hạn chót mà chưa về đủ → ĐỎ + báo cả KHSX và Sếp (BOSS).
  *  2. Lệnh gộp dùng chung 1 dòng mua → 1 dòng, kèm từng SKU với hạn riêng; hạn chót của dòng = hạn SKU sớm nhất.
  *  3. Số theo dõi = SỐ CHỐT MUA (`effectiveOrderQty(buyQty, orderQty)`, đã gồm phần mua dư) - chưa về đủ số chốt mua là còn thiếu,
@@ -62,7 +63,7 @@ export interface MaterialsDueRow {
   purchaseStatus: 'NEW' | 'QUOTING' | 'SUBMITTED' | 'PURCHASING';
   /** Hạn chót của dòng = hạn sớm nhất trong `skus` (null = không SKU nào có hạn). */
   deadline: string | null;
-  /** Ngày sớm nhất được về = deadline − N. */
+  /** Ngày sớm nhất được về = deadline − N (N theo nhóm: VT khung = earliestArrivalDays, VT còn lại = finishedEarliestArrivalDays). */
   earliestArrival: string | null;
   /** deadline − hôm nay (âm = đã quá hạn chừng ấy ngày), null khi chưa có hạn. */
   daysLeft: number | null;
@@ -96,8 +97,10 @@ export interface MaterialsDueCounts {
 
 export interface MaterialsDueResponse {
   today: string;
-  /** N đang dùng (SystemConfig.materialEarliestArrivalDays). */
+  /** N đang dùng cho VT khung & đan (SystemConfig.materialEarliestArrivalDays). */
   earliestArrivalDays: number;
+  /** N của VT còn lại (SystemConfig.finishedMaterialEarliestArrivalDays). */
+  finishedEarliestArrivalDays: number;
   view: MaterialsDueView;
   /** Ngày đang lọc khi view = 'date', còn lại null. */
   date: string | null;

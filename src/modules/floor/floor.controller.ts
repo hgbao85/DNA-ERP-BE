@@ -55,6 +55,7 @@ import { CreateWorkstationDto, UpdateWorkstationDto } from './dto/workstation.dt
 import { CutAllocationFollowUpService } from './cut-allocation-follow-up.service';
 import { CutAllocationService } from './cut-allocation.service';
 import { CutMachineStatsService } from './cut-machine-stats.service';
+import { KcsPhoiStatsService } from './kcs-phoi-stats.service';
 import { FloorAdminService } from './floor-admin.service';
 import { FloorReviewService } from './floor-review.service';
 import { FloorRealtimeInterceptor } from './floor-realtime.interceptor';
@@ -99,6 +100,7 @@ export class FloorController {
     private readonly cutFollowUp: CutAllocationFollowUpService,
     private readonly cutMachineStats: CutMachineStatsService,
     private readonly stageService: FloorStageService,
+    private readonly kcsPhoiStats: KcsPhoiStatsService,
   ) {}
 
   // ─── Công nhân: quét mã tại máy ──────────────────────────────────────────────
@@ -204,6 +206,17 @@ export class FloorController {
     @CurrentUser('id') userId: string,
   ) {
     return this.cutMachineStats.getStats(userId, query);
+  }
+
+  /**
+   * Báo cáo lỗi KCS Phôi cả xưởng theo từng ngày + lý do hay gặp (04/12/2026, không chia theo máy). Chỉ ĐỌC; cùng quyền / cách chọn xưởng /
+   * khoảng ngày với `stats/cut-machines`. QLSX, KCS, Giám đốc (và Admin) xem; lỗi gồm cả đoạn thiếu.
+   */
+  @Get('stats/kcs-phoi-daily')
+  @RequirePermissions(perm(PermissionAction.VIEW))
+  @RequireRole(QLSX, KCS, BUSINESS_ROLES.BOSS, DEFAULT_ROLES.ADMIN)
+  kcsPhoiDailyReport(@Query() query: CutMachineStatsQueryDto, @CurrentUser('id') userId: string) {
+    return this.kcsPhoiStats.getStats(userId, query);
   }
 
   /**

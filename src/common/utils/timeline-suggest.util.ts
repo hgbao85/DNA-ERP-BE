@@ -14,7 +14,7 @@
  *   M1 = N − 1 · Phôi [N, N+X−1] · Hàn [N+1, N+X] · Sơn [N+2, N+X+1] (Sơn của Phước An làm ở Phú An - vẫn +1, KHSX tự cộng ngày
  *         chở) · Khung = Sơn xong · Nhập đan N+12 · Chuyền kiểm N+13 (không tự lùi theo X - v8 10.8)
  *   M4 = M4 KHSX đang gõ ?? PACKAGING_START đã lưu ?? Đóng gói đã lưu − (Xđg − 1) ?? N + 14 · Đóng gói xong = M4 + Xđg − 1 ·
- *   M3 = M4 − 7.
+ *   M3 = M4 − 1.
  *
  * FRAME_PHOI cũ (trước Đợt 3, X ngầm = 1) chính là N; công thức FRAME_PHOI − (X − 1) giữ đúng điều đó khi X = 1 và giữ đúng nghĩa
  * "Phôi phải xong ngày này" khi X > 1. Với X = 1 mọi ngày ra đúng như công thức Phú An cũ (test hồi quy PI-2026-035).
@@ -48,8 +48,8 @@ export const TIMELINE_OFFSETS = {
   transferCheck: 13,
   /** M4 = N + 14. */
   packagingStart: 14,
-  /** M3 = M4 − 7. */
-  finishedMaterialBeforePackagingStart: 7,
+  /** M3 = M4 − 1. */
+  finishedMaterialBeforePackagingStart: 1,
   /** Đóng gói xong trước hạn giao 3 ngày (khi N phải tính từ hạn giao). */
   deliveryBuffer: 3,
 } as const;

@@ -81,6 +81,11 @@ const MATRIX: Record<string, Rule> = {
     action: VIEW,
     roles: [QLSX, BUSINESS_ROLES.BOSS, DEFAULT_ROLES.ADMIN],
   },
+  // báo cáo lỗi KCS Phôi theo ngày (04/12/2026): QLSX + KCS_STAFF + Giám đốc + Admin, chỉ đọc
+  'GET stats/kcs-phoi-daily': {
+    action: VIEW,
+    roles: [QLSX, BUSINESS_ROLES.KCS_STAFF, BUSINESS_ROLES.BOSS, DEFAULT_ROLES.ADMIN],
+  },
   // QLSX
   'GET summary': qlsx(VIEW),
   // Máy & tem QR: QLSX + Admin (21/11/2026 - Admin cũng thêm / đổi mã / tắt máy được)
@@ -211,6 +216,7 @@ describe('FloorController - KCS xem / chốt, QLSX bỏ gửi KCS (P1)', () => {
       {} as never,
       {} as never,
       {} as never,
+      {} as never,
     );
   });
 
@@ -278,6 +284,7 @@ describe('FloorController - chia máy cắt', () => {
       followUp as never,
       {} as never,
       {} as never,
+      {} as never,
     );
   });
 
@@ -314,7 +321,7 @@ describe('FloorController - chia máy cắt', () => {
 describe('FloorController - sản lượng theo lệnh + route đã bỏ (23/11/2026)', () => {
   it('reverse trả 403 câu rõ (QLSX không còn hủy lần báo)', () => {
     const controller = new FloorController(
-      ...(Array(8).fill({}) as [never, never, never, never, never, never, never, never]),
+      ...(Array(9).fill({}) as [never, never, never, never, never, never, never, never, never]),
     );
     expect(() => controller.reverse()).toThrow(ForbiddenException);
     expect(() => controller.reverse()).toThrow(REVERSE_REMOVED_MESSAGE);
@@ -339,6 +346,7 @@ describe('FloorController - sản lượng theo lệnh + route đã bỏ (23/11/
       {} as never,
       {} as never,
       stage as never,
+      {} as never,
     );
     const user = { id: 'u1' } as never;
     await controller.stageProgress({ stage: 'PHOI' } as never, user);

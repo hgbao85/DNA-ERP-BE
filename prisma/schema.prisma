@@ -512,6 +512,8 @@ model SystemConfig {
   // Phần A – Đợt 4 (YC6): màn "Vật tư cần về"
   /// N: vật tư được về sớm nhất N ngày trước hạn chót (khoảng "hôm nay" = [hạn chót − N, hạn chót]). Mặc định 4; Admin sửa 0-30.
   materialEarliestArrivalDays Int @default(4)
+  /// Như trên nhưng cho vật tư còn lại (đóng gói…): được về từ trước ngày bắt đầu Đóng gói 7 ngày = hạn chót − 6. Mặc định 6; Admin sửa 0-30.
+  finishedMaterialEarliestArrivalDays Int @default(6)
 
   updatedAt DateTime @updatedAt
 
@@ -1905,7 +1907,7 @@ model ProductionInvoiceItem {
   /// Cũng là "mốc cần sắt" của luật gộp và hạn sắt của đề xuất mua (xem frame-deadline.util, merge-rules.util).
   materialDeadline         DateTime?
   /// "Mua VT còn lại" (2026-10-27, Sếp chốt): hạn chót vật tư thành phẩm (thùng, xốp, nệm, gỗ, phụ kiện, nhãn) về kho,
-  /// đề xuất = ngày Đóng gói − 7. Chỉ là mốc kế hoạch KHSX đặt + thông báo; chưa nối vào đề xuất mua/giữ chỗ.
+  /// đề xuất = ngày Bắt đầu đóng gói − 1 (04/12/2026; trước − 7). Chỉ là mốc kế hoạch KHSX đặt + thông báo; chưa nối vào đề xuất mua/giữ chỗ.
   finishedMaterialDeadline DateTime?
   deliveryDeadline         DateTime?
   prodApprovalStatus       ProdApprovalStatus?

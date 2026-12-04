@@ -21,6 +21,7 @@ import {
   DeliveryAtRiskNotificationParams,
   MaterialsDeadlineAlertNotificationParams,
   MaterialsDigestNotificationParams,
+  MaterialsShortageDigestNotificationParams,
   PhoiWaitingDigestNotificationParams,
   ProductionDigestNotificationParams,
 } from '../notifications/notification-types';
@@ -36,6 +37,10 @@ import { MaterialsDueService, isDueNow } from '../materials-due/materials-due.se
 import type { MaterialsDueRow } from '../materials-due/materials-due.types';
 // Phần A – Đợt 10a
 import { BookingAlertsService } from '../bookings/booking-alerts.service';
+// Tin sáng vật tư sắp thiếu (03/12)
+import { DEFAULT_HORIZON_DAYS } from '../materials-shortage/dto/materials-shortage-query.dto';
+import { MaterialsShortageService } from '../materials-shortage/materials-shortage.service';
+import type { MaterialsShortageResponse } from '../materials-shortage/materials-shortage.types';
 
 const CHECK_INTERVAL_MS = 10 * 60_000;
 /** Lần kiểm đầu sau khi máy chủ lên - chờ app ổn định, không chen vào lúc deploy/khởi động. */
@@ -57,6 +62,12 @@ const PHOI_WAITING_ENTITY_ID = 'phoi-waiting';
 const PHOI_FAILED_ENTITY_ID = 'phoi-waiting-failed';
 /** Tin sáng tổ Phôi lỗi thì thử lại sau tối đa chừng này (không tải lại cả bảng mỗi 10 phút). */
 const PHOI_RETRY_MS = 60 * 60_000;
+const SHORTAGE_ENTITY_ID = 'shortage';
+const SHORTAGE_FAILED_ENTITY_ID = 'shortage-failed';
+/** Tin sáng vật tư sắp thiếu lỗi thì thử lại sau chừng này. */
+const SHORTAGE_RETRY_MS = 60 * 60_000;
+/** Số lệnh tối đa nêu trong 1 câu của tin vật tư sắp thiếu. */
+const MAX_SHORTAGE_LENHS = 3;
 /** Số mảnh tối đa ghi trong 1 dòng lệnh của tin tổ Phôi. */
 const MAX_PIECES = 4;
 
@@ -97,7 +108,8 @@ const joinLines = (lines: string[]) =>
  *  1. "Kiểm tra dữ liệu": nếu hôm nay (giờ VN) chưa có lần tự chạy nào thì chạy 1 lần.
  *  2. Cảnh báo CRITICAL "nguy cơ trễ hạn giao" theo Bảng mốc: mở cho dòng mới có nguy cơ, cập nhật khi số ngày/số đã đóng
  *     gói đổi, đóng khi hết nguy cơ hoặc lệnh đã Kết thúc.
- *  3. Từ 07:00 giờ VN: tin sáng (vật tư cho Mua hàng + thủ kho; tiến độ cho KHSX + QLSX), 1 lần/ngày, tin hôm trước tự đóng.
+ *  3. Từ 07:00 giờ VN: tin sáng (vật tư cho Mua hàng + thủ kho; tiến độ cho KHSX + QLSX; mảnh chưa có phôi cho tổ Phôi; vật tư
+ *     sắp thiếu cho Mua hàng + KHSX), 1 lần/ngày, tin hôm trước tự đóng.
  * Mỗi bước bắt lỗi riêng - 1 bước lỗi không chặn bước sau.
  */
 @Injectable()
@@ -112,6 +124,10 @@ export class DailyJobsService implements OnModuleInit, OnModuleDestroy {
   private phoiDigestDoneDay: string | null = null;
   /** Tin tổ Phôi vừa lỗi: không thử lại trước mốc này. */
   private phoiRetryAfter: Date | null = null;
+  /** Như phoiDigestDoneDay, cho tin sáng vật tư sắp thiếu. */
+  private shortageDigestDoneDay: string | null = null;
+  /** Tin vật tư sắp thiếu vừa lỗi: không thử lại trước mốc này. */
+  private shortageRetryAfter: Date | null = null;
 
   constructor(
     @Inject(PRISMA_SERVICE) private readonly prisma: PrismaServiceType,
@@ -125,6 +141,8 @@ export class DailyJobsService implements OnModuleInit, OnModuleDestroy {
     private readonly materialsDue: MaterialsDueService,
     // nghiệp vụ 4c (03/12)
     private readonly pieceSyncBoard: PieceSyncBoardService,
+    // tin sáng vật tư sắp thiếu (03/12)
+    private readonly materialsShortage: MaterialsShortageService,
   ) {}
 
   onModuleInit(): void {
@@ -173,6 +191,7 @@ export class DailyJobsService implements OnModuleInit, OnModuleDestroy {
     await this.step('cảnh báo vật tư tới hạn chót', () => this.syncMaterialsDeadlineAlert(now));
     // nghiệp vụ 4c (03/12): tin sáng tổ Phôi - chạy riêng, Bảng mốc lỗi vẫn gửi được.
     await this.step('tin sáng tổ Phôi', () => this.sendPhoiWaitingDigestIfDue(now));
+    await this.step('tin sáng vật tư sắp thiếu', () => this.sendShortageDigestIfDue(now));
     let board: MilestoneBoard | null = null;
     await this.step('bảng mốc', async () => {
       board = await this.milestoneBoard.getBoard(now);
@@ -311,6 +330,108 @@ export class DailyJobsService implements OnModuleInit, OnModuleDestroy {
     } catch (err) {
       this.logger.error(`Tin sáng tổ Phôi - không báo được cho Admin: ${(err as Error).message}`);
     }
+  }
+
+  /**
+   * Tin sáng "vật tư sắp thiếu" (03/12) cho KHSX + Mua hàng, lấy từ màn "Thiếu vật tư cả xưởng". Từ 07:00 giờ VN, 1 lần/ngày; lần
+   * gửi đầu trong ngày đóng tin hôm trước. Không có vật tư thiếu thì không gửi. Lỗi: báo Admin (1 thông báo/ngày), thử lại sau 60 phút.
+   */
+  async sendShortageDigestIfDue(now: Date): Promise<void> {
+    const today = vnDayKey(now);
+    if (vnHour(now) < DIGEST_HOUR_VN || this.shortageDigestDoneDay === today) return;
+    if (this.shortageRetryAfter && now.getTime() < this.shortageRetryAfter.getTime()) return;
+    try {
+      await this.runShortageDigest(now, today);
+    } catch (err) {
+      this.shortageRetryAfter = new Date(now.getTime() + SHORTAGE_RETRY_MS);
+      await this.reportShortageDigestFailure(today, (err as Error).message);
+      throw err;
+    }
+    this.shortageRetryAfter = null;
+    // Gửi được thì luôn đóng thông báo lỗi còn mở (không dựa vào biến nhớ - máy chủ khởi động lại giữa ngày thì biến mất).
+    try {
+      await this.notifications.resolve({
+        entityType: DIGEST_ENTITY,
+        entityId: SHORTAGE_FAILED_ENTITY_ID,
+        types: ['MORNING_SHORTAGE_DIGEST_FAILED'],
+      });
+    } catch (err) {
+      this.logger.error(
+        `Tin sáng vật tư sắp thiếu - không đóng được thông báo lỗi: ${(err as Error).message}`,
+      );
+    }
+  }
+
+  private async reportShortageDigestFailure(today: string, reason: string): Promise<void> {
+    try {
+      await this.notifications.emit('MORNING_SHORTAGE_DIGEST_FAILED', {
+        entityId: SHORTAGE_FAILED_ENTITY_ID,
+        dedupeKey: `MORNING_SHORTAGE_DIGEST_FAILED:${today}`,
+        params: { reason } as unknown as Record<string, unknown>,
+      });
+    } catch (err) {
+      this.logger.error(
+        `Tin sáng vật tư sắp thiếu - không báo được cho Admin: ${(err as Error).message}`,
+      );
+    }
+  }
+
+  private async runShortageDigest(now: Date, today: string): Promise<void> {
+    const dedupeKey = `MORNING_SHORTAGE_DIGEST:${today}`;
+    const sent = await this.prisma.notification.findFirst({
+      where: { dedupeKey },
+      select: { id: true },
+    });
+    if (!sent) {
+      await this.notifications.resolve({
+        entityType: DIGEST_ENTITY,
+        entityId: SHORTAGE_ENTITY_ID,
+        types: ['MORNING_SHORTAGE_DIGEST'],
+      });
+      const resp = await this.materialsShortage.get(DEFAULT_HORIZON_DAYS, now);
+      const params = DailyJobsService.shortageDigest(resp);
+      if (params) {
+        await this.notifications.emit('MORNING_SHORTAGE_DIGEST', {
+          entityId: SHORTAGE_ENTITY_ID,
+          dedupeKey,
+          params: params as unknown as Record<string, unknown>,
+        });
+      }
+    }
+    this.shortageDigestDoneDay = today;
+  }
+
+  /**
+   * Tin "vật tư sắp thiếu": các dòng có ngày thiếu đầu tiên, giữ thứ tự BE trả về. Mỗi dòng 1 câu (vật tư, số thiếu, từ ngày nào,
+   * phần đã đặt quá hạn nhập kho nếu có, các lệnh thiếu - tối đa 3), tối đa MAX_LINES câu. Không có dòng thiếu thì `null`.
+   */
+  static shortageDigest(
+    resp: MaterialsShortageResponse,
+  ): MaterialsShortageDigestNotificationParams | null {
+    const short = resp.rows.filter((r) => r.firstShortDay !== null);
+    if (short.length === 0) return null;
+    const lines = short.map((r) => {
+      const day = r.firstShortDay!;
+      let line =
+        `${r.name}${r.spec ? ' ' + r.spec : ''}${r.stockLengthMm ? ` (cây ${r.stockLengthMm})` : ''}` +
+        `: thiếu ${fmt(r.shortQty)} ${r.unit} từ ${day.slice(8, 10)}/${day.slice(5, 7)}`;
+      if (r.overdueOrdered > 0) {
+        line += ` (${fmt(r.overdueOrdered)} ${r.unit} đã đặt, quá hạn nhập chưa về)`;
+      }
+      const lenhs = [...new Set(r.lenhs.filter((l) => l.shortQty > 0).map((l) => l.lenhCode))];
+      if (lenhs.length > 0) {
+        line +=
+          ` · ${lenhs.slice(0, MAX_SHORTAGE_LENHS).join(', ')}` +
+          (lenhs.length > MAX_SHORTAGE_LENHS ? ` +${lenhs.length - MAX_SHORTAGE_LENHS} lệnh` : '');
+      }
+      return line;
+    });
+    return {
+      shortCount: short.length,
+      overdueOrderedCount: short.filter((r) => r.overdueOrdered > 0).length,
+      horizonDays: resp.horizonDays,
+      lines: joinLines(lines),
+    };
   }
 
   private async runPhoiWaitingDigest(now: Date, today: string): Promise<void> {

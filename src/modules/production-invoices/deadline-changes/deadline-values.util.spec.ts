@@ -105,6 +105,59 @@ describe('deadline-values.util (Đợt 9 phần 2)', () => {
     expect(r.values.finishedMaterialDeadline).toBe('2026-11-18');
   });
 
+  describe('04/12/2026: "Mua VT còn lại" tự kéo sớm khi muộn hơn Bắt đầu đóng gói', () => {
+    // Mốc theo quy tắc mới: Mua VT còn lại = Bắt đầu đóng gói − 1.
+    const NEW_RULE: DeadlineValues = { ...OLD, finishedMaterialDeadline: '2026-11-21' };
+
+    it('dời sớm Nhập đan −2 → Bắt đầu đóng gói 20/11, Mua VT còn lại tự kéo về 19/11 (tự dời)', () => {
+      const r = resolveAutoShift(NEW_RULE, { 'stage.WEAVING': '2026-11-14' });
+      expect(r.values['stage.PACKAGING_START']).toBe('2026-11-20');
+      expect(r.values.finishedMaterialDeadline).toBe('2026-11-19');
+      expect(r.autoKeys).toEqual([
+        'stage.TRANSFER_CHECK',
+        'finishedMaterialDeadline',
+        'stage.PACKAGING_START',
+        'stage.PACKAGING',
+      ]);
+    });
+
+    it('ô Mua VT còn lại để nguyên ngày cũ (Excel) vẫn tự kéo', () => {
+      const r = resolveAutoShift(NEW_RULE, {
+        'stage.WEAVING': '2026-11-14',
+        finishedMaterialDeadline: '2026-11-21',
+      });
+      expect(r.values.finishedMaterialDeadline).toBe('2026-11-19');
+      expect(r.autoKeys).toContain('finishedMaterialDeadline');
+    });
+
+    it('KHSX gõ ngày khác cho Mua VT còn lại → giữ ô gõ, không kéo (lỗi thứ tự báo riêng)', () => {
+      const r = resolveAutoShift(NEW_RULE, {
+        'stage.WEAVING': '2026-11-14',
+        finishedMaterialDeadline: '2026-11-23',
+      });
+      expect(r.values.finishedMaterialDeadline).toBe('2026-11-23');
+      expect(r.autoKeys).not.toContain('finishedMaterialDeadline');
+    });
+
+    it('dời muộn đóng gói: không đẩy Mua VT còn lại muộn theo', () => {
+      const r = resolveAutoShift(NEW_RULE, { 'stage.WEAVING': '2026-11-18' }); // +2
+      expect(r.values['stage.PACKAGING_START']).toBe('2026-11-24');
+      expect(r.values.finishedMaterialDeadline).toBe('2026-11-21');
+      expect(r.autoKeys).not.toContain('finishedMaterialDeadline');
+    });
+
+    it('chưa có Bắt đầu đóng gói → kéo về ngày Đóng gói', () => {
+      const old: DeadlineValues = {
+        ...NEW_RULE,
+        'stage.PACKAGING_START': null,
+        finishedMaterialDeadline: '2026-11-23',
+      };
+      const r = resolveAutoShift(old, { 'stage.WEAVING': '2026-11-14' }); // −2 → Đóng gói 22/11
+      expect(r.values['stage.PACKAGING']).toBe('2026-11-22');
+      expect(r.values.finishedMaterialDeadline).toBe('2026-11-22');
+    });
+  });
+
   it('không gõ gì → giữ nguyên, đủ mọi khoá', () => {
     const r = resolveAutoShift({ 'stage.PHOI_START': '2026-11-10' }, {});
     expect(r.autoKeys).toEqual([]);

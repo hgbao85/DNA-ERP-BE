@@ -1998,7 +1998,8 @@ describe('ProductionInvoicesService', () => {
         where: { id: 20n },
         data: {
           materialDeadline: day('2026-11-08'),
-          finishedMaterialDeadline: day('2026-11-16'),
+          // 04/12/2026: M3 = M4 − 1 (trước đây − 7 → 16/11).
+          finishedMaterialDeadline: day('2026-11-22'),
         },
       });
       expect(createdStages()).toEqual({
@@ -2051,10 +2052,10 @@ describe('ProductionInvoicesService', () => {
 
       await service.sendItemToQlsx('7', '20', 'user-khsx');
 
-      // N = 10/11: M3 = (N+14) - 7 = 17/11; M1 đã có nên KHÔNG có trong data.
+      // N = 10/11: M3 = (N+14) - 1 = 23/11 (04/12/2026, trước đây - 7); M1 đã có nên KHÔNG có trong data.
       expect(prisma.productionInvoiceItem.update).toHaveBeenCalledWith({
         where: { id: 20n },
-        data: { finishedMaterialDeadline: day('2026-11-17') },
+        data: { finishedMaterialDeadline: day('2026-11-23') },
       });
       const created = createdStages();
       expect(created).not.toHaveProperty('PHOI_START');

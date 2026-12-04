@@ -58,6 +58,7 @@ describe('SystemConfigService', () => {
     capacityContPerDay: mockDecimal(1.3),
     daysPerContPhuocAn: 4,
     materialEarliestArrivalDays: 4,
+    finishedMaterialEarliestArrivalDays: 6,
     floorPublicUrl: null,
     floorAllowedIps: [],
     lsxPrefixes: [],
@@ -618,6 +619,7 @@ describe('SystemConfigService', () => {
         daysPerContPhuocAn: 4,
         // Phần A – Đợt 4 (YC6)
         materialEarliestArrivalDays: 4,
+        finishedMaterialEarliestArrivalDays: 6,
       });
       expect(prisma.systemConfig.findUnique).toHaveBeenCalledWith({ where: { id: 1 } });
       // Phần A – Đợt 2: tiền tố số LSX cho ô chọn tiền tố (mọi người đăng nhập đọc được).

@@ -158,6 +158,7 @@ export class SystemConfigService {
       capacityContPerDay: config.capacityContPerDay.toNumber(),
       daysPerContPhuocAn: config.daysPerContPhuocAn,
       materialEarliestArrivalDays: config.materialEarliestArrivalDays, // Phần A – Đợt 4
+      finishedMaterialEarliestArrivalDays: config.finishedMaterialEarliestArrivalDays,
     });
   }
 

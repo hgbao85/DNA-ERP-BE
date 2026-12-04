@@ -9,6 +9,7 @@ import { WarehouseTransfersModule } from '../warehouse-transfers/warehouse-trans
 import { CutAllocationFollowUpService } from './cut-allocation-follow-up.service';
 import { CutAllocationService } from './cut-allocation.service';
 import { CutMachineStatsService } from './cut-machine-stats.service';
+import { KcsPhoiStatsService } from './kcs-phoi-stats.service';
 import { FloorAdminService } from './floor-admin.service';
 import { FloorAlertsService } from './floor-alerts.service';
 import { FloorController } from './floor.controller';
@@ -37,6 +38,7 @@ import { FloorStatsService } from './floor-stats.service';
     CutAllocationService,
     CutAllocationFollowUpService,
     CutMachineStatsService,
+    KcsPhoiStatsService,
     FloorScanService,
     FloorStageService,
     FloorReviewService,

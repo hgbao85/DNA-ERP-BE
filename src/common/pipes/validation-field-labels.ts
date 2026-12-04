@@ -283,6 +283,7 @@ export const FIELD_LABELS: Record<string, string> = {
   capacityContPerDay: 'năng lực container mỗi ngày',
   daysPerContPhuocAn: 'số ngày cho một container (Phước An)',
   materialEarliestArrivalDays: 'số ngày vật tư về sớm nhất',
+  finishedMaterialEarliestArrivalDays: 'số ngày vật tư còn lại về sớm nhất',
   // Mua hàng / nhận hàng / kho
   unitRateQty: 'số lượng theo đơn vị quy đổi',
   supplierUnitQty: 'số lượng theo đơn vị nhà cung cấp',
