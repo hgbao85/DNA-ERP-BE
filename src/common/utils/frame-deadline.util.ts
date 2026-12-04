@@ -53,9 +53,9 @@ export interface PurchaseDeadlineItem extends FrameDeadlineItem {
 
 /** Một ngày lịch (VN không có giờ mùa hè nên trừ đúng 24 giờ là đủ). */
 const DAY_MS = 86_400_000;
-/** Phần A – Đợt 4 (V4-3): vật tư khung phải về trước ngày bắt đầu Phôi 1 ngày; vật tư còn lại trước ngày bắt đầu Đóng gói 7 ngày. */
+/** Phần A – Đợt 4 (V4-3): vật tư khung phải về trước ngày bắt đầu Phôi 1 ngày; vật tư còn lại trước ngày bắt đầu Đóng gói 1 ngày. */
 export const FRAME_MATERIAL_LEAD_DAYS = 1;
-export const FINISHED_MATERIAL_LEAD_DAYS = 7;
+export const FINISHED_MATERIAL_LEAD_DAYS = 1;
 
 const minusDays = (d: Date, n: number) => new Date(d.getTime() - n * DAY_MS);
 
@@ -64,7 +64,7 @@ const minusDays = (d: Date, n: number) => new Date(d.getTime() - n * DAY_MS);
  * về" để các màn không nói các ngày khác nhau (test thật 32.27, phần D của 32.5). Chỉ dùng ngày ĐÃ LƯU hoặc suy từ ngày bắt đầu đã lưu
  * (Phần A – Đợt 4, V4-3: lệnh chưa có hạn mua riêng thì lấy trước mốc bắt đầu, không đợi rơi về hạn Khung / Đóng gói):
  *  - VT khung & đan: hạn Mua VT khung → (ngày bắt đầu Phôi − 1) → hạn Khung → hạn PI;
- *  - VT còn lại: hạn Mua VT còn lại → (ngày bắt đầu Đóng gói − 7) → hạn Đóng gói → hạn PI.
+ *  - VT còn lại: hạn Mua VT còn lại → (ngày bắt đầu Đóng gói − 1) → hạn Đóng gói → hạn PI.
  * `frameDeadlineOf` KHÔNG đổi (xếp cắt / luật gộp vẫn dùng bản cũ).
  */
 export function purchaseDeadlineOf(

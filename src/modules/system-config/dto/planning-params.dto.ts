@@ -18,6 +18,8 @@ export class PlanningParamsDto {
   // Phần A – Đợt 4 (YC6)
   /** Số ngày vật tư được về sớm nhất trước hạn chót (N) - FE màn "Vật tư cần về". */
   @Expose() @ApiProperty() materialEarliestArrivalDays!: number;
+  /** Số ngày vật tư còn lại (đóng gói…) được về sớm nhất trước hạn chót - mặc định 6. */
+  @Expose() @ApiProperty() finishedMaterialEarliestArrivalDays!: number;
 
   constructor(partial: Partial<PlanningParamsDto>) {
     Object.assign(this, partial);

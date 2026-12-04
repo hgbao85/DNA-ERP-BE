@@ -29,7 +29,7 @@ export class UpdateProductionInvoiceItemDto {
 
   @ApiPropertyOptional({
     description:
-      '"Mua VT còn lại" - hạn chót vật tư thành phẩm về kho (đề xuất = Đóng gói − 7, 2026-10-27).',
+      '"Mua VT còn lại" - hạn chót vật tư thành phẩm về kho (đề xuất = Bắt đầu đóng gói − 1, 04/12/2026).',
   })
   @IsOptional()
   @IsDateString()

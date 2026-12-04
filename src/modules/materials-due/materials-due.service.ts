@@ -28,6 +28,8 @@ import type {
 
 /** Mặc định N khi SystemConfig chưa có dòng (DB chưa seed). */
 export const DEFAULT_EARLIEST_ARRIVAL_DAYS = 4;
+/** Mặc định cửa sổ được về của vật tư còn lại (đóng gói…): về từ trước ngày bắt đầu Đóng gói 7 ngày = hạn chót − 6. */
+export const DEFAULT_FINISHED_EARLIEST_ARRIVAL_DAYS = 6;
 /** Thời gian nhớ tạm kết quả tính TOÀN BỘ dòng - badge gọi 30–120 s/người nên không tính lại mỗi lần. */
 export const CACHE_TTL_MS = 60_000;
 const SYSTEM_CONFIG_ID = 1;
@@ -65,12 +67,18 @@ interface ViewerScope {
 
 /**
  * Phần A – Đợt 4 (YC6): "Vật tư cần về" - dòng đề xuất mua chưa về đủ SỐ CHỐT MUA của các lệnh đang chạy, kèm hạn chót vật tư
- * (hạn SKU sớm nhất) và ngày được về sớm nhất (hạn chót − N). Hợp đồng dữ liệu: materials-due.types.ts (4 quyết định của Sếp 05/11).
+ * (hạn SKU sớm nhất) và ngày được về sớm nhất (hạn chót − N, N theo nhóm vật tư). Hợp đồng dữ liệu: materials-due.types.ts (4 quyết định của Sếp 05/11).
  * Chỉ đọc. Tập "đang chạy" cùng filter với Bảng mốc; luật dây/nệm riêng dùng chung `purchaseLineMatcher`.
  */
 @Injectable()
 export class MaterialsDueService {
-  private cache: { day: string; at: number; rows: MaterialsDueRow[]; n: number } | null = null;
+  private cache: {
+    day: string;
+    at: number;
+    rows: MaterialsDueRow[];
+    n: number;
+    nf: number;
+  } | null = null;
 
   constructor(@Inject(PRISMA_SERVICE) private readonly prisma: PrismaServiceType) {}
 
@@ -88,7 +96,7 @@ export class MaterialsDueService {
       }
       date = query.date;
     }
-    const { rows, n, today } = await this.loadAll(now, true);
+    const { rows, n, nf, today } = await this.loadAll(now, true);
     const viewer = this.viewerScope(user, query.scope);
     const warehouseScopeName = viewer.warehouseScope
       ? await this.warehouseNameOf(viewer.warehouseScope)
@@ -131,6 +139,7 @@ export class MaterialsDueService {
     return {
       today,
       earliestArrivalDays: n,
+      finishedEarliestArrivalDays: nf,
       view,
       date,
       scope: viewer.scope,
@@ -207,28 +216,36 @@ export class MaterialsDueService {
   private async loadAll(
     now: Date,
     fresh: boolean,
-  ): Promise<{ rows: MaterialsDueRow[]; n: number; today: string }> {
+  ): Promise<{ rows: MaterialsDueRow[]; n: number; nf: number; today: string }> {
     const today = vnDayKey(now);
     const c = this.cache;
     const age = c ? now.getTime() - c.at : -1;
     if (!fresh && c && c.day === today && age >= 0 && age < CACHE_TTL_MS) {
-      return { rows: c.rows, n: c.n, today };
+      return { rows: c.rows, n: c.n, nf: c.nf, today };
     }
-    const n = await this.readEarliestArrivalDays();
-    const rows = await this.compute(today, n);
-    this.cache = { day: today, at: now.getTime(), rows, n };
-    return { rows, n, today };
+    const { n, nf } = await this.readEarliestArrivalDays();
+    const rows = await this.compute(today, n, nf);
+    this.cache = { day: today, at: now.getTime(), rows, n, nf };
+    return { rows, n, nf, today };
   }
 
-  private async readEarliestArrivalDays(): Promise<number> {
+  /** n = cửa sổ được về của VT khung & đan; nf = của VT còn lại. */
+  private async readEarliestArrivalDays(): Promise<{ n: number; nf: number }> {
     const cfg = await this.prisma.systemConfig.findUnique({
       where: { id: SYSTEM_CONFIG_ID },
-      select: { materialEarliestArrivalDays: true },
+      select: { materialEarliestArrivalDays: true, finishedMaterialEarliestArrivalDays: true },
     });
-    return cfg?.materialEarliestArrivalDays ?? DEFAULT_EARLIEST_ARRIVAL_DAYS;
+    return {
+      n: cfg?.materialEarliestArrivalDays ?? DEFAULT_EARLIEST_ARRIVAL_DAYS,
+      nf: cfg?.finishedMaterialEarliestArrivalDays ?? DEFAULT_FINISHED_EARLIEST_ARRIVAL_DAYS,
+    };
   }
 
-  private async compute(today: string, n: number): Promise<MaterialsDueRow[]> {
+  private async compute(
+    today: string,
+    nFrame: number,
+    nFinished: number,
+  ): Promise<MaterialsDueRow[]> {
     // 1. Dòng mua còn mở, thuộc PI (lọc status theo chỉ mục) - chỉ lấy đúng cột cần, 1 truy vấn cho cả danh sách.
     const lines = await this.prisma.purchaseProposalItem.findMany({
       where: {
@@ -372,7 +389,9 @@ export class MaterialsDueService {
       );
 
       const deadline = skus[0].deadline; // đã xếp: hạn sớm nhất đứng đầu, null cuối
-      const earliestArrival = deadline ? addDays(deadline, -n) : null;
+      const earliestArrival = deadline
+        ? addDays(deadline, -(group === 'FINISHED' ? nFinished : nFrame))
+        : null;
       const daysLeft = deadline ? daysBetween(today, deadline) : null;
       const state: MaterialsDueState =
         deadline === null

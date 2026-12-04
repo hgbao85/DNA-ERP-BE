@@ -13,6 +13,10 @@ import {
 import { addDays } from '../../common/utils/timeline-suggest.util';
 import type { DailyOutputAlert } from '../production-capacity/production-capacity.types';
 import type { PieceSyncBoard, PieceSyncRow } from '../piece-sync-board/piece-sync-board.types';
+import type {
+  MaterialsShortageResponse,
+  MaterialsShortageRow,
+} from '../materials-shortage/materials-shortage.types';
 import { DailyJobsService, vnHour } from './daily-jobs.service';
 
 const cell = (
@@ -142,6 +146,40 @@ const pieceBoardOf = (rows: PieceSyncRow[], failedSources: string[] = []): Piece
   rows,
 });
 
+const shortRow = (over: Partial<MaterialsShortageRow> = {}): MaterialsShortageRow => ({
+  key: '500|0|',
+  materialId: '500',
+  code: 'SAT-01',
+  name: 'Sắt hộp',
+  unit: 'kg',
+  stockLengthMm: null,
+  spec: null,
+  groupName: null,
+  onHand: 0,
+  incomingOrdered: 0,
+  incomingNotOrdered: 0,
+  demandInHorizon: 10,
+  firstShortDay: '2026-10-31',
+  shortQty: 10,
+  overdueOrdered: 0,
+  timeline: [],
+  lenhs: [],
+  ...over,
+});
+const shortageOf = (rows: MaterialsShortageRow[]): MaterialsShortageResponse => ({
+  today: '2026-10-29',
+  horizonDays: 14,
+  rows,
+  notes: [],
+});
+const lenhOf = (lenhCode: string, shortQty: number) => ({
+  lenhCode,
+  piId: lenhCode,
+  needDay: '2026-10-31',
+  needQty: 10,
+  shortQty,
+});
+
 describe('DailyJobsService', () => {
   // 08:00 sáng 29/10 giờ VN = 01:00 UTC.
   const MORNING = new Date('2026-10-29T01:00:00.000Z');
@@ -161,6 +199,7 @@ describe('DailyJobsService', () => {
   let bookingAlerts: { syncShortAlerts: jest.Mock };
   let materialsDue: { listAllRows: jest.Mock };
   let pieceSync: { getBoard: jest.Mock };
+  let shortage: { get: jest.Mock };
   let service: DailyJobsService;
 
   beforeEach(() => {
@@ -186,6 +225,7 @@ describe('DailyJobsService', () => {
     bookingAlerts = { syncShortAlerts: jest.fn().mockResolvedValue(undefined) };
     materialsDue = { listAllRows: jest.fn().mockResolvedValue({ rows: [], today: '2026-10-29' }) };
     pieceSync = { getBoard: jest.fn().mockResolvedValue(pieceBoardOf([])) };
+    shortage = { get: jest.fn().mockResolvedValue(shortageOf([])) };
     service = new DailyJobsService(
       prisma as never,
       dataHealth as never,
@@ -195,6 +235,7 @@ describe('DailyJobsService', () => {
       bookingAlerts as never,
       materialsDue as never,
       pieceSync as never,
+      shortage as never,
     );
   });
 
@@ -364,6 +405,7 @@ describe('DailyJobsService', () => {
         bookingAlerts as never,
         materialsDue as never,
         pieceSync as never,
+        shortage as never,
       );
       prisma.notification.findMany.mockResolvedValue([
         { dedupeKey: 'MORNING_PHOI_WAITING_DIGEST:2026-10-29:p-all' },
@@ -1043,6 +1085,147 @@ describe('DailyJobsService', () => {
         entityType: 'PRODUCTION_INVOICE_ITEM',
         entityId: '9',
         types: ['DELIVERY_AT_RISK'],
+      });
+    });
+  });
+
+  describe('tin sáng vật tư sắp thiếu (03/12)', () => {
+    describe('shortageDigest', () => {
+      it('không có dòng thiếu -> null', () => {
+        expect(DailyJobsService.shortageDigest(shortageOf([]))).toBeNull();
+        expect(
+          DailyJobsService.shortageDigest(
+            shortageOf([shortRow({ firstShortDay: null, shortQty: 0 })]),
+          ),
+        ).toBeNull();
+      });
+
+      it('đếm dòng thiếu / dòng có hàng quá hạn; câu có quy cách, cây, quá hạn, mã lệnh', () => {
+        const r = DailyJobsService.shortageDigest(
+          shortageOf([
+            shortRow({
+              name: 'Sắt V',
+              spec: '30x30',
+              stockLengthMm: 6000,
+              shortQty: 1234.5,
+              overdueOrdered: 20,
+              firstShortDay: '2026-11-05',
+              unit: 'cây',
+              lenhs: [lenhOf('L1', 5), lenhOf('L2', 0), lenhOf('L1', 3)],
+            }),
+            shortRow({ firstShortDay: null, shortQty: 0 }),
+            shortRow({ name: 'Bìa', unit: 'tờ', shortQty: 3 }),
+          ]),
+        )!;
+        expect(r).toMatchObject({ shortCount: 2, overdueOrderedCount: 1, horizonDays: 14 });
+        expect(r.lines).toBe(
+          'Sắt V 30x30 (cây 6000): thiếu 1.234,5 cây từ 05/11 (20 cây đã đặt, quá hạn nhập chưa về) · L1' +
+            '; Bìa: thiếu 3 tờ từ 31/10.',
+        );
+      });
+
+      it('tối đa 3 mã lệnh mỗi câu, dư thì " +N lệnh"', () => {
+        const r = DailyJobsService.shortageDigest(
+          shortageOf([shortRow({ lenhs: ['A', 'B', 'C', 'D', 'E'].map((c) => lenhOf(c, 1)) })]),
+        )!;
+        expect(r.lines).toBe('Sắt hộp: thiếu 10 kg từ 31/10 · A, B, C +2 lệnh.');
+      });
+
+      it('tối đa 5 câu, dư thì "; +N dòng khác"', () => {
+        const rows = Array.from({ length: 7 }, (_, i) => shortRow({ name: `V${i + 1}` }));
+        const r = DailyJobsService.shortageDigest(shortageOf(rows))!;
+        expect(r.shortCount).toBe(7);
+        expect(r.lines).toBe(
+          [1, 2, 3, 4, 5].map((n) => `V${n}: thiếu 10 kg từ 31/10`).join('; ') + '; +2 dòng khác.',
+        );
+      });
+    });
+
+    describe('sendShortageDigestIfDue', () => {
+      const emits = () =>
+        notifications.emit.mock.calls.filter(
+          (c: unknown[]) => c[0] === 'MORNING_SHORTAGE_DIGEST',
+        ) as [string, { dedupeKey: string; entityId: string; params: Record<string, unknown> }][];
+      const failedEmits = () =>
+        notifications.emit.mock.calls.filter(
+          (c: unknown[]) => c[0] === 'MORNING_SHORTAGE_DIGEST_FAILED',
+        ) as [string, { dedupeKey: string; params: { reason: string } }][];
+
+      it('trước 07:00 giờ VN: không làm gì', async () => {
+        await service.sendShortageDigestIfDue(EARLY);
+        expect(shortage.get).not.toHaveBeenCalled();
+        expect(notifications.emit).not.toHaveBeenCalled();
+        expect(notifications.resolve).not.toHaveBeenCalled();
+      });
+
+      it('lần đầu trong ngày: đóng tin cũ, tải 14 ngày, có dòng thiếu thì gửi đúng dedupeKey', async () => {
+        shortage.get.mockResolvedValue(shortageOf([shortRow({ overdueOrdered: 4 })]));
+        await service.sendShortageDigestIfDue(MORNING);
+        expect(notifications.resolve).toHaveBeenCalledWith({
+          entityType: 'MORNING_DIGEST',
+          entityId: 'shortage',
+          types: ['MORNING_SHORTAGE_DIGEST'],
+        });
+        expect(shortage.get).toHaveBeenCalledWith(14, MORNING);
+        expect(emits()).toHaveLength(1);
+        expect(emits()[0][1]).toMatchObject({
+          entityId: 'shortage',
+          dedupeKey: 'MORNING_SHORTAGE_DIGEST:2026-10-29',
+          params: { shortCount: 1, overdueOrderedCount: 1, horizonDays: 14 },
+        });
+      });
+
+      it('không có dòng thiếu: không gửi', async () => {
+        await service.sendShortageDigestIfDue(MORNING);
+        expect(shortage.get).toHaveBeenCalled();
+        expect(emits()).toHaveLength(0);
+      });
+
+      it('đã có thông báo hôm nay trong DB: không gửi thêm', async () => {
+        prisma.notification.findFirst.mockResolvedValue({ id: 'n1' });
+        prisma.notification.findMany.mockResolvedValue([
+          { dedupeKey: 'MORNING_SHORTAGE_DIGEST:2026-10-29' },
+        ]);
+        shortage.get.mockResolvedValue(shortageOf([shortRow()]));
+        await service.sendShortageDigestIfDue(MORNING);
+        expect(emits()).toHaveLength(0);
+      });
+
+      it('gọi lần 2 cùng ngày sau khi xong: không gọi nguồn nữa', async () => {
+        shortage.get.mockResolvedValue(shortageOf([shortRow()]));
+        await service.sendShortageDigestIfDue(MORNING);
+        await service.sendShortageDigestIfDue(new Date(MORNING.getTime() + 3 * 3_600_000));
+        expect(shortage.get).toHaveBeenCalledTimes(1);
+        expect(emits()).toHaveLength(1);
+      });
+
+      it('nguồn lỗi: báo Admin, ném lại; trong 60 phút không chạy lại, sau 60 phút chạy lại', async () => {
+        shortage.get.mockRejectedValue(new Error('db sập'));
+        await expect(service.sendShortageDigestIfDue(MORNING)).rejects.toThrow('db sập');
+        expect(failedEmits()).toHaveLength(1);
+        expect(failedEmits()[0][1]).toMatchObject({
+          dedupeKey: 'MORNING_SHORTAGE_DIGEST_FAILED:2026-10-29',
+          params: { reason: 'db sập' },
+        });
+
+        shortage.get.mockClear();
+        await service.sendShortageDigestIfDue(new Date(MORNING.getTime() + 30 * 60_000));
+        expect(shortage.get).not.toHaveBeenCalled();
+
+        shortage.get.mockResolvedValue(shortageOf([shortRow()]));
+        await service.sendShortageDigestIfDue(new Date(MORNING.getTime() + 61 * 60_000));
+        expect(shortage.get).toHaveBeenCalledTimes(1);
+        expect(emits()).toHaveLength(1);
+      });
+
+      it('thành công: đóng thông báo lỗi còn mở', async () => {
+        await service.sendShortageDigestIfDue(MORNING);
+        expect(notifications.resolve).toHaveBeenCalledWith({
+          entityType: 'MORNING_DIGEST',
+          entityId: 'shortage-failed',
+          types: ['MORNING_SHORTAGE_DIGEST_FAILED'],
+        });
+        expect(failedEmits()).toHaveLength(0);
       });
     });
   });

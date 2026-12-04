@@ -478,4 +478,15 @@ export class UpdateSystemConfigDto {
   @Min(0)
   @Max(30)
   materialEarliestArrivalDays?: number;
+
+  @ApiPropertyOptional({
+    example: 6,
+    description:
+      'Số ngày vật tư còn lại (đóng gói…) được về sớm nhất trước hạn chót (mặc định 6, tức về từ trước ngày bắt đầu Đóng gói 7 ngày; 0 = chỉ ngày hạn chót). Số nguyên 0-30.',
+  })
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  @Max(30)
+  finishedMaterialEarliestArrivalDays?: number;
 }

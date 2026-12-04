@@ -183,6 +183,20 @@ describe('UpdateSystemConfigDto - máy cắt', () => {
   });
 
   // Phần A – Đợt 4 (YC6)
+  it('finishedMaterialEarliestArrivalDays là số nguyên 0-30', async () => {
+    expect(await errorsOn({ finishedMaterialEarliestArrivalDays: 6 })).toEqual([]);
+    expect(await errorsOn({ finishedMaterialEarliestArrivalDays: 30 })).toEqual([]);
+    expect(await errorsOn({ finishedMaterialEarliestArrivalDays: -1 })).toContain(
+      'finishedMaterialEarliestArrivalDays',
+    );
+    expect(await errorsOn({ finishedMaterialEarliestArrivalDays: 31 })).toContain(
+      'finishedMaterialEarliestArrivalDays',
+    );
+    expect(await errorsOn({ finishedMaterialEarliestArrivalDays: 2.5 })).toContain(
+      'finishedMaterialEarliestArrivalDays',
+    );
+  });
+
   it('materialEarliestArrivalDays là số nguyên 0-30', async () => {
     expect(await errorsOn({ materialEarliestArrivalDays: 4 })).toEqual([]);
     expect(await errorsOn({ materialEarliestArrivalDays: 0 })).toEqual([]);

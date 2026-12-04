@@ -94,6 +94,8 @@ export class SystemConfigResponseDto {
   // Phần A – Đợt 4 (YC6)
   /** Số ngày vật tư được về sớm nhất trước hạn chót - mặc định 4. */
   @Expose() @ApiProperty() materialEarliestArrivalDays!: number;
+  /** Như trên nhưng cho vật tư còn lại (đóng gói…) - mặc định 6. */
+  @Expose() @ApiProperty() finishedMaterialEarliestArrivalDays!: number;
 
   @Expose() @ApiProperty() updatedAt!: Date;
 

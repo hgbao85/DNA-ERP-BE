@@ -144,7 +144,12 @@ describe('MaterialsDueService (Phần A – Đợt 4, YC6)', () => {
         findMany: jest.fn().mockResolvedValue([]),
         findFirst: jest.fn().mockResolvedValue({ name: 'Kho Vật tư TP' }),
       },
-      systemConfig: { findUnique: jest.fn().mockResolvedValue({ materialEarliestArrivalDays: 4 }) },
+      systemConfig: {
+        findUnique: jest.fn().mockResolvedValue({
+          materialEarliestArrivalDays: 4,
+          finishedMaterialEarliestArrivalDays: 6,
+        }),
+      },
     };
     service = new MaterialsDueService(prisma as never);
   });
@@ -201,7 +206,39 @@ describe('MaterialsDueService (Phần A – Đợt 4, YC6)', () => {
       items = [item({ materialDeadline: plus(4) })];
       const r = await all();
       expect(r.earliestArrivalDays).toBe(4);
+      expect(r.finishedEarliestArrivalDays).toBe(6);
       expect(r.rows[0].state).toBe('IN_WINDOW');
+    });
+
+    it('VT còn lại dùng cửa sổ riêng (mặc định 6), VT khung dùng N = 4', async () => {
+      lines = [line({ id: 1 }), line({ id: 2, detailKind: 'PACKAGING', materialId: 501 })];
+      items = [item({ materialDeadline: plus(5), finishedMaterialDeadline: plus(5) })];
+      const rows = (await all()).rows;
+      // hạn chót +5: VT khung về từ +1 (chưa tới), VT còn lại về từ -1 (đã trong cửa sổ)
+      expect(rows.find((r) => r.group === 'FRAME')).toMatchObject({
+        state: 'UPCOMING',
+        earliestArrival: plus(1),
+      });
+      expect(rows.find((r) => r.group === 'FINISHED')).toMatchObject({
+        state: 'IN_WINDOW',
+        earliestArrival: plus(-1),
+      });
+    });
+
+    it('M (VT còn lại) đọc từ SystemConfig, không cố định 6 (QA 04/12)', async () => {
+      prisma.systemConfig.findUnique.mockResolvedValue({
+        materialEarliestArrivalDays: 4,
+        finishedMaterialEarliestArrivalDays: 2,
+      });
+      lines = [line({ id: 2, detailKind: 'PACKAGING', materialId: 501 })];
+      items = [item({ finishedMaterialDeadline: plus(3) })];
+      const r = await all();
+      expect(r.finishedEarliestArrivalDays).toBe(2);
+      // hạn chót +3, M = 2 -> về từ +1: chưa tới cửa sổ (M = 6 sẽ ra IN_WINDOW).
+      expect(r.rows.find((row) => row.group === 'FINISHED')).toMatchObject({
+        state: 'UPCOMING',
+        earliestArrival: plus(1),
+      });
     });
 
     it('response mang N từ SystemConfig', async () => {
@@ -300,7 +337,7 @@ describe('MaterialsDueService (Phần A – Đợt 4, YC6)', () => {
       expect(row.deadline).toBe(plus(9));
     });
 
-    it('chưa có hạn mua: dự phòng bắt đầu Phôi − 1 (FRAME) và bắt đầu Đóng gói − 7 (FINISHED)', async () => {
+    it('chưa có hạn mua: dự phòng bắt đầu Phôi − 1 (FRAME) và bắt đầu Đóng gói − 1 (FINISHED)', async () => {
       lines = [line({ id: 1 }), line({ id: 2, detailKind: 'PACKAGING', materialId: 501 })];
       items = [
         item({
@@ -312,7 +349,7 @@ describe('MaterialsDueService (Phần A – Đợt 4, YC6)', () => {
       ];
       const rows = (await all()).rows;
       expect(rows.find((r) => r.group === 'FRAME')!.deadline).toBe(plus(9));
-      expect(rows.find((r) => r.group === 'FINISHED')!.deadline).toBe(plus(13));
+      expect(rows.find((r) => r.group === 'FINISHED')!.deadline).toBe(plus(19));
     });
 
     it('PI không còn dòng SKU đang chạy nào (đã Kết thúc / huỷ -> DB không trả) -> bỏ dòng mua', async () => {

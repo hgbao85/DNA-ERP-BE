@@ -37,6 +37,8 @@ import { SystemConfigModule } from './modules/system-config/system-config.module
 import { DataHealthModule } from './modules/data-health/data-health.module';
 import { MilestoneBoardModule } from './modules/milestone-board/milestone-board.module';
 import { PieceSyncBoardModule } from './modules/piece-sync-board/piece-sync-board.module';
+// 03/12: thiếu vật tư cả xưởng theo ngày.
+import { MaterialsShortageModule } from './modules/materials-shortage/materials-shortage.module';
 import { DailyJobsModule } from './modules/daily-jobs/daily-jobs.module';
 import { MaterialGroupsModule } from './modules/material-groups/material-groups.module';
 import { SuppliersModule } from './modules/suppliers/suppliers.module';
@@ -151,6 +153,7 @@ import { RealtimeModule } from './realtime/realtime.module';
     DataHealthModule,
     MilestoneBoardModule,
     PieceSyncBoardModule,
+    MaterialsShortageModule,
     DailyJobsModule,
     MaterialGroupsModule,
     SuppliersModule,

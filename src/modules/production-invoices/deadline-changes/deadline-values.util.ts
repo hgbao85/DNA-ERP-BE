@@ -3,6 +3,7 @@
  * hiện tại của 1 dòng SKU thành `DeadlineValues`, so 2 bộ giá trị, nhãn mốc. Không truy cập DB.
  */
 import { vnDayKey } from '../../../common/utils/floor-stats.util';
+import { FINISHED_MATERIAL_LEAD_DAYS } from '../../../common/utils/frame-deadline.util';
 import {
   DEADLINE_FIELDS,
   DeadlineFieldChange,
@@ -117,6 +118,9 @@ export interface AutoShiftResult {
  * - Gõ lại đúng ngày cũ = dời 0 ngày → các mốc sau đứng yên (cách giữ hạn đóng gói khi dời Phôi: gõ lại ngày Đóng gói cũ).
  * - Mốc chưa có ngày thì không tự sinh; gõ ngày cho mốc chưa có ngày thì không làm dời mốc sau. 2 mốc Mua VT: chỉ ô gõ, không tự dời,
  *   không làm dời mốc khác (số ngày dời đi xuyên qua chúng).
+ * - Ngoại lệ (04/12/2026, người dùng chốt): lần sửa này làm mốc đóng gói SỚM hơn (vd dời sớm Nhập đan / Đóng gói) mà "Mua VT còn lại"
+ *   KHSX không đổi (không gõ, hoặc gõ đúng ngày cũ) nay MUỘN HƠN Bắt đầu đóng gói → tự kéo SỚM về Bắt đầu đóng gói − 1 (chưa có Bắt
+ *   đầu đóng gói: về ngày Đóng gói). Chỉ kéo sớm khi ngược thứ tự, không bao giờ đẩy muộn; KHSX vẫn sửa tay lại được.
  * Hàm thuần - FE chép y hệt ở `src/modules/pages/ProductionPlan/deadlineRules.ts`.
  */
 export function resolveAutoShift(old: DeadlineValues, explicit: DeadlineValues): AutoShiftResult {
@@ -137,6 +141,22 @@ export function resolveAutoShift(old: DeadlineValues, explicit: DeadlineValues):
       continue;
     }
     values[f.key] = prev;
+  }
+  const remaining = values.finishedMaterialDeadline;
+  const remainingTyped = explicit.finishedMaterialDeadline ?? null;
+  const remainingKept =
+    remainingTyped === null || remainingTyped === (old.finishedMaterialDeadline ?? null);
+  const packagingStart = values['stage.PACKAGING_START'];
+  const before = packagingStart ?? values['stage.PACKAGING'];
+  const oldBefore = old['stage.PACKAGING_START'] ?? old['stage.PACKAGING'] ?? null;
+  // Chỉ khi lần sửa này làm mốc đóng gói SỚM hơn (dữ liệu cũ vốn đã ngược thứ tự mà không ai dời gì thì không tự đổi).
+  const packagingMovedEarlier = before !== null && oldBefore !== null && before < oldBefore;
+  if (remaining !== null && remainingKept && packagingMovedEarlier && remaining > before) {
+    values.finishedMaterialDeadline =
+      packagingStart !== null ? addDays(packagingStart, -FINISHED_MATERIAL_LEAD_DAYS) : before;
+    autoKeys.push('finishedMaterialDeadline');
+    const order = DEADLINE_FIELDS.map((f) => f.key);
+    autoKeys.sort((a, b) => order.indexOf(a) - order.indexOf(b));
   }
   return { values, autoKeys };
 }

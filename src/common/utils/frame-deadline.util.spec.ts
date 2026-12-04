@@ -81,14 +81,14 @@ describe('purchaseDeadlineOf (Phần A – Đợt 4, V4-3)', () => {
       expect(iso(purchaseDeadlineOf(it1, 'FINISHED'))).toBe(iso(d('2026-11-02')));
     });
 
-    it('chưa có hạn mua: ngày bắt đầu Đóng gói trừ 7 ngày', () => {
+    it('chưa có hạn mua: ngày bắt đầu Đóng gói trừ 1 ngày', () => {
       const it1 = item({
         stages: [
           [ProdItemStageType.PACKAGING_START, '2026-11-20'],
           [ProdItemStageType.PACKAGING, '2026-11-25'],
         ],
       });
-      expect(iso(purchaseDeadlineOf(it1, 'FINISHED'))).toBe(iso(d('2026-11-13')));
+      expect(iso(purchaseDeadlineOf(it1, 'FINISHED'))).toBe(iso(d('2026-11-19')));
     });
 
     it('không có Đóng gói bắt đầu: hạn Đóng gói, rồi hạn PI', () => {

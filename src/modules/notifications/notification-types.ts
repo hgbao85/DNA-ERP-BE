@@ -697,6 +697,24 @@ export interface PhoiDigestFailedNotificationParams {
   reason: string;
 }
 
+/** Tin sáng "vật tư sắp thiếu" (03/12) cho Mua hàng + Kế hoạch: các vật tư báo thiếu trong màn "Thiếu vật tư cả xưởng". 1 tin/ngày toàn hệ thống. */
+export interface MaterialsShortageDigestNotificationParams {
+  /** Số vật tư (dòng) sắp thiếu. */
+  shortCount: number;
+  /** Số vật tư thiếu mà có phần đã đặt, quá hạn nhập kho chưa về. */
+  overdueOrderedCount: number;
+  /** Số ngày nhìn trước. */
+  horizonDays: number;
+  /** Mỗi vật tư 1 câu (tối đa 5 câu), nối bằng "; ". */
+  lines: string;
+}
+
+/** Tin sáng vật tư sắp thiếu không gửi được (báo Admin, 1 thông báo/ngày). */
+export interface MaterialsShortageDigestFailedNotificationParams {
+  /** Lý do ngắn, tiếng Việt. */
+  reason: string;
+}
+
 /** Phần A – Đợt 4 (YC6, Sếp câu 1): có vật tư tới hạn chót / quá hạn chót mà chưa về đủ - báo KHSX + Sếp. 1 tin/ngày toàn hệ thống. */
 export interface MaterialsDeadlineAlertNotificationParams {
   /** Số dòng mua có hạn chót là hôm nay. */
@@ -2196,6 +2214,45 @@ const notificationTypeDefinitions = {
     link: () => ({ module: 'production', page: 'dong-bo-phoi-han' }),
     recipients: () => ({ roles: [DEFAULT_ROLES.ADMIN] }),
   } satisfies NotificationTypeDef<PhoiDigestFailedNotificationParams>,
+
+  /** Tin sáng 7h "vật tư sắp thiếu" (03/12) cho Kế hoạch + Mua hàng, lấy từ màn "Thiếu vật tư cả xưởng". 1 tin/ngày toàn hệ thống. */
+  MORNING_SHORTAGE_DIGEST: {
+    category: 'INFO',
+    severity: 'WARNING',
+    entityType: 'MORNING_DIGEST',
+    title: (p: MaterialsShortageDigestNotificationParams) =>
+      `Vật tư sắp thiếu trong ${p.horizonDays} ngày: ${p.shortCount} vật tư` +
+      (p.overdueOrderedCount > 0
+        ? `, ${p.overdueOrderedCount} vật tư đã đặt quá hạn nhập kho`
+        : ''),
+    message: (p: MaterialsShortageDigestNotificationParams) => p.lines,
+    link: () => ({
+      module: 'production_plan',
+      page: 'vat-tu-can-ve',
+      params: { tab: 'short' },
+      alternatives: [{ module: 'purchasing', page: 'vat-tu-can-ve', params: { tab: 'short' } }],
+    }),
+    recipients: (): RecipientCriteria => ({
+      roles: [BUSINESS_ROLES.PRODUCTION_PLANNER, BUSINESS_ROLES.PURCHASER],
+    }),
+  } satisfies NotificationTypeDef<MaterialsShortageDigestNotificationParams>,
+
+  /** Tin sáng vật tư sắp thiếu không gửi được - báo Admin, 1 thông báo/ngày, tự đóng khi tin gửi được. Máy tự thử lại mỗi giờ. */
+  MORNING_SHORTAGE_DIGEST_FAILED: {
+    category: 'ACTION_REQUIRED',
+    severity: 'WARNING',
+    entityType: 'MORNING_DIGEST',
+    title: () => 'Tin sáng vật tư sắp thiếu chưa gửi được',
+    message: (p: MaterialsShortageDigestFailedNotificationParams) =>
+      `Tin sáng vật tư sắp thiếu hôm nay chưa gửi được: ${p.reason}. Máy tự thử lại mỗi giờ.`,
+    link: () => ({
+      module: 'production_plan',
+      page: 'vat-tu-can-ve',
+      params: { tab: 'short' },
+      alternatives: [{ module: 'purchasing', page: 'vat-tu-can-ve', params: { tab: 'short' } }],
+    }),
+    recipients: () => ({ roles: [DEFAULT_ROLES.ADMIN] }),
+  } satisfies NotificationTypeDef<MaterialsShortageDigestFailedNotificationParams>,
 
   /** Phần A – Đợt 4 (YC6, Sếp câu 1): tới hạn chót mà vật tư chưa về đủ → báo KHSX + Sếp. CRITICAL nên NotificationsService tự thêm
    *  Sếp. 1 tin/ngày (dedupeKey theo ngày), tự đóng khi mọi dòng đó đã về đủ hoặc sang ngày mới. */
