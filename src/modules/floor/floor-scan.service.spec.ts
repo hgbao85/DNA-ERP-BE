@@ -12,6 +12,7 @@ import { CutAllocationService } from './cut-allocation.service';
 import { FloorScanService } from './floor-scan.service';
 import type { FloorStageService } from './floor-stage.service';
 import type { AuthenticatedUser } from '../../common/interfaces/jwt-payload.interface';
+import type { PieceCapInfo, StageHandoverService } from '../stage-handover/stage-handover.service';
 
 const worker = (mfgRole: string): AuthenticatedUser => ({
   id: 'cn-1',
@@ -69,6 +70,7 @@ describe('FloorScanService', () => {
     steelIssue: { findMany: jest.Mock; groupBy: jest.Mock; findUnique: jest.Mock };
     productionInvoiceItem: { findMany: jest.Mock };
     floorReport: { findMany: jest.Mock };
+    bomPiece: { findMany: jest.Mock };
   };
   let steelIssues: {
     recordCutBatch: jest.Mock;
@@ -110,6 +112,7 @@ describe('FloorScanService', () => {
       // Mock tôn trọng điều kiện lọc (PI trong danh sách, có xưởng) để bắt lỗi truy vấn sai PI.
       productionInvoiceItem: { findMany: jest.fn().mockImplementation(filterPiItems) },
       floorReport: { findMany: jest.fn().mockResolvedValue([]) },
+      bomPiece: { findMany: jest.fn().mockResolvedValue([]) },
     };
     steelIssues = {
       recordCutBatch: jest.fn().mockResolvedValue({ id: '52' }),
@@ -1213,6 +1216,128 @@ describe('FloorScanService', () => {
         },
       });
       expect(steelIssues.getPhoiProgress).not.toHaveBeenCalled();
+    });
+
+    // Chạy thử 04/12: bật pallet Sơn thì mảnh có đan chỉ báo Sơn qua quét tem pallet (assertNotPalletPiece chặn báo tay) -
+    // màn quét nhận cờ palletOnly để khoá ô nhập từ đầu. Cùng điều kiện: tổ Sơn + công tắc + isWoven theo ĐÚNG bản định mức của SKU.
+    describe('palletOnly - mảnh có đan ở tổ Sơn', () => {
+      const sonMachine = { ...laser, id: 3n, code: 'SON-01', stage: 'SON', kind: 'PIECE' };
+      // 2 SKU cùng lệnh, khác bản định mức: mảnh 73 có đan ở bản 9 (SKU 41), không đan ở bản 10 (SKU 42).
+      const orders = [
+        { ...order, id: 41n, bomRevisionId: 9n },
+        {
+          ...order,
+          id: 42n,
+          bomRevisionId: 10n,
+          mfgProduct: { name: 'Khung B', factoryCode: 'SKU-B' },
+        },
+      ];
+      const plan = (orderId: string) => ({
+        orderId,
+        items: [
+          { pieceId: '73', required: 10, plannedQty: 10, passedQty: 0, awaitingQcQty: 0 },
+          { pieceId: '74', required: 10, plannedQty: 10, passedQty: 0, awaitingQcQty: 0 },
+        ],
+      });
+      type PieceOut = {
+        pieceId: string;
+        palletOnly?: boolean;
+        maxNow: number;
+        handover?: { receivedLeft: number } | null;
+      };
+      const plansOf = async (svc: FloorScanService, stage = 'SON') => {
+        const res = (await svc.getContext('tok', worker(stage))) as unknown as {
+          pi: { piecePlans: Record<string, { items: PieceOut[] }> };
+        };
+        return res.pi.piecePlans;
+      };
+      const allItems = (plans: Record<string, { items: PieceOut[] }>) =>
+        Object.values(plans).flatMap((p) => p.items);
+      const savedFlag = process.env.PALLET_SON_ENABLED;
+
+      beforeEach(() => {
+        process.env.PALLET_SON_ENABLED = 'true';
+        prisma.workstation.findUnique.mockResolvedValue(sonMachine);
+        prisma.productionOrder.findMany.mockResolvedValue(orders);
+        productionBatches.getBatchPlanBatch.mockResolvedValue({
+          '41': plan('41'),
+          '42': plan('42'),
+        });
+        prisma.bomPiece.findMany.mockResolvedValue([{ bomRevisionId: 9n, pieceId: 73n }]);
+      });
+      afterEach(() => {
+        if (savedFlag === undefined) delete process.env.PALLET_SON_ENABLED;
+        else process.env.PALLET_SON_ENABLED = savedFlag;
+      });
+
+      it('bật pallet Sơn: chỉ mảnh có đan theo bản định mức của SKU có palletOnly: true, số còn báo không đổi', async () => {
+        const plans = await plansOf(service);
+
+        expect(prisma.bomPiece.findMany).toHaveBeenCalledWith({
+          where: { bomRevisionId: { in: [9n, 10n] }, isWoven: true },
+          select: { bomRevisionId: true, pieceId: true },
+        });
+        expect(plans['41'].items[0]).toMatchObject({ pieceId: '73', palletOnly: true, maxNow: 10 });
+        expect(plans['41'].items[1]).not.toHaveProperty('palletOnly');
+        // Cùng mảnh 73 nhưng SKU 42 (bản 10) không đan -> báo tay như thường.
+        expect(plans['42'].items[0]).not.toHaveProperty('palletOnly');
+        expect(plans['42'].items[1]).not.toHaveProperty('palletOnly');
+      });
+
+      it('tắt công tắc pallet Sơn: không đọc định mức mảnh, không mảnh nào có palletOnly (màn như cũ)', async () => {
+        delete process.env.PALLET_SON_ENABLED;
+
+        const plans = await plansOf(service);
+
+        expect(prisma.bomPiece.findMany).not.toHaveBeenCalled();
+        for (const it of allItems(plans)) expect(it).not.toHaveProperty('palletOnly');
+      });
+
+      it('tổ Hàn (công tắc bật): mảnh có đan vẫn báo tay, không có palletOnly', async () => {
+        prisma.workstation.findUnique.mockResolvedValue({ ...sonMachine, stage: 'HAN' });
+
+        const plans = await plansOf(service, 'HAN');
+
+        expect(prisma.bomPiece.findMany).not.toHaveBeenCalled();
+        for (const it of allItems(plans)) expect(it).not.toHaveProperty('palletOnly');
+      });
+
+      it('bật cả giao nhận giữa tổ: palletOnly vẫn đi kèm, cạnh số đã nhận (handover)', async () => {
+        const cap: PieceCapInfo = {
+          mode: 'FRAME',
+          receivedQty: 4,
+          usedQty: 1,
+          receivedLeft: 3,
+          overrideQty: 0,
+        };
+        const stageHandover = {
+          receivedCapsForWorker: jest.fn().mockResolvedValue(
+            new Map<string, PieceCapInfo>([
+              ['41:73', cap],
+              ['41:74', cap],
+            ]),
+          ),
+        };
+        const withHandover = new FloorScanService(
+          prisma as unknown as PrismaServiceType,
+          steelIssues as unknown as SteelIssuesService,
+          productionBatches as unknown as ProductionBatchesService,
+          cutAllocation as unknown as CutAllocationService,
+          stages as unknown as FloorStageService,
+          stageHandover as unknown as StageHandoverService,
+        );
+
+        const plans = await plansOf(withHandover);
+
+        expect(plans['41'].items[0]).toMatchObject({
+          pieceId: '73',
+          palletOnly: true,
+          maxNow: 3,
+          handover: { receivedLeft: 3 },
+        });
+        expect(plans['41'].items[1]).not.toHaveProperty('palletOnly');
+        expect(plans['41'].items[1]).toMatchObject({ maxNow: 3, handover: { receivedLeft: 3 } });
+      });
     });
   });
 
