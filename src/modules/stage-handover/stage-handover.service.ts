@@ -1065,11 +1065,16 @@ export class StageHandoverService {
     const openingOf = new Map(
       openings.map((o) => [k2(o.productionOrderId, o.pieceId), o.qty.toNumber()]),
     );
+    // Chạy thử 04/12: khung đã giao Sơn bằng phiếu / phiếu chuyển thì không gợi ý đầu kỳ nữa (trước: gợi ý lại đúng số vừa giao).
+    const handedOf = await this.frameHandedToSon(this.prisma, orderIds);
     const pieceOf = new Map(pieces.map((p) => [p.id.toString(), p]));
     const orderOf = new Map(orders.map((o) => [o.id.toString(), o]));
     const out = [];
     for (const [k, r] of rowsOf) {
       if (r.cancelled || !r.needsHan || !r.needsSon || !(hanReported.get(k) ?? 0)) continue;
+      // (SKU, mảnh) đã đi luồng phiếu giao mà chưa nhập đầu kỳ -> không còn là hàng đầu kỳ, ẩn để thủ kho không nhập trùng.
+      const handed = handedOf.get(k) ?? 0;
+      if (handed > 0 && !openingOf.has(k)) continue;
       const o = orderOf.get(r.orderId.toString());
       const piId = o?.productionInvoiceItem.productionInvoiceId;
       const p = pieceOf.get(r.pieceId.toString());
@@ -1086,7 +1091,7 @@ export class StageHandoverService {
         hanReportedQty: hanReported.get(k) ?? 0,
         hanPassedQty: passed,
         sonReportedQty: son,
-        suggestedQty: Math.max(0, passed - son),
+        suggestedQty: Math.max(0, passed - son - handed),
         openingWaitingQty: openingOf.get(k) ?? null,
       });
     }
@@ -1153,6 +1158,32 @@ export class StageHandoverService {
       }
       this.assertScope(khoHan, user.warehouseScope, `Khung của lệnh ${pi.code}`);
     }
+    // Chạy thử 04/12: chặn nhập trùng với khung đã giao bằng phiếu, và không quá số Hàn đạt KCS − Sơn đã báo.
+    const key = `${orderId}:${pieceId}`;
+    const handed = (await this.frameHandedToSon(this.prisma, [orderId])).get(key) ?? 0;
+    if (handed > 0) {
+      throw new ConflictException(
+        `${pieceName} (SKU ${order.mfgProduct.factoryCode}) đã giao Sơn ${handed} bằng phiếu - không nhập đầu kỳ nữa (Sơn sẽ nhận gấp đôi)`,
+      );
+    }
+    const batchSums = await this.prisma.productionBatch.groupBy({
+      by: ['stage', 'status'],
+      where: { productionOrderId: orderId, pieceId, stage: { in: [MfgStage.HAN, MfgStage.SON] } },
+      _sum: { reportedQty: true },
+    });
+    let hanPassed = 0;
+    let sonReported = 0;
+    for (const b of batchSums) {
+      const q = b._sum.reportedQty ?? 0;
+      if (b.stage === MfgStage.SON) sonReported += q;
+      else if (b.status === ProductionBatchStatus.QC_DONE) hanPassed += q;
+    }
+    const maxQty = Math.max(0, hanPassed - sonReported);
+    if (dto.qty > maxQty) {
+      throw new BadRequestException(
+        `${pieceName} (SKU ${order.mfgProduct.factoryCode}): Hàn đạt KCS ${hanPassed}, Sơn đã báo ${sonReported} - khung chờ Sơn tối đa ${maxQty}, bạn nhập ${dto.qty}`,
+      );
+    }
     const khoSon = await requireStageWarehouseOfPi(this.prisma, piId, MfgStage.SON);
     const opening = await this.prisma.warehouse.findUnique({
       where: { code: 'OPENING_BALANCE' },
@@ -1198,6 +1229,39 @@ export class StageHandoverService {
       }
       throw error;
     }
+  }
+
+  /**
+   * Khung (SKU, mảnh) đã sang Sơn theo luồng mới: dòng phiếu giao khung chờ ký hoặc đã xuất + phiếu chuyển kho vào kho Sơn đã xác nhận.
+   * Khoá `${SKU}:${mảnh}`.
+   */
+  private async frameHandedToSon(db: Db, orderIds: bigint[]): Promise<Map<string, number>> {
+    const out = new Map<string, number>();
+    if (orderIds.length === 0) return out;
+    const [lines, transfers] = await Promise.all([
+      db.issueSlipLine.findMany({
+        where: {
+          kind: IssueSlipLineKind.FRAME_HANDOVER,
+          productionOrderId: { in: orderIds },
+          slip: { status: { in: [IssueSlipStatus.DRAFT, IssueSlipStatus.ISSUED] } },
+        },
+        select: { productionOrderId: true, pieceId: true, qty: true },
+      }),
+      db.warehouseTransferPieceItem.findMany({
+        where: {
+          productionOrderId: { in: orderIds },
+          transfer: { status: TransferStatus.CONFIRMED, toWarehouse: { kind: WarehouseKind.SON } },
+        },
+        select: { productionOrderId: true, pieceId: true, quantity: true },
+      }),
+    ]);
+    const add = (o: bigint | null, p: bigint | null, q: number) => {
+      const k = `${o}:${p}`;
+      out.set(k, round4((out.get(k) ?? 0) + q));
+    };
+    for (const l of lines) add(l.productionOrderId, l.pieceId, l.qty.toNumber());
+    for (const t of transfers) add(t.productionOrderId, t.pieceId, t.quantity);
+    return out;
   }
 
   async listOverrides(productionInvoiceId: string) {

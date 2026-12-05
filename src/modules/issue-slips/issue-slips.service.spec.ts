@@ -329,16 +329,39 @@ describe('IssueSlipsService - phiếu xuất XK (Đợt 6, bản v8 YC4)', () =>
 
     it('sắt: số cây phải nguyên, thủ kho ngoài họ phoi-son-han không xuất được', async () => {
       await expect(
-        service.create({ lines: [{ ...dto.lines[0], qty: 2.5 }] }, 'kho-1', null),
+        service.create(
+          { recipientName: 'Tổ nhận', lines: [{ ...dto.lines[0], qty: 2.5 }] },
+          'kho-1',
+          null,
+        ),
       ).rejects.toThrow(BadRequestException);
-      await expect(service.create({ lines: [dto.lines[0]] }, 'kho-1', 'vat-tu-tp')).rejects.toThrow(
-        ForbiddenException,
-      );
+      await expect(
+        service.create({ recipientName: 'Tổ nhận', lines: [dto.lines[0]] }, 'kho-1', 'vat-tu-tp'),
+      ).rejects.toThrow(ForbiddenException);
+    });
+
+    it('chạy thử 04/12: thiếu người nhận (trống / chỉ dấu cách) -> 400, không cấp số', async () => {
+      for (const recipientName of [undefined, '   ']) {
+        await expect(
+          service.create(
+            {
+              recipientName,
+              lines: [{ kind: IssueSlipLineKind.SHARED, materialId: '50', qty: 2 }],
+            },
+            'kho-1',
+            null,
+          ),
+        ).rejects.toThrow('Nhập người nhận');
+      }
+      expect(prisma.$transaction).not.toHaveBeenCalled();
     });
 
     it('Đợt 7: thủ kho Hàn xuất "Dùng chung" vật tư kho mặc định kho Phôi (đá cắt đã chuyển sang) từ CHÍNH kho Hàn', async () => {
       await service.create(
-        { lines: [{ kind: IssueSlipLineKind.SHARED, materialId: '50', qty: 2 }] },
+        {
+          recipientName: 'Tổ nhận',
+          lines: [{ kind: IssueSlipLineKind.SHARED, materialId: '50', qty: 2 }],
+        },
         'kho-han',
         'phoi-son-han-han-pa',
       );
@@ -350,7 +373,10 @@ describe('IssueSlipsService - phiếu xuất XK (Đợt 6, bản v8 YC4)', () =>
 
     it('dòng "Dùng chung": không cần lệnh; sắt không được xuất dùng chung; kho khác phạm vi -> 403', async () => {
       await service.create(
-        { lines: [{ kind: IssueSlipLineKind.SHARED, materialId: '50', qty: 2 }] },
+        {
+          recipientName: 'Tổ nhận',
+          lines: [{ kind: IssueSlipLineKind.SHARED, materialId: '50', qty: 2 }],
+        },
         'kho-1',
         null,
       );
@@ -372,14 +398,20 @@ describe('IssueSlipsService - phiếu xuất XK (Đợt 6, bản v8 YC4)', () =>
       });
       await expect(
         service.create(
-          { lines: [{ kind: IssueSlipLineKind.SHARED, materialId: '33', qty: 2 }] },
+          {
+            recipientName: 'Tổ nhận',
+            lines: [{ kind: IssueSlipLineKind.SHARED, materialId: '33', qty: 2 }],
+          },
           'kho-1',
           null,
         ),
       ).rejects.toThrow('không xuất dùng chung');
       await expect(
         service.create(
-          { lines: [{ kind: IssueSlipLineKind.SHARED, materialId: '50', qty: 2 }] },
+          {
+            recipientName: 'Tổ nhận',
+            lines: [{ kind: IssueSlipLineKind.SHARED, materialId: '50', qty: 2 }],
+          },
           'kho-1',
           'vat-tu-tp',
         ),
@@ -752,6 +784,7 @@ describe('IssueSlipsService - phiếu xuất XK (Đợt 6, bản v8 YC4)', () =>
         await expect(
           service.create(
             {
+              recipientName: 'Tổ nhận',
               lines: [
                 {
                   kind: IssueSlipLineKind.CONSUMABLE,
@@ -1014,6 +1047,7 @@ describe('IssueSlipsService - phiếu xuất XK (Đợt 6, bản v8 YC4)', () =>
     it('tạo phiếu: kiểm từng dòng bằng lõi của từng luồng, ghi recipeId + vật tư đầu vào cho dòng công thức', async () => {
       await service.create(
         {
+          recipientName: 'Tổ nhận',
           lines: [
             {
               kind: IssueSlipLineKind.MATERIAL_YIELD,
@@ -1062,6 +1096,7 @@ describe('IssueSlipsService - phiếu xuất XK (Đợt 6, bản v8 YC4)', () =>
 
     it('lập phiếu đóng gói: kiểm tồn khả dụng ngay lúc lập; thiếu tồn thì không cấp số, không tạo phiếu (RPK.2)', async () => {
       const dto = {
+        recipientName: 'Tổ nhận',
         lines: [
           { kind: IssueSlipLineKind.PACKAGING, materialId: '20', productionOrderId: '70', qty: 8 },
         ],

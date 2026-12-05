@@ -207,6 +207,11 @@ describe('StageHandoverService - đầu kỳ ngày bật (câu 2, 28/11/2026)', 
         },
       });
       db.bomPiece.findUnique.mockResolvedValue({ needsHan: true, needsSon: true });
+      // Hàn đạt KCS 120, Sơn đã báo 20 -> khung chờ Sơn tối đa 100.
+      db.productionBatch.groupBy.mockResolvedValue([
+        { stage: 'HAN', status: 'QC_DONE', _sum: { reportedQty: 120 } },
+        { stage: 'SON', status: 'OPEN', _sum: { reportedQty: 20 } },
+      ]);
       db.$transaction.mockImplementation((fn: (tx: any) => unknown) => fn(db));
       db.stageHandoverOverride.create.mockResolvedValue({
         id: 5n,
@@ -246,6 +251,38 @@ describe('StageHandoverService - đầu kỳ ngày bật (câu 2, 28/11/2026)', 
       await expect(
         build(db).createOpeningWaiting(dto, { id: 'a', roles: ['ADMIN'], warehouseScope: null }),
       ).rejects.toBeInstanceOf(ConflictException);
+    });
+
+    it('đã giao Sơn bằng phiếu (chạy thử 04/12, GP-193) -> 409, không ghi sổ kho', async () => {
+      const db = setup();
+      db.issueSlipLine.findMany.mockResolvedValue([
+        { productionOrderId: 70n, pieceId: 8n, qty: dec(24) },
+      ]);
+      await expect(
+        build(db).createOpeningWaiting(dto, { id: 'a', roles: ['ADMIN'], warehouseScope: null }),
+      ).rejects.toBeInstanceOf(ConflictException);
+      expect(db.stageHandoverOverride.create).not.toHaveBeenCalled();
+    });
+
+    it('nhập quá Hàn đạt − Sơn đã báo -> 400', async () => {
+      const db = setup();
+      await expect(
+        build(db).createOpeningWaiting(
+          { ...dto, qty: 101 },
+          { id: 'a', roles: ['ADMIN'], warehouseScope: null },
+        ),
+      ).rejects.toBeInstanceOf(BadRequestException);
+      expect(db.stageHandoverOverride.create).not.toHaveBeenCalled();
+    });
+
+    it('nhập đúng trần -> ghi đầu kỳ', async () => {
+      const db = setup();
+      await build(db).createOpeningWaiting(dto, {
+        id: 'a',
+        roles: ['ADMIN'],
+        warehouseScope: null,
+      });
+      expect(db.stageHandoverOverride.create).toHaveBeenCalled();
     });
   });
 });

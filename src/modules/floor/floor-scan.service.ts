@@ -226,6 +226,28 @@ export class FloorScanService {
     }
   }
 
+  /** Khoá `${SKU}:${mảnh}` của các mảnh có đan (chỉ báo Sơn qua pallet) - cùng điều kiện assertNotPalletPiece. */
+  private async palletOnlyPieces(
+    stage: MfgStage,
+    orders: { id: bigint; bomRevisionId: bigint }[],
+  ): Promise<Set<string>> {
+    const out = new Set<string>();
+    if (stage !== MfgStage.SON || !isPalletSonEnabled() || orders.length === 0) return out;
+    const woven = await this.prisma.bomPiece.findMany({
+      where: {
+        bomRevisionId: { in: [...new Set(orders.map((o) => o.bomRevisionId))] },
+        isWoven: true,
+      },
+      select: { bomRevisionId: true, pieceId: true },
+    });
+    for (const o of orders) {
+      for (const bp of woven) {
+        if (bp.bomRevisionId === o.bomRevisionId) out.add(`${o.id}:${bp.pieceId}`);
+      }
+    }
+    return out;
+  }
+
   /** Công nhân Sơn vừa quét tem pallet: pallet + lệnh + mảnh + số. Tắt công tắc: { enabled: false }. */
   async palletView(palletToken: string, user: AuthenticatedUser) {
     if (user.mfgRole !== MfgStage.SON) {
@@ -713,6 +735,7 @@ export class FloorScanService {
           quantity: true,
           floorStage: true,
           status: true,
+          bomRevisionId: true,
           mfgProduct: { select: { name: true, factoryCode: true } },
         },
       }),
@@ -756,6 +779,8 @@ export class FloorScanService {
       const caps = this.stageHandover
         ? await this.stageHandover.receivedCapsForWorker(piId, ws.stage)
         : null;
+      // Chạy thử 04/12: mảnh có đan chỉ báo Sơn qua pallet (assertNotPalletPiece) - báo trước cho FE khoá ô nhập, khỏi bấm rồi mới bị chặn.
+      const palletOnly = await this.palletOnlyPieces(ws.stage, orders);
       const piecePlans = Object.fromEntries(
         Object.entries(plans).map(([orderId, plan]) => [
           orderId,
@@ -763,9 +788,13 @@ export class FloorScanService {
             ...plan,
             items: plan.items.map((it) => {
               const open = openQty.get(`${orderId}:${it.pieceId}`) ?? 0;
+              const pallet = palletOnly.has(`${orderId}:${it.pieceId}`)
+                ? { palletOnly: true as const }
+                : {};
               if (!caps) {
                 return {
                   ...it,
+                  ...pallet,
                   openQty: open,
                   maxNow: pieceMaxNow({ ...it, openQty: open }),
                 };
@@ -774,6 +803,7 @@ export class FloorScanService {
               const cap = caps.get(`${orderId}:${it.pieceId}`) ?? null;
               return {
                 ...it,
+                ...pallet,
                 openQty: open,
                 maxNow: pieceMaxNow({ ...it, openQty: open, receivedLeft: cap?.receivedLeft }),
                 handover: cap

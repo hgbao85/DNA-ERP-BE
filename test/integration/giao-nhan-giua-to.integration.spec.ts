@@ -229,7 +229,7 @@ describe('Giao nhận giữa tổ (integration, real Postgres)', () => {
       await seedPhoiOutput(w1, 5);
       await seedPhoiOutput(w2, 5);
       const slip = await slips.create(
-        { lines: [...segLines(w1, 2), ...segLines(w2, 3)] },
+        { recipientName: 'To nhan', lines: [...segLines(w1, 2), ...segLines(w2, 3)] },
         keeper,
         ws.phoiWhCode,
       );
@@ -246,7 +246,9 @@ describe('Giao nhận giữa tổ (integration, real Postgres)', () => {
       expect(e1).toBeInstanceOf(BadRequestException);
       expect(msg(e1)).toContain('còn giao được 0');
       await seedPhoiOutput(world, 10);
-      const e2 = await err(slips.create({ lines: segLines(world, 1) }, keeper, ws.hanWhCode));
+      const e2 = await err(
+        slips.create({ recipientName: 'To nhan', lines: segLines(world, 1) }, keeper, ws.hanWhCode),
+      );
       expect(msg(e2)).toContain(`bạn đang làm kho ${ws.hanWhCode}`);
     });
 
@@ -266,7 +268,7 @@ describe('Giao nhận giữa tổ (integration, real Postgres)', () => {
       // Trùng dòng trong 1 phiếu -> 400.
       const e3 = await err(
         slips.create(
-          { lines: [segLines(world, 1)[0], segLines(world, 1)[0]] },
+          { recipientName: 'To nhan', lines: [segLines(world, 1)[0], segLines(world, 1)[0]] },
           keeper,
           ws.phoiWhCode,
         ),
@@ -526,9 +528,17 @@ describe('Giao nhận giữa tổ (integration, real Postgres)', () => {
       });
       // Mảnh Hàn đạt KCS đã ở kho Hàn - giao ngay, không quá tồn mảnh của kho.
       expect(
-        msg(await err(slips.create({ lines: [frameLine(6)] }, keeper, ws.hanWhCode))),
+        msg(
+          await err(
+            slips.create({ recipientName: 'To nhan', lines: [frameLine(6)] }, keeper, ws.hanWhCode),
+          ),
+        ),
       ).toContain('còn giao được 5');
-      const slip = await slips.create({ lines: [frameLine(3)] }, keeper, ws.hanWhCode);
+      const slip = await slips.create(
+        { recipientName: 'To nhan', lines: [frameLine(3)] },
+        keeper,
+        ws.hanWhCode,
+      );
       expect(slip.lines[0].unit).toBe('mảnh');
       await confirm(slip.id, key('cf'), ws.hanWhCode);
       expect(await quant(ws.hanWhId, { pieceId: framePiece })).toBe(2);
