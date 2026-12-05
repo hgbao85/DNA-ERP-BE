@@ -597,6 +597,58 @@ describe('SalesOrdersService', () => {
 
   // Loại dây (mã SHT) / loại nệm Sales chọn cho từng dòng - phải nằm trong tick của định mức
   // ACTIVE (bom_option), được chép xuống PI item và khoá sau khi lệnh sản xuất đã duyệt.
+  describe('countReadyToShip - số ĐƠN có dòng sẵn sàng giao (badge Bán hàng)', () => {
+    const soItem = (id: bigint, orderId: bigint, productId: bigint, shippedQty = 0) => ({
+      id,
+      salesOrderId: orderId,
+      mfgProductId: productId,
+      totalQty: 10,
+      shippedQty,
+    });
+    const piPacking = (id: bigint, orderId: bigint, productId: bigint) => ({
+      id,
+      salesOrderId: orderId,
+      mfgProductId: productId,
+      salesOrderItemId: null,
+      productionInvoice: { salesOrderId: null },
+      productionOrder: { id: id + 1000n, quantity: 10, floorStage: 'ACTIVE' },
+    });
+
+    it('lọc dòng đã huỷ + đơn đã tắt/xoá ngay ở truy vấn', async () => {
+      prisma.salesOrderItem.findMany.mockResolvedValue([]);
+      expect(await service.countReadyToShip()).toBe(0);
+      expect(prisma.salesOrderItem.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { cancelledAt: null, salesOrder: { is: { isActive: true, deletedAt: null } } },
+        }),
+      );
+    });
+
+    it('đếm ĐƠN khác nhau: 2 dòng sẵn sàng cùng 1 đơn chỉ tính 1; dòng chưa tới đóng gói / đã giao hết không tính', async () => {
+      prisma.salesOrderItem.findMany.mockResolvedValue([
+        soItem(1n, 10n, 2n),
+        soItem(2n, 10n, 3n),
+        soItem(3n, 11n, 2n),
+        soItem(4n, 12n, 2n, 10),
+      ]);
+      prisma.productionInvoiceItem.findMany.mockResolvedValue([
+        piPacking(78n, 10n, 2n),
+        piPacking(79n, 10n, 3n),
+        // Đơn 11: lệnh chưa làm gì (MUA_HANG) - chưa tới Đóng gói.
+        {
+          ...piPacking(80n, 11n, 2n),
+          productionOrder: { id: 1080n, quantity: 10, floorStage: 'PENDING' },
+        },
+      ]);
+      prisma.packagingRecord.groupBy.mockResolvedValue([
+        { productionInvoiceItemId: 78n, _sum: { boxesPacked: 3 } },
+        { productionInvoiceItemId: 79n, _sum: { boxesPacked: 5 } },
+      ]);
+
+      expect(await service.countReadyToShip()).toBe(1);
+    });
+  });
+
   describe('piCodes - mã PI mà đơn đã được gộp vào', () => {
     const piItem = (over: Record<string, unknown>) => ({
       id: 78n,

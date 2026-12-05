@@ -12,6 +12,8 @@ export const MANUAL_RESOLVE_TYPES: readonly NotificationType[] = [
   'PO_CANCEL_REPLAN_KEPT',
   // 04/12/2026: lượt tính bị ngắt - có ca không còn gì để Tính lại (lệnh đổi hướng), cho đóng tay.
   'CUTTING_SOLVE_INTERRUPTED',
+  // 05/12/2026: việc đặt lại mốc tự đóng khi KHSX lưu mốc mới; có ca KHSX thấy không cần đổi mốc nữa thì đóng tay.
+  'PI_TIMELINE_NEEDS_REPLAN',
 ];
 
 export function isManualResolveType(type: string | null | undefined): boolean {

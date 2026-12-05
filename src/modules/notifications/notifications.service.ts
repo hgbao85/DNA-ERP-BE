@@ -125,6 +125,12 @@ export class NotificationsService {
     'PI_WORKSHOP_CHANGED',
     'PI_TIMELINE_NEEDS_REPLAN',
     'PI_CUTTING_RECHECK_REQUIRED',
+    // 05/12/2026: 5 loại duyệt / gửi lệnh (params cùng dạng `piCode` = mã PI).
+    'PI_SENT_TO_QLSX',
+    'PI_SENT_TO_BOSS',
+    'PI_APPROVED_BY_BOSS',
+    'PI_REJECTED_BY_QLSX',
+    'PI_REJECTED_BY_BOSS',
     // 04/12/2026: số mua sắt sai.
     'STEEL_OVER_ISSUED',
     'CUTTING_SOLVE_INTERRUPTED',
@@ -643,6 +649,31 @@ export class NotificationsService {
    * gian là điều duy nhất có ý nghĩa ở đây, và nhận field lạ từ client sẽ ném lỗi Prisma 500 (lỗ hổng
    * đã biết của PaginationQueryDto.sortBy, xem changelog 2026-09-25 mục 2.1).
    */
+  /**
+   * Điều kiện của tab "Cần xử lý" (view=action) - 1 chỗ cho cả danh sách lẫn `actionCount` của unread-count để không lệch:
+   * chưa đóng, và việc phải làm thật = ACTION_REQUIRED, HOẶC loại khác mức WARNING/CRITICAL mà CHƯA đọc.
+   * (Chưa lưu trữ do caller thêm `archivedAt: null`.)
+   */
+  static actionViewWhere(): Prisma.NotificationRecipientWhereInput {
+    return {
+      resolvedAt: null,
+      AND: [
+        {
+          OR: [
+            { notification: { category: NotificationCategory.ACTION_REQUIRED } },
+            {
+              readAt: null,
+              notification: {
+                category: { not: NotificationCategory.ACTION_REQUIRED },
+                severity: { in: [NotificationSeverity.WARNING, NotificationSeverity.CRITICAL] },
+              },
+            },
+          ],
+        },
+      ],
+    };
+  }
+
   async findMyNotifications(
     query: ListNotificationsQueryDto,
     userId: string,
@@ -668,6 +699,7 @@ export class NotificationsService {
       ...(query.resolved === 'false' ? { resolvedAt: null } : {}),
       ...(query.resolved === 'true' ? { resolvedAt: { not: null } } : {}),
       ...(Object.keys(notificationFilter).length > 0 ? { notification: notificationFilter } : {}),
+      ...(query.view === 'action' ? NotificationsService.actionViewWhere() : {}),
     };
 
     const [rows, total] = await Promise.all([
@@ -700,7 +732,10 @@ export class NotificationsService {
       const category = row.notification.category;
       byCategory[category] = (byCategory[category] ?? 0) + 1;
     }
-    return new UnreadCountResponseDto({ total: rows.length, byCategory });
+    const actionCount = await this.prisma.notificationRecipient.count({
+      where: { userId, archivedAt: null, ...NotificationsService.actionViewWhere() },
+    });
+    return new UnreadCountResponseDto({ total: rows.length, byCategory, actionCount });
   }
 
   async markRead(id: string, userId: string): Promise<NotificationResponseDto> {

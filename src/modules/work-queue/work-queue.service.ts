@@ -1,7 +1,7 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { MfgRole, MfgStage } from '../../generated/prisma/client';
 import { isCkDgQrEnabled } from '../ck-dg-qr/ck-dg-qr.config';
-import { BUSINESS_ROLES } from '../../common/constants/roles.constant';
+import { BUSINESS_ROLES, DEFAULT_ROLES } from '../../common/constants/roles.constant';
 import { WorkshopScopeService } from '../../common/workshop-scope/workshop-scope.service';
 import { PRISMA_SERVICE, PrismaServiceType } from '../../prisma/prisma.service';
 import { CuttingProposalsService } from '../cutting-proposals/cutting-proposals.service';
@@ -25,8 +25,8 @@ import { WorkQueueResponseDto } from './dto/work-queue-response.dto';
  *
  * 5 chỗ bảng plan gốc mục 6.3 SAI/THIẾU so với code thật hiện tại (research kỹ trước khi code,
  * 2026-09-29) - xem đúng vị trí tương ứng bên dưới để biết lý do từng chỗ:
- * 1. QLSX "cắt sắt cần duyệt tay/FAILED": vẫn còn thật (mục 14 chỉ bỏ THÔNG BÁO, không bỏ trạng
- *    thái/hành động) nhưng phải tái dùng `computeDisplayStatus()` (CuttingProposalsService), không
+ * 1. "Cắt sắt cần duyệt tay/FAILED": vẫn còn thật (mục 14 chỉ bỏ THÔNG BÁO, không bỏ trạng
+ *    thái/hành động); nay chỉ Admin có số (khoá adminCuttingNeedsAction), QLSX không có màn xử lý. Phải tái dùng `computeDisplayStatus()` (CuttingProposalsService), không
  *    phải `status IN (DRAFT, FAILED)` thô - sẽ đếm nhầm DRAFT đang trong cửa sổ tự-duyệt 60s.
  * 2. Mua hàng "NEW/QUOTING": QUOTING là tàn dư chết, thiếu SUBMITTED/REJECTED (vẫn sống qua
  *    bossApprove()) - dùng PENDING_APPROVAL_STATUSES (purchase-proposals.service.ts) thay vì liệt
@@ -73,6 +73,11 @@ export class WorkQueueService {
     if (has(BUSINESS_ROLES.PRODUCTION_MANAGER)) {
       set('qlsxProductionQueue', this.countQlsxProductionQueue(user.id));
       set('qlsxAwaitingFinish', this.countQlsxAwaitingFinish(user.id));
+    }
+    // Phương án cắt sắt cần xử lý: QLSX không có màn xử lý nên không cộng vào số của QLSX; chỉ Admin (màn Cắt sắt
+    // trong Module nghiệp vụ) có số đỏ này.
+    if (has(DEFAULT_ROLES.ADMIN)) {
+      set('adminCuttingNeedsAction', this.cuttingProposalsService.countNeedsAction());
     }
     if (has(BUSINESS_ROLES.BOSS)) {
       set(
@@ -172,24 +177,20 @@ export class WorkQueueService {
   }
 
   /**
-   * PI item WAITING_QLSX + đề xuất cắt sắt cần QLSX xử lý tay (xem lệch #1 ở doc comment lớp).
-   * QLSX gắn xưởng (2026-11-12) chỉ đếm lệnh trong phạm vi THAO TÁC (xưởng mình + SKU chưa có xưởng): lệnh xưởng khác mình
-   * không bấm được nên không được hiện số đỏ. Đề xuất cắt sắt tính TRƯỚC PI chưa gắn lệnh/xưởng nào nên vẫn đếm chung.
+   * PI item WAITING_QLSX. Đề xuất cắt sắt cần xử lý tay KHÔNG còn cộng vào đây (QLSX không có màn xử lý; xem khoá
+   * `adminCuttingNeedsAction` cho Admin). QLSX gắn xưởng (2026-11-12) chỉ đếm lệnh trong phạm vi THAO TÁC (xưởng mình +
+   * SKU chưa có xưởng): lệnh xưởng khác mình không bấm được nên không được hiện số đỏ.
    */
   private async countQlsxProductionQueue(userId: string | undefined): Promise<number> {
     const scope = await this.workshopScope.getScope(userId);
-    const [waitingQlsx, needsAction] = await Promise.all([
-      this.prisma.productionInvoiceItem.count({
-        where: {
-          prodApprovalStatus: 'WAITING_QLSX',
-          ...(scope.workshopId != null
-            ? { OR: [{ workshopId: null }, { workshopId: scope.workshopId }] }
-            : {}),
-        },
-      }),
-      this.cuttingProposalsService.countNeedsAction(),
-    ]);
-    return waitingQlsx + needsAction;
+    return this.prisma.productionInvoiceItem.count({
+      where: {
+        prodApprovalStatus: 'WAITING_QLSX',
+        ...(scope.workshopId != null
+          ? { OR: [{ workshopId: null }, { workshopId: scope.workshopId }] }
+          : {}),
+      },
+    });
   }
 
   /**

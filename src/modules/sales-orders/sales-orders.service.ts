@@ -1139,8 +1139,10 @@ export class SalesOrdersService {
   }
 
   /**
-   * Đếm số dòng đơn "sẵn sàng giao nhưng chưa giao" (Phase 4 "việc chờ tôi", mục 6.3, badge Sales
-   * "Đơn hàng") - PHẢI tái dùng `resolveStages()`/`loadPiItems()` ở trên, KHÔNG được lọc thẳng
+   * Đếm số ĐƠN (khác nhau) "sẵn sàng giao nhưng chưa giao" (Phase 4 "việc chờ tôi", mục 6.3, badge Sales
+   * "Quản lí đơn hàng"; khớp chip lọc "Sẵn sàng giao" theo đơn trên màn): đơn còn hoạt động (chưa xoá mềm,
+   * `isActive` = true) có ít nhất 1 dòng SKU chưa huỷ (`cancelledAt` null), chưa giao hết và đang ở giai đoạn
+   * Đóng gói / Hoàn thành. PHẢI tái dùng `resolveStages()`/`loadPiItems()` ở trên, KHÔNG được lọc thẳng
    * `SalesOrderItem.status` (cột đó đứng yên ở LEN_KE_HOACH vĩnh viễn - xem doc comment
    * resolveStages(), sẽ luôn trả về 0 nếu lọc theo cột đó). "Chưa giao" = `shippedQty < totalQty`
    * (cột thật, cập nhật bởi shipItem() - so sánh field-vs-field nên lọc ở tầng ứng dụng thay vì
@@ -1148,6 +1150,7 @@ export class SalesOrdersService {
    */
   async countReadyToShip(): Promise<number> {
     const items = await this.prisma.salesOrderItem.findMany({
+      where: { cancelledAt: null, salesOrder: { is: { isActive: true, deletedAt: null } } },
       select: {
         id: true,
         salesOrderId: true,
@@ -1161,10 +1164,14 @@ export class SalesOrdersService {
 
     const orderIds = [...new Set(pending.map((it) => it.salesOrderId))];
     const stages = await this.resolveStages(await this.loadPiItems(orderIds));
-    return pending.filter((it) => {
+    const readyOrders = new Set<string>();
+    for (const it of pending) {
       const stage = stageOfItem(stages, it);
-      return stage === SalesOrderItemStatus.DONG_GOI || stage === SalesOrderItemStatus.HOAN_THANH;
-    }).length;
+      if (stage === SalesOrderItemStatus.DONG_GOI || stage === SalesOrderItemStatus.HOAN_THANH) {
+        readyOrders.add(it.salesOrderId.toString());
+      }
+    }
+    return readyOrders.size;
   }
 
   private toResponseDto(

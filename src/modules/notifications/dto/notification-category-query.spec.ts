@@ -23,4 +23,11 @@ describe('category của thông báo', () => {
     expect(bad.map((e) => e.property)).toContain('category');
     expect(Object.values(bad[0].constraints ?? {})[0]).toContain('Loại thông báo');
   });
+
+  it('GET /notifications: view chỉ nhận "action", giá trị lạ -> 400 tiếng Việt', async () => {
+    expect(await errs(ListNotificationsQueryDto, { view: 'action' })).toEqual([]);
+    const bad = await errs(ListNotificationsQueryDto, { view: 'all' });
+    expect(bad.map((e) => e.property)).toContain('view');
+    expect(Object.values(bad[0].constraints ?? {})[0]).toContain('Chế độ xem');
+  });
 });

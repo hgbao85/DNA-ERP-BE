@@ -225,6 +225,19 @@ export interface PiNotificationParams {
 
 const piLabel = (p: PiNotificationParams) => `${p.piCode}: ${p.count} SKU`;
 
+/** Lý do người dùng gõ, đưa vào câu "Lý do: <...>." - bỏ dấu chấm / chấm than cuối để không ra "..". */
+function reasonText(reason: string | null | undefined): string {
+  const t = (reason ?? '').trim().replace(/[.!?…]+$/u, '');
+  return t || 'không nêu lý do';
+}
+
+/** Tên kho đứng sau chữ "Kho" trong câu: không thêm "Kho" nếu tên kho đã bắt đầu bằng "Kho" (như workshopLabel với "Xưởng"). */
+export function khoLabel(name: string | null | undefined): string {
+  const t = name?.trim();
+  if (!t) return 'Kho';
+  return /^kho(\s|$)/i.test(t) ? t : `Kho ${t}`;
+}
+
 /** Params dùng chung cho 4 type Đề xuất mua (mục 7.4, Phase 3a) - `entityId` = purchaseProposalId
  *  (chuỗi). `piCode` lấy từ `PurchaseProposal.productionInvoiceId` (khi có) - 3 nguồn tạo đề xuất
  *  (cắt sắt/PieceMaterialYield/tiêu hao) đều ghim field này (mục 7.4 changelog) nên đủ dùng, không
@@ -991,8 +1004,15 @@ const notificationTypeDefinitions = {
     entityType: 'SKU',
     title: (p: SkuNotificationParams) => `SKU bị Sếp từ chối: ${skuLabel(p)}`,
     message: (p: SkuNotificationParams) =>
-      `Lý do: ${p.reason ?? 'không nêu lý do'}. Cần làm lại từ đầu (cả 2 nhánh).`,
-    link: khsxReviewLink,
+      `Lý do: ${reasonText(p.reason)}. Cần làm lại từ đầu (cả 2 nhánh).`,
+    link: () => ({
+      module: 'production_plan',
+      page: 'duyet-sku',
+      alternatives: [
+        { module: 'production', page: 'setup' },
+        { module: 'sales', page: 'orders' },
+      ],
+    }),
     recipients: (p: SkuNotificationParams) => ({
       roles: [
         BUSINESS_ROLES.PRODUCTION_PLANNER,
@@ -1025,7 +1045,7 @@ const notificationTypeDefinitions = {
     entityType: 'PRODUCTION_INVOICE',
     title: (p: PiNotificationParams) => `${piLabel(p)} bị QLSX từ chối`,
     message: (p: PiNotificationParams) =>
-      `Lý do: ${p.reason ?? 'không nêu lý do'}. SKU đã quay về "Tối ưu cắt sắt" để gộp/cắt lại.`,
+      `Lý do: ${reasonText(p.reason)}. SKU đã quay về "Tối ưu cắt sắt" để gộp/cắt lại.`,
     link: () => ({ module: 'production_plan', page: 'gom-cat' }),
     recipients: () => ({ roles: [BUSINESS_ROLES.PRODUCTION_PLANNER] }),
   } satisfies NotificationTypeDef<PiNotificationParams>,
@@ -1073,7 +1093,7 @@ const notificationTypeDefinitions = {
     }),
     title: (p: PiNotificationParams) => `${piLabel(p)} bị Sếp từ chối`,
     message: (p: PiNotificationParams) =>
-      `Lý do: ${p.reason ?? 'không nêu lý do'}. SKU đã quay về "Tối ưu cắt sắt".`,
+      `Lý do: ${reasonText(p.reason)}. SKU đã quay về "Tối ưu cắt sắt".`,
     recipients: () => ({
       roles: [BUSINESS_ROLES.PRODUCTION_PLANNER, BUSINESS_ROLES.PRODUCTION_MANAGER],
     }),
@@ -1082,11 +1102,10 @@ const notificationTypeDefinitions = {
   /** SKU đã duyệt nhưng tạo `ProductionOrder` thất bại (race hiếm - BOM bị deactivate đúng lúc,
    *  xem docstring `retryProductionOrder()`) - CHỈ báo ADMIN (2026-09-26, người dùng chốt), KHÔNG
    *  báo QLSX: khắc phục đi qua `POST .../retry-production-order` yêu cầu role ADMIN
-   *  (`@RequireRole(DEFAULT_ROLES.ADMIN)`) và FE CHƯA có nút nào gọi route này (chỉ có hàm gọi API
-   *  sẵn, không màn nào dùng tới) - báo QLSX 1 việc họ không tự làm được lặp lại đúng lỗi vừa sửa ở
+   *  (`@RequireRole(DEFAULT_ROLES.ADMIN)`), nút "Tạo lại" ở Admin > Module nghiệp vụ > Lệnh sản xuất - báo QLSX 1 việc họ không tự làm được lặp lại đúng lỗi vừa sửa ở
    *  mục 14 (3 loại thông báo cắt sắt "không hành động được" đã bị bỏ). `severity=CRITICAL` nên
-   *  Sếp cũng tự động nhận (mục 9.3) - đúng chủ đích, đây là sự cố kỹ thuật cần biết tới. Không có
-   *  `link` (không có màn nào để trỏ tới). `entityType` = item (không phải PI) vì đây là sự cố của
+   *  Sếp cũng tự động nhận (mục 9.3) - đúng chủ đích, đây là sự cố kỹ thuật cần biết tới. Link tới
+   *  Admin > Module nghiệp vụ > Lệnh sản xuất (như 2 loại cùng nhóm). `entityType` = item (không phải PI) vì đây là sự cố của
    *  riêng 1 SKU, PI có thể còn nhiều SKU khác vẫn ổn. */
   PI_PRODUCTION_ORDER_FAILED: {
     category: 'ALERT',
@@ -1094,8 +1113,13 @@ const notificationTypeDefinitions = {
     entityType: 'PRODUCTION_INVOICE_ITEM',
     title: (p: PiNotificationParams) => `Tạo lệnh sản xuất thất bại: ${p.piCode}`,
     message: (p: PiNotificationParams) =>
-      `Lỗi: ${p.errorMessage ?? 'không rõ'}. SKU đã duyệt nhưng CHƯA có lệnh sản xuất - cần Admin ` +
-      `gọi lại API tạo lệnh (retry-production-order), FE chưa có nút cho việc này.`,
+      `Lỗi: ${p.errorMessage ?? 'không rõ'}. SKU đã duyệt nhưng CHƯA có lệnh sản xuất - Admin vào Lệnh sản xuất, ` +
+      `bấm "Tạo lại" ở dòng lệnh này.`,
+    link: () => ({
+      module: 'admin',
+      page: 'business-data',
+      params: { tab: 'production-invoices' },
+    }),
     recipients: () => ({ roles: [DEFAULT_ROLES.ADMIN] }),
   } satisfies NotificationTypeDef<PiNotificationParams>,
 
@@ -1393,7 +1417,12 @@ const notificationTypeDefinitions = {
     title: (p: CutMachineWorkParams) => `Máy ${p.machineName} còn khoảng ${p.barsLeft} cây việc`,
     message: (p: CutMachineWorkParams) =>
       `Máy ${p.machineName} (${p.workshopName}) sắp cắt hết việc được chia - chuẩn bị chia việc tiếp.`,
-    link: () => ({ module: 'production', page: 'san-luong-xuong' }),
+    link: () => ({
+      module: 'production',
+      page: 'san-luong-xuong',
+      // KHSX không mở được "Sản lượng xưởng" (chỉ QLSX) - mở Thống kê kế hoạch.
+      alternatives: [{ module: 'production_plan', page: 'thongke' }],
+    }),
     recipients: () => ({
       roles: [BUSINESS_ROLES.PRODUCTION_PLANNER, BUSINESS_ROLES.PRODUCTION_MANAGER],
     }),
@@ -1413,7 +1442,12 @@ const notificationTypeDefinitions = {
       p.autoPull
         ? `Máy ${p.machineName} (${p.workshopName}) đã cắt đủ số cây được chia và hiện không còn lệnh nào đủ sắt, đã Bắt đầu, máy cắt được để hệ thống tự kéo - xem các lệnh đang chờ sắt / chưa Bắt đầu / chờ KHSX kiểm lại phương án cắt, hoặc chia tay cho máy.`
         : `Máy ${p.machineName} (${p.workshopName}) đã cắt đủ số cây được chia - chia thêm việc cho máy.`,
-    link: () => ({ module: 'production', page: 'san-luong-xuong' }),
+    link: () => ({
+      module: 'production',
+      page: 'san-luong-xuong',
+      // KHSX không mở được "Sản lượng xưởng" (chỉ QLSX) - mở Thống kê kế hoạch.
+      alternatives: [{ module: 'production_plan', page: 'thongke' }],
+    }),
     recipients: () => ({
       roles: [BUSINESS_ROLES.PRODUCTION_PLANNER, BUSINESS_ROLES.PRODUCTION_MANAGER],
     }),
@@ -1430,7 +1464,12 @@ const notificationTypeDefinitions = {
       `${p.summary}.` +
       (p.steelPending ? ' Sắt còn trong kho - đã báo thủ kho xuất xuống Phôi.' : '') +
       ' Hệ thống tự chia, QLSX chỉnh lại được ở Chia máy cắt.',
-    link: () => ({ module: 'production', page: 'san-luong-xuong' }),
+    link: () => ({
+      module: 'production',
+      page: 'san-luong-xuong',
+      // KHSX không mở được "Sản lượng xưởng" (chỉ QLSX) - mở Thống kê kế hoạch.
+      alternatives: [{ module: 'production_plan', page: 'thongke' }],
+    }),
     recipients: () => ({
       roles: [BUSINESS_ROLES.PRODUCTION_PLANNER, BUSINESS_ROLES.PRODUCTION_MANAGER],
     }),
@@ -1674,6 +1713,8 @@ const notificationTypeDefinitions = {
       module: 'production',
       page: 'giao-nhan-giua-to',
       params: { focus: `PI_CODE:${p.piCode}` },
+      // Giám đốc không có tab "Giao nhận giữa tổ" (chỉ QLSX) - đích thay thế là Tổng hợp lệnh SX.
+      alternatives: [{ module: 'boss', page: 'thong-ke' }],
     }),
     recipients: () => ({ roles: [BUSINESS_ROLES.BOSS, BUSINESS_ROLES.PRODUCTION_MANAGER] }),
   } satisfies NotificationTypeDef<StageHandoverOverrideNotificationParams>,
@@ -1756,6 +1797,9 @@ const notificationTypeDefinitions = {
     message: (p: QcResultNotificationParams) =>
       p.todo ??
       `Công nhân làm bù ${p.failedQty} rồi quét mã QR báo bù; KCS tự chấm đợt mới. Vật tư TP thì báo bù ở Lệnh sản xuất.`,
+    // 05/12/2026: tổ gửi (Phôi / Hàn / Sơn) mở "Lệnh sản xuất". QLSX không có tab đó (cùng phân hệ nên `alternatives` không
+    // cứu được) - FE rơi về tab mặc định của QLSX.
+    link: () => ({ module: 'production', page: 'phoi-lenh-sx' }),
     recipients: (p: QcResultNotificationParams) => ({
       roles: [p.senderRole, BUSINESS_ROLES.PRODUCTION_MANAGER],
     }),
@@ -2015,8 +2059,17 @@ const notificationTypeDefinitions = {
     severity: 'WARNING',
     entityType: 'CUTTING_PROPOSAL',
     title: (p: CuttingSolveNotificationParams) => `Phương án cắt chưa dùng được: ${p.label}`,
-    message: (p: CuttingSolveNotificationParams) =>
-      `${p.reason ?? 'Solver không cho ra phương án'} - chỉnh tổ hợp/thông số ở "Tối ưu cắt sắt" rồi tính lại.`,
+    // 05/12/2026: lý do đã là câu trọn (có lời khuyên riêng, kết thúc bằng dấu câu) thì không nối thêm lời khuyên chung - trước đây ra
+    // "... - tính lại. - chỉnh tổ hợp/thông số ... rồi tính lại.".
+    message: (p: CuttingSolveNotificationParams) => {
+      const reason = p.reason?.trim();
+      if (!reason) {
+        return 'Chưa tính ra phương án dùng được - chỉnh tổ hợp/thông số ở "Tối ưu cắt sắt" rồi tính lại.';
+      }
+      return /[.!?]$/.test(reason)
+        ? reason
+        : `${reason} - chỉnh tổ hợp/thông số ở "Tối ưu cắt sắt" rồi tính lại.`;
+    },
     link: () => ({ module: 'production_plan', page: 'gom-cat' }),
     recipients: (p: CuttingSolveNotificationParams) => ({ userIds: [p.requestedById] }),
     notifyActor: true,
@@ -2211,7 +2264,8 @@ const notificationTypeDefinitions = {
     title: () => 'Tin sáng tổ Phôi chưa gửi được',
     message: (p: PhoiDigestFailedNotificationParams) =>
       `Tin sáng tổ Phôi hôm nay chưa gửi được: ${p.reason}. Máy tự thử lại mỗi giờ.`,
-    link: () => ({ module: 'production', page: 'dong-bo-phoi-han' }),
+    // Chỉ Admin nhận; Admin chỉ mở được phân hệ admin.
+    link: () => ({ module: 'admin', page: 'system-status' }),
     recipients: () => ({ roles: [DEFAULT_ROLES.ADMIN] }),
   } satisfies NotificationTypeDef<PhoiDigestFailedNotificationParams>,
 
@@ -2245,12 +2299,8 @@ const notificationTypeDefinitions = {
     title: () => 'Tin sáng vật tư sắp thiếu chưa gửi được',
     message: (p: MaterialsShortageDigestFailedNotificationParams) =>
       `Tin sáng vật tư sắp thiếu hôm nay chưa gửi được: ${p.reason}. Máy tự thử lại mỗi giờ.`,
-    link: () => ({
-      module: 'production_plan',
-      page: 'vat-tu-can-ve',
-      params: { tab: 'short' },
-      alternatives: [{ module: 'purchasing', page: 'vat-tu-can-ve', params: { tab: 'short' } }],
-    }),
+    // Chỉ Admin nhận; Admin chỉ mở được phân hệ admin.
+    link: () => ({ module: 'admin', page: 'system-status' }),
     recipients: () => ({ roles: [DEFAULT_ROLES.ADMIN] }),
   } satisfies NotificationTypeDef<MaterialsShortageDigestFailedNotificationParams>,
 
@@ -2373,7 +2423,7 @@ const notificationTypeDefinitions = {
    *  ngày đang đặt -> KHSX mở "Sửa thời hạn" đặt lại. Chỉ báo, không chặn (năng lực chỉ để cảnh báo - v8 10.12).
    *  `notifyActor`: KHSX tự đổi xưởng vẫn phải nhận nhắc việc này (mặc định người bấm bị loại khỏi người nhận). */
   PI_TIMELINE_NEEDS_REPLAN: {
-    category: 'INFO',
+    category: 'ACTION_REQUIRED',
     severity: 'WARNING',
     notifyActor: true,
     entityType: 'PRODUCTION_INVOICE',
@@ -2464,7 +2514,7 @@ const notificationTypeDefinitions = {
     severity: 'WARNING',
     entityType: 'FG_UNASSIGNED_STOCK',
     title: (p: FgUnassignedStockNotificationParams) =>
-      `Kho ${p.warehouseName}: ${p.qty} bộ ${p.sku} "chưa rõ PO" ở ô ${p.locationCode}`,
+      `${khoLabel(p.warehouseName)}: ${p.qty} bộ ${p.sku} "chưa rõ PO" ở ô ${p.locationCode}`,
     message: () =>
       'Thủ kho đếm đầu kỳ ra hàng chưa rõ thuộc PO nào - gán PO để load cont được (chưa gán thì không load).',
     link: () => ({ module: 'sales', page: 'hang-chua-ro-po' }),
@@ -2571,11 +2621,18 @@ const notificationTypeDefinitions = {
     entityType: 'PRODUCTION_ORDER',
     title: (p: PoCancelledNotificationParams) => `Lệnh ${p.lenhCode} (${p.factoryCode}) đã huỷ`,
     message: (p: PoCancelledNotificationParams) =>
-      `Sếp đã duyệt huỷ SKU ${p.factoryCode}. Lý do: ${p.reason}. Xưởng dừng làm SKU này; KCS chấm nốt đợt đã báo, đoạn đã cắt vào dư kho Phôi, sắt đã xuất chưa cắt QLSX quyết ở "Sắt SKU đã huỷ", hàng đã đóng gói Kế hoạch SX chuyển sang đơn khác ở "Hàng SKU đã huỷ", khung đã đan vào tồn kho Thành phẩm cho lệnh sau cùng mảnh + màu dây tự lấy, mảnh hàn / sơn giữ tại kho công đoạn.` +
+      `Sếp đã duyệt huỷ SKU ${p.factoryCode}. Lý do: ${reasonText(p.reason)}. Xưởng dừng làm SKU này; KCS chấm nốt đợt đã báo, đoạn đã cắt vào dư kho Phôi, sắt đã xuất chưa cắt QLSX quyết ở "Sắt SKU đã huỷ", hàng đã đóng gói Kế hoạch SX chuyển sang đơn khác ở "Hàng SKU đã huỷ", khung đã đan vào tồn kho Thành phẩm cho lệnh sau cùng mảnh + màu dây tự lấy, mảnh hàn / sơn giữ tại kho công đoạn.` +
       (p.signedLineCount > 0
         ? ` Có ${p.signedLineCount} dòng mua đã ký NCC chưa về đủ: người mua liên hệ NCC - bớt được thì "Đóng phần thiếu", không bớt được thì nhận về tồn chung.`
         : ''),
-    link: () => ({ module: 'production_plan', page: 'lenh-sx' }),
+    link: () => ({
+      module: 'production_plan',
+      page: 'lenh-sx',
+      alternatives: [
+        { module: 'production', page: 'ke-hoach' },
+        { module: 'purchasing', page: 'don-dat-hang' },
+      ],
+    }),
     recipients: () => ({
       roles: [
         BUSINESS_ROLES.PRODUCTION_MANAGER,
@@ -2594,7 +2651,7 @@ const notificationTypeDefinitions = {
     title: (p: PoCancelledSalesNotificationParams) =>
       `Đơn ${p.salesOrderCode}: ${p.factoryCode} bị huỷ lệnh ${p.lenhCode}`,
     message: (p: PoCancelledSalesNotificationParams) =>
-      `Sếp đã duyệt huỷ lệnh ${p.lenhCode} của SKU ${p.factoryCode} (${p.quantity} bộ). Lý do: ${p.reason}. Dòng đơn về "Lên kế hoạch", Kế hoạch SX sẽ lên lệnh lại; hạn giao của đơn giữ nguyên.` +
+      `Sếp đã duyệt huỷ lệnh ${p.lenhCode} của SKU ${p.factoryCode} (${p.quantity} bộ). Lý do: ${reasonText(p.reason)}. Dòng đơn về "Lên kế hoạch", Kế hoạch SX sẽ lên lệnh lại; hạn giao của đơn giữ nguyên.` +
       (p.note ? ` Ghi chú của Sếp: ${p.note}` : ''),
     link: (p: PoCancelledSalesNotificationParams) => ({
       module: 'sales',

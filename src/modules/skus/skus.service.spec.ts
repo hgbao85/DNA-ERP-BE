@@ -1313,6 +1313,12 @@ describe('SkusService', () => {
       expect(prisma.planForm.update).not.toHaveBeenCalled();
       // Không spam KHSX "cần duyệt lại" cho 1 SKU đã xong việc.
       expect(notificationsService.emit).not.toHaveBeenCalled();
+      // Admin ghi đè cũng đóng việc chờ Spec (SKU mới / bị trả lại).
+      expect(notificationsService.resolve).toHaveBeenCalledWith({
+        entityType: 'SKU',
+        entityId: '5',
+        types: ['SKU_NEEDS_MANH_QUOTA', 'SKU_MANH_QUOTA_REJECTED'],
+      });
       // AuditLog tay - bom_piece/piece_bom không nằm trong AUDITED_MODELS tự động - rồi 1 dòng lịch
       // sử duyệt SKU "Admin ghi đè" (xem sku-history.ts).
       expect(prisma.auditLog.create).toHaveBeenCalledTimes(2);
@@ -1363,6 +1369,11 @@ describe('SkusService', () => {
       );
       expect(prisma.planFormDetailReview.upsert).not.toHaveBeenCalled();
       expect(notificationsService.emit).not.toHaveBeenCalled();
+      expect(notificationsService.resolve).toHaveBeenCalledWith({
+        entityType: 'SKU',
+        entityId: '5',
+        types: ['SKU_NEEDS_DETAIL_QUOTA', 'SKU_DETAIL_QUOTA_REJECTED'],
+      });
       expect(prisma.auditLog.create).toHaveBeenCalledTimes(2);
       expect(auditLogCreateData(prisma.auditLog.create.mock.calls[0]).oldValue.quotaType).toBe(
         'detail',

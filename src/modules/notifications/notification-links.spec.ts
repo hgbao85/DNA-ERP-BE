@@ -1,4 +1,4 @@
-import { NOTIFICATION_TYPES } from './notification-types';
+import { NOTIFICATION_TYPES, khoLabel } from './notification-types';
 
 /** Phân hệ FE thật (resolveDefaultModule.ts / app/page.tsx) - link trỏ ngoài danh sách này là link chết. */
 const FE_MODULES = [
@@ -16,9 +16,6 @@ const FE_MODULES = [
 
 /** Type CỐ Ý không có link, kèm lý do - thêm type mới vào đây phải có lý do rõ ràng. */
 const INTENTIONALLY_NO_LINK: Record<string, string> = {
-  PI_PRODUCTION_ORDER_FAILED: 'chỉ Admin nhận, chưa có màn xử lý (retry chỉ có API)',
-  QC_FAILED:
-    '2 nhóm nhận (tổ gửi Phôi/Hàn/Sơn + QLSX) cần trang khác nhau trong CÙNG phân hệ production',
   CUTTING_PROPOSAL_AUTO_APPROVED: 'luồng cũ (tự duyệt) - solve-trước-PI không còn phát',
   CUTTING_WASTE_DEFAULT_CHANGED: 'BOSS/QLSX nhận, không có màn cấu hình ngưỡng ở phân hệ của họ',
 };
@@ -280,5 +277,132 @@ describe('NOTIFICATION_TYPES - PO_CANCELLED_SALES (01/12/2026)', () => {
     expect(without).toContain('Lý do: Khách đổi mẫu');
     expect(without).not.toContain('Ghi chú của Sếp');
     expect(def.message({ ...params, note: 'Làm lại đi' })).toContain('Ghi chú của Sếp: Làm lại đi');
+  });
+});
+
+/** 05/12/2026 (rà thông báo chuông): link phải mở được với đúng vai nhận. */
+describe('NOTIFICATION_TYPES - link mở được theo vai nhận (rà 04/12)', () => {
+  type Def = {
+    link?: (p: never) => {
+      module: string;
+      page?: string;
+      alternatives?: { module: string; page?: string }[];
+    } | null;
+  };
+  const linkOf = (type: string) =>
+    (NOTIFICATION_TYPES as unknown as Record<string, Def>)[type].link!({} as never)!;
+  const modulesOf = (type: string) => {
+    const l = linkOf(type);
+    return [l.module, ...(l.alternatives ?? []).map((a) => a.module)];
+  };
+
+  it.each(['CUT_MACHINE_LOW_WORK', 'CUT_MACHINE_IDLE', 'CUT_ORDER_PULLED'])(
+    '%s: KHSX mở được (có đích production_plan)',
+    (t) => {
+      expect(modulesOf(t)).toEqual(expect.arrayContaining(['production', 'production_plan']));
+    },
+  );
+
+  it('PO_CANCELLED: đủ đích cho KHSX, QLSX và Mua hàng', () => {
+    expect(modulesOf('PO_CANCELLED')).toEqual(
+      expect.arrayContaining(['production_plan', 'production', 'purchasing']),
+    );
+  });
+
+  it('SKU_REJECTED_BY_BOSS: có đích cho Spec và Sales như SKU_APPROVED', () => {
+    expect(modulesOf('SKU_REJECTED_BY_BOSS')).toEqual(
+      expect.arrayContaining(['production_plan', 'production', 'sales']),
+    );
+  });
+
+  it.each(['MORNING_PHOI_DIGEST_FAILED', 'MORNING_SHORTAGE_DIGEST_FAILED'])(
+    '%s: Admin nhận nên link tới phân hệ admin',
+    (t) => {
+      expect(linkOf(t).module).toBe('admin');
+    },
+  );
+
+  it('PI_PRODUCTION_ORDER_FAILED: link tới Admin > Module nghiệp vụ > Lệnh sản xuất, chữ không còn "FE chưa có nút"', () => {
+    expect(linkOf('PI_PRODUCTION_ORDER_FAILED')).toMatchObject({
+      module: 'admin',
+      page: 'business-data',
+      params: { tab: 'production-invoices' },
+    });
+    const def = NOTIFICATION_TYPES.PI_PRODUCTION_ORDER_FAILED;
+    expect(def.message({ piCode: 'PI-1', count: 1, errorMessage: 'x' })).not.toContain('FE chưa');
+  });
+
+  it('QC_FAILED: link tới Lệnh sản xuất của tổ', () => {
+    expect(linkOf('QC_FAILED')).toMatchObject({ module: 'production', page: 'phoi-lenh-sx' });
+  });
+
+  it('STAGE_HANDOVER_OVERRIDE: có đích cho Giám đốc (Tổng hợp lệnh SX)', () => {
+    expect(modulesOf('STAGE_HANDOVER_OVERRIDE')).toEqual(['production', 'boss']);
+  });
+});
+
+describe('NOTIFICATION_TYPES - chữ (rà 04/12)', () => {
+  it('PI_TIMELINE_NEEDS_REPLAN là ACTION_REQUIRED', () => {
+    expect(NOTIFICATION_TYPES.PI_TIMELINE_NEEDS_REPLAN.category).toBe('ACTION_REQUIRED');
+  });
+
+  it('khoLabel không thêm "Kho" khi tên kho đã bắt đầu bằng "Kho"', () => {
+    expect(khoLabel('Kho thành phẩm')).toBe('Kho thành phẩm');
+    expect(khoLabel('thành phẩm')).toBe('Kho thành phẩm');
+    expect(khoLabel('  Kho Sơn ')).toBe('Kho Sơn');
+    expect(khoLabel(null)).toBe('Kho');
+    const title = NOTIFICATION_TYPES.FG_UNASSIGNED_STOCK.title({
+      warehouseName: 'Kho thành phẩm',
+      locationCode: 'A1',
+      sku: 'J55',
+      qty: 4,
+      ownerIds: [],
+      allSales: true,
+    });
+    expect(title).toBe('Kho thành phẩm: 4 bộ J55 "chưa rõ PO" ở ô A1');
+  });
+
+  it('lý do trả lại kết thúc bằng dấu chấm thì không ra ".."', () => {
+    const msgs = [
+      NOTIFICATION_TYPES.PI_REJECTED_BY_QLSX.message({
+        piCode: 'PI-1',
+        count: 1,
+        reason: 'Sai mốc.',
+      }),
+      NOTIFICATION_TYPES.PI_REJECTED_BY_BOSS.message({
+        piCode: 'PI-1',
+        count: 1,
+        reason: 'Sai mốc..',
+      }),
+      NOTIFICATION_TYPES.PI_REJECTED_BY_QLSX.message({ piCode: 'PI-1', count: 1, reason: '.' }),
+    ];
+    for (const m of msgs) expect(m).not.toContain('..');
+    expect(msgs[0]).toContain('Lý do: Sai mốc. SKU');
+    expect(msgs[2]).toContain('Lý do: không nêu lý do.');
+  });
+
+  it('CUTTING_SOLVE_FAILED không lộ chữ "Solver" khi thiếu lý do', () => {
+    const m = NOTIFICATION_TYPES.CUTTING_SOLVE_FAILED.message({
+      label: 'x',
+      proposalId: '1',
+      requestedById: 'u',
+    });
+    expect(m).not.toMatch(/solver/i);
+  });
+
+  it('CUTTING_SOLVE_FAILED: lý do đã là câu trọn thì không nối thêm lời khuyên chung (05/12)', () => {
+    const msg = (reason: string) =>
+      NOTIFICATION_TYPES.CUTTING_SOLVE_FAILED.message({
+        label: 'x',
+        proposalId: '1',
+        requestedById: 'u',
+        reason,
+      });
+    expect(msg('Có SKU đã bị xoá kể từ lúc tính - tính lại.')).toBe(
+      'Có SKU đã bị xoá kể từ lúc tính - tính lại.',
+    );
+    expect(msg('Vượt ngưỡng hao hụt')).toBe(
+      'Vượt ngưỡng hao hụt - chỉnh tổ hợp/thông số ở "Tối ưu cắt sắt" rồi tính lại.',
+    );
   });
 });

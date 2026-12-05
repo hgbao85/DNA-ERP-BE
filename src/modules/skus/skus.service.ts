@@ -604,6 +604,11 @@ export class SkusService {
         to: overrideRevisionId,
       });
       await this.recordHistory(pf.id, 'sku.admin_override', 'Định mức mảnh');
+      // Admin sửa thẳng cũng là "đã có định mức": đóng việc chờ Spec (SKU mới / bị trả lại), như nhánh nộp thường.
+      await this.resolveSkuNotifications(pf.id, [
+        'SKU_NEEDS_MANH_QUOTA',
+        'SKU_MANH_QUOTA_REJECTED',
+      ]);
     } else {
       await this.recordHistory(pf.id, 'sku.manh_submitted', `${pieces.length} mảnh`);
       // Nộp (kể cả nộp lại) đóng cả 2 việc chờ Spec: "SKU mới cần nhập" (lần đầu) và "bị KHSX trả
@@ -818,6 +823,10 @@ export class SkusService {
         to: overrideRevisionId,
       });
       await this.recordHistory(pf.id, 'sku.admin_override', 'Định mức chi tiết');
+      await this.resolveSkuNotifications(pf.id, [
+        'SKU_NEEDS_DETAIL_QUOTA',
+        'SKU_DETAIL_QUOTA_REJECTED',
+      ]);
     } else {
       await this.recordHistory(
         pf.id,
