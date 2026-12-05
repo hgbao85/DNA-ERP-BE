@@ -183,6 +183,9 @@ export class IssueSlipsService {
 
   async create(dto: CreateIssueSlipDto, userId: string, scope: string | null) {
     const header = await this.checkWeavingHeader(dto);
+    // Người nhận bắt buộc (chạy thử 04/12): phiếu xuất đan lấy tên điểm đan, phiếu khác phải nhập. Chặn trước khi cấp số.
+    const recipientName = dto.recipientName?.trim() || header?.weavingPointName?.trim() || '';
+    if (!recipientName) throw new BadRequestException('Nhập người nhận');
     const checked: CheckedLine[] = [];
     for (const line of dto.lines) checked.push(await this.checkLine(line, scope, header));
     if (header) this.assertNoDuplicateWeavingLines(checked);
@@ -223,7 +226,7 @@ export class IssueSlipsService {
           data: {
             code,
             warehouseId: checked[0].warehouseId,
-            recipientName: dto.recipientName?.trim() || header?.weavingPointName || null,
+            recipientName,
             note: dto.note?.trim() || null,
             createdById: userId,
             weavingPointId: header?.weavingPointId ?? null,
