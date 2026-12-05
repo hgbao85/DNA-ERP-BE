@@ -9,7 +9,7 @@ const day = (s: string) => new Date(`${s}T00:00:00.000Z`);
 describe('ItemDeadlineWriter (Phần A – Đợt 9)', () => {
   let writer: ItemDeadlineWriter;
   let prisma: { auditLog: { create: jest.Mock } };
-  let notifications: { emit: jest.Mock };
+  let notifications: { emit: jest.Mock; resolve: jest.Mock };
   let tx: {
     productionInvoiceItem: { findMany: jest.Mock; update: jest.Mock };
     productionInvoiceItemStage: { upsert: jest.Mock };
@@ -18,7 +18,10 @@ describe('ItemDeadlineWriter (Phần A – Đợt 9)', () => {
 
   beforeEach(() => {
     prisma = { auditLog: { create: jest.fn().mockResolvedValue({}) } };
-    notifications = { emit: jest.fn().mockResolvedValue(undefined) };
+    notifications = {
+      emit: jest.fn().mockResolvedValue(undefined),
+      resolve: jest.fn().mockResolvedValue(undefined),
+    };
     tx = {
       productionInvoiceItem: { findMany: jest.fn(), update: jest.fn() },
       productionInvoiceItemStage: { upsert: jest.fn() },
@@ -123,6 +126,31 @@ describe('ItemDeadlineWriter (Phần A – Đợt 9)', () => {
       await writer.auditAndNotifyDeadlineChange('PI-7', base, base);
       expect(prisma.auditLog.create).not.toHaveBeenCalled();
       expect(notifications.emit).not.toHaveBeenCalled();
+      expect(notifications.resolve).not.toHaveBeenCalled();
+    });
+
+    it('mốc đổi thật: đóng nhắc "đặt lại mốc" (PI_TIMELINE_NEEDS_REPLAN) của lệnh đó', async () => {
+      const after = {
+        ...base,
+        stages: [{ stageType: 'FRAME_HAN' as const, deadline: day('2026-11-15') }],
+      };
+      await writer.auditAndNotifyDeadlineChange('PI-7', base, after);
+      expect(notifications.resolve).toHaveBeenCalledWith({
+        entityType: 'PRODUCTION_INVOICE',
+        entityId: '7',
+        types: ['PI_TIMELINE_NEEDS_REPLAN'],
+      });
+    });
+
+    it('đóng nhắc lỗi thì chỉ log, không làm hỏng thao tác', async () => {
+      notifications.resolve.mockRejectedValue(new Error('boom'));
+      const after = {
+        ...base,
+        stages: [{ stageType: 'FRAME_HAN' as const, deadline: day('2026-11-15') }],
+      };
+      await expect(
+        writer.auditAndNotifyDeadlineChange('PI-7', base, after),
+      ).resolves.toBeUndefined();
     });
   });
 });

@@ -7,6 +7,8 @@ import { Exclude, Expose } from 'class-transformer';
 export class UnreadCountResponseDto {
   @Expose() @ApiProperty() total!: number;
   @Expose() @ApiProperty({ type: Object }) byCategory!: Record<string, number>;
+  /** Số thông báo khớp đúng `GET /notifications?view=action` (tab "Cần xử lý"). */
+  @Expose() @ApiProperty() actionCount!: number;
 
   constructor(partial: UnreadCountResponseDto) {
     Object.assign(this, partial);

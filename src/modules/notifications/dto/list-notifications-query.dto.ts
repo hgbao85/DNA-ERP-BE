@@ -4,6 +4,7 @@ import { PaginationQueryDto } from '../../../common/dto/pagination-query.dto';
 import { NotificationCategory } from '../../../generated/prisma/client';
 
 export type NotificationListStatus = 'unread' | 'all';
+export type NotificationListView = 'action';
 
 export class ListNotificationsQueryDto extends PaginationQueryDto {
   /** 'unread' = chỉ chưa đọc (readAt null); 'all' (mặc định) = mọi thông báo chưa tự ẩn. */
@@ -31,4 +32,14 @@ export class ListNotificationsQueryDto extends PaginationQueryDto {
   @IsOptional()
   @IsIn(['true', 'false'])
   resolved?: 'true' | 'false';
+
+  /**
+   * `view=action` = tab "Cần xử lý" của chuông: việc của người gọi chưa lưu trữ, chưa đóng, và là
+   * ACTION_REQUIRED HOẶC cảnh báo mức WARNING/CRITICAL còn chưa đọc (ALERT, tin sáng có việc phải làm).
+   * Dùng cùng `category` (cũ) thì cả hai cùng áp. Giá trị khác 'action' -> 400.
+   */
+  @ApiPropertyOptional({ enum: ['action'] })
+  @IsOptional()
+  @IsIn(['action'], { message: 'Chế độ xem không hợp lệ (chỉ nhận: action)' })
+  view?: NotificationListView;
 }

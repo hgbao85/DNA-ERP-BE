@@ -120,6 +120,11 @@ import {
 import { isSegmentStockEnabled } from '../segment-stock/segment-stock.config';
 import { normalizeSegmentSteps } from '../../common/utils/segment-code.util';
 import { checkMergeRules, ownSteelDeadlineOf, skuLabel } from '../../common/utils/merge-rules.util';
+import {
+  fallbackSolveLabel,
+  isUsableSolveLabel,
+  userFacingSolveFailure,
+} from './solve-failure-message.util';
 
 const SYSTEM_CONFIG_ID = 1;
 
@@ -1859,7 +1864,22 @@ export class CuttingProposalsService implements OnApplicationBootstrap {
         include: { items: true },
       });
       const reason = await this.invoiceReadinessReason(proposal, null);
-      const params = { label, proposalId: proposalId.toString(), requestedById };
+      // Nhãn "—" = lúc chưa dựng được lượt tính (lỗi ngay ở buildJob): dùng mã SKU của lượt, không thì "lượt tính #id".
+      let shownLabel = label;
+      if (!isUsableSolveLabel(label)) {
+        const products =
+          proposal.items.length > 0
+            ? await this.prisma.mfgProduct.findMany({
+                where: { id: { in: [...new Set(proposal.items.map((i) => i.mfgProductId))] } },
+                select: { factoryCode: true },
+              })
+            : [];
+        shownLabel = fallbackSolveLabel(
+          proposalId,
+          products.map((p) => p.factoryCode),
+        );
+      }
+      const params = { label: shownLabel, proposalId: proposalId.toString(), requestedById };
       if (reason === null) {
         const bars = proposal.totalBarsAll;
         const pct = proposal.wastePercentage ? Number(proposal.wastePercentage) : null;
@@ -1874,10 +1894,17 @@ export class CuttingProposalsService implements OnApplicationBootstrap {
           },
         });
       } else {
+        // Chi tiết kỹ thuật chỉ ghi log; thông báo dùng câu tiếng Việt cho người dùng.
+        this.logger.warn(
+          `Lượt tính ${proposalId} chưa dùng được (${proposal.status}): ${proposal.errorMessage ?? reason}`,
+        );
         await this.notifications.emit('CUTTING_SOLVE_FAILED', {
           entityId: proposalId.toString(),
           dedupeKey: `CUTTING_SOLVE_FAILED:${proposalId}`,
-          params: { ...params, reason },
+          params: {
+            ...params,
+            reason: userFacingSolveFailure(proposal.status, reason, proposal.errorMessage),
+          },
         });
       }
     } catch (error) {

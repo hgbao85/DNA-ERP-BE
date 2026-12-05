@@ -240,6 +240,33 @@ describe('NotificationsService', () => {
       });
     });
 
+    it('T2: 5 loại gửi / duyệt / từ chối lệnh hiện số LSX thay vì mã PI', async () => {
+      const withPi = prisma as unknown as Record<string, unknown>;
+      withPi.productionInvoice = { findUnique: jest.fn().mockResolvedValue({ id: 7n }) };
+      withPi.productionInvoiceItem = {
+        findMany: jest.fn().mockResolvedValue([{ productionInvoiceId: 7n, lsxCode: 'MY-313' }]),
+      };
+      (withPi.productionInvoice as { findMany?: jest.Mock }).findMany = jest
+        .fn()
+        .mockResolvedValue([{ id: 7n, code: 'PI-2026-031' }]);
+      for (const type of [
+        'PI_SENT_TO_QLSX',
+        'PI_SENT_TO_BOSS',
+        'PI_APPROVED_BY_BOSS',
+        'PI_REJECTED_BY_QLSX',
+        'PI_REJECTED_BY_BOSS',
+      ] as const) {
+        prisma.notification.create.mockClear();
+        await service.emit(type, {
+          entityId: '7',
+          params: { piCode: 'PI-2026-031', count: 1, reason: 'Sai.' },
+        });
+        const [arg] = prisma.notification.create.mock.calls[0] as [{ data: { title: string } }];
+        expect(arg.data.title).toContain('MY-313');
+        expect(arg.data.title).not.toContain('PI-2026-031');
+      }
+    });
+
     it('Câu 8: thông báo Mua hàng/Kho hiện số LSX ở tiêu đề, link vẫn giữ mã PI; loại khác không đổi', async () => {
       const withPi = prisma as unknown as Record<string, unknown>;
       withPi.productionInvoice = { findUnique: jest.fn().mockResolvedValue({ id: 7n }) };
@@ -974,6 +1001,57 @@ describe('NotificationsService', () => {
       );
     });
 
+    it('view=action: chưa lưu trữ, chưa đóng, ACTION_REQUIRED hoặc WARNING/CRITICAL chưa đọc - cùng điều kiện với actionCount', async () => {
+      await service.findMyNotifications(
+        {
+          page: 1,
+          limit: 20,
+          sortOrder: 'desc',
+          status: 'all',
+          view: 'action',
+        } as unknown as ListNotificationsQueryDto,
+        'user-1',
+      );
+
+      const where = {
+        userId: 'user-1',
+        archivedAt: null,
+        ...NotificationsService.actionViewWhere(),
+      };
+      expect(prisma.notificationRecipient.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({ where }),
+      );
+      expect(prisma.notificationRecipient.count).toHaveBeenCalledWith({ where });
+      expect(JSON.stringify(where)).toContain('"resolvedAt":null');
+      expect((where.AND as { OR: unknown[] }[])[0].OR).toEqual([
+        { notification: { category: 'ACTION_REQUIRED' } },
+        {
+          readAt: null,
+          notification: {
+            category: { not: 'ACTION_REQUIRED' },
+            severity: { in: ['WARNING', 'CRITICAL'] },
+          },
+        },
+      ]);
+    });
+
+    it('view=action vẫn giữ category cũ (FE cũ) và tìm kiếm', async () => {
+      await service.findMyNotifications(
+        {
+          page: 1,
+          limit: 20,
+          sortOrder: 'desc',
+          category: 'ALERT',
+          view: 'action',
+        } as unknown as ListNotificationsQueryDto,
+        'user-1',
+      );
+      const [arg] = prisma.notificationRecipient.findMany.mock.calls[0] as [
+        { where: { notification: unknown } },
+      ];
+      expect(arg.where.notification).toEqual({ category: 'ALERT' });
+    });
+
     it('resolved=true lọc theo resolvedAt: { not: null }', async () => {
       await service.findMyNotifications(
         {
@@ -1104,6 +1182,17 @@ describe('NotificationsService', () => {
       });
       expect(result.total).toBe(3);
       expect(result.byCategory).toEqual({ ACTION_REQUIRED: 2, RESULT: 1 });
+    });
+
+    it('actionCount đếm bằng đúng điều kiện view=action (1 hàm dựng where dùng chung)', async () => {
+      prisma.notificationRecipient.count.mockResolvedValue(5);
+
+      const result = await service.unreadCount('user-1');
+
+      expect(prisma.notificationRecipient.count).toHaveBeenCalledWith({
+        where: { userId: 'user-1', archivedAt: null, ...NotificationsService.actionViewWhere() },
+      });
+      expect(result.actionCount).toBe(5);
     });
   });
 

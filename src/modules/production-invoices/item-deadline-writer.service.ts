@@ -274,5 +274,21 @@ export class ItemDeadlineWriter {
         `Failed to create PI deadline notification (item ${after.id}): ${(error as Error).message}`,
       );
     }
+    // 05/12/2026: KHSX đã lưu mốc mới cho lệnh -> đóng nhắc "đặt lại mốc theo xưởng" của lệnh đó (sau commit, best-effort;
+    // lỗi đóng chỉ log - KHSX vẫn đóng tay được).
+    const piId = after.productionInvoiceId ?? before.productionInvoiceId;
+    if (piId != null) {
+      try {
+        await this.notifications.resolve({
+          entityType: 'PRODUCTION_INVOICE',
+          entityId: piId.toString(),
+          types: ['PI_TIMELINE_NEEDS_REPLAN'],
+        });
+      } catch (error) {
+        this.logger.error(
+          `Failed to resolve PI_TIMELINE_NEEDS_REPLAN (PI ${piId}): ${(error as Error).message}`,
+        );
+      }
+    }
   }
 }

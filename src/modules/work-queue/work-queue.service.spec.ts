@@ -113,7 +113,7 @@ describe('WorkQueueService', () => {
     expect(salesOrdersService.countReadyToShip).not.toHaveBeenCalled();
   });
 
-  it('QLSX (PRODUCTION_MANAGER) - cộng PI WAITING_QLSX với cutting-proposal cần xử lý tay', async () => {
+  it('QLSX (PRODUCTION_MANAGER) - chỉ đếm PI WAITING_QLSX, không cộng cutting-proposal cần xử lý', async () => {
     prisma.productionInvoiceItem.count.mockResolvedValue(3);
     cuttingProposalsService.countNeedsAction.mockResolvedValue(2);
 
@@ -122,10 +122,21 @@ describe('WorkQueueService', () => {
       warehouseScope: null,
     });
 
-    expect(result.counts.qlsxProductionQueue).toBe(5);
+    expect(result.counts.qlsxProductionQueue).toBe(3);
+    expect(cuttingProposalsService.countNeedsAction).not.toHaveBeenCalled();
+    expect(result.counts).not.toHaveProperty('adminCuttingNeedsAction');
     expect(prisma.productionInvoiceItem.count).toHaveBeenCalledWith({
       where: { prodApprovalStatus: 'WAITING_QLSX' },
     });
+  });
+
+  it('Admin - có khoá adminCuttingNeedsAction = số phương án cắt cần xử lý', async () => {
+    cuttingProposalsService.countNeedsAction.mockResolvedValue(4);
+
+    const result = await service.getWorkQueue({ roles: ['ADMIN'], warehouseScope: null });
+
+    expect(result.counts.adminCuttingNeedsAction).toBe(4);
+    expect(result.counts).not.toHaveProperty('qlsxProductionQueue');
   });
 
   it('Sếp (BOSS) - trả riêng SKU chờ duyệt và PI WAITING_BOSS', async () => {
@@ -627,7 +638,7 @@ describe('WorkQueueService', () => {
         warehouseScope: null,
       });
 
-      expect(result.counts.qlsxProductionQueue).toBe(3);
+      expect(result.counts.qlsxProductionQueue).toBe(2);
       expect(prisma.productionInvoiceItem.count).toHaveBeenCalledWith({
         where: {
           prodApprovalStatus: 'WAITING_QLSX',
