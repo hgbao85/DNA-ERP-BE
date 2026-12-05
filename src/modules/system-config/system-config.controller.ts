@@ -76,7 +76,7 @@ export class SystemConfigController {
     module: PERMISSION_MODULES.SYSTEM_CONFIG,
     action: PermissionAction.UPDATE,
   })
-  update(@Body() dto: UpdateSystemConfigDto) {
-    return this.systemConfigService.update(dto);
+  update(@Body() dto: UpdateSystemConfigDto, @CurrentUser('id') userId: string) {
+    return this.systemConfigService.update(dto, userId);
   }
 }

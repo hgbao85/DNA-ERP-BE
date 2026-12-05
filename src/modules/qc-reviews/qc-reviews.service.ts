@@ -24,6 +24,7 @@ import {
   isOrderCancelledById,
 } from '../../common/utils/floor-gate.util';
 import { processStepLabel } from '../../common/constants/process-steps.constant';
+import { vnDayKey } from '../../common/utils/floor-stats.util';
 
 /** Tên loại sắt kèm quy cách (vd 'Sắt vuông 6zem 15') - 1 lệnh có nhiều 'Sắt vuông 6zem' khác quy cách (17/11/2026). */
 const materialLabel = (
@@ -67,6 +68,15 @@ interface QcResultOptions {
   note?: string;
   /** Xưởng nơi làm (chỉ lô Sơn của lệnh Phước An: sơn ở Phú An) - người nhận lọc theo xưởng này thay vì mã lệnh. */
   workshopId?: string;
+  /** 05/12 (E06/E07): chữ cho tin rõ nghĩa + khoá gộp / tự đóng. `stageKey` PHOI/HAN/SON; `itemKey` định danh mảnh / cỡ đoạn. */
+  stageLabel?: string;
+  itemLabel?: string;
+  stageKey?: string;
+  itemKey?: string;
+  /** Khoá của các mục được chấm ĐẠT lần này (đóng QC_FAILED cũ). Bỏ trống = chỉ `itemKey`. */
+  passedItemKeys?: string[];
+  passedQty?: number;
+  shortQty?: number;
 }
 
 const QC_REVIEW_INCLUDE = {
@@ -193,27 +203,75 @@ export class QcReviewsService {
   ): Promise<void> {
     try {
       const ws = opts?.workshopId ? { workshopId: opts.workshopId } : {};
+      // 05/12 (E06/E07): thêm tham số hiển thị + khoá gộp. Khoá dùng mã PI (duy nhất như id PI) để khỏi đọc thêm DB.
+      const view = {
+        ...(opts?.stageLabel ? { stageLabel: opts.stageLabel } : {}),
+        ...(opts?.itemLabel ? { itemLabel: opts.itemLabel } : {}),
+        ...(opts?.shortQty ? { shortQty: opts.shortQty } : {}),
+      };
+      const failedKeyOf = (itemKey: string) =>
+        `QC_FAILED:${piCode}:${opts?.stageKey ?? senderRole}:${itemKey}`;
       if (failedQty > 0) {
         // note chỉ dành cho QC_PASSED; todo chỉ có ở Cắt / công đoạn phụ (Hàn / Sơn / pat / chân nhôm dùng câu mặc định).
         await this.notifications.emit('QC_FAILED', {
+          ...(opts?.itemKey ? { dedupeKey: failedKeyOf(opts.itemKey) } : {}),
           params: {
             piCode,
             failedQty,
             senderRole,
+            ...view,
             ...(opts?.detail ? { detail: opts.detail } : {}),
             ...(opts?.todo ? { todo: opts.todo } : {}),
             ...ws,
           },
         });
       } else {
+        // Chấm đạt (kể cả đợt bù): đóng tin QC_FAILED cũ cùng lệnh + công đoạn + mảnh / cỡ đoạn.
+        for (const key of opts?.passedItemKeys ?? (opts?.itemKey ? [opts.itemKey] : [])) {
+          await this.resolveQcFailed(failedKeyOf(key));
+        }
+        const passedKey = `QC_PASSED:${piCode}:${opts?.stageKey ?? senderRole}:${vnDayKey(new Date())}`;
+        const passedToday = opts?.stageKey ? await this.nextOpenCounter('QC_PASSED', passedKey) : 0;
         await this.notifications.emit('QC_PASSED', {
-          params: { piCode, ...ws, ...(opts?.note ? { note: opts.note } : {}) },
+          ...(opts?.stageKey ? { dedupeKey: passedKey } : {}),
+          params: {
+            piCode,
+            ...ws,
+            ...view,
+            ...(opts?.passedQty != null ? { passedQty: opts.passedQty } : {}),
+            ...(passedToday > 0 ? { passedToday } : {}),
+            ...(opts?.note ? { note: opts.note } : {}),
+          },
         });
       }
     } catch (error) {
       this.logger.error(
         `Failed to create QC result notification (PI ${piCode}): ${(error as Error).message}`,
       );
+    }
+  }
+
+  /** 05/12 (E07): đóng tin QC_FAILED theo khoá gộp; lỗi chỉ ghi log. */
+  private async resolveQcFailed(dedupeKey: string): Promise<void> {
+    try {
+      await this.notifications.resolveByDedupeKey('QC_FAILED', dedupeKey);
+    } catch (error) {
+      this.logger.error(`Failed to resolve QC_FAILED (${dedupeKey}): ${(error as Error).message}`);
+    }
+  }
+
+  /** 05/12 (E06): số đợt đạt trong ngày = `passedToday` của tin đang mở cùng khoá + 1 (tin đã đóng thì đếm lại từ 1). */
+  private async nextOpenCounter(type: 'QC_PASSED', dedupeKey: string): Promise<number> {
+    try {
+      const open = await this.prisma.notification.findFirst({
+        where: { type, dedupeKey, recipients: { some: { resolvedAt: null } } },
+        orderBy: { createdAt: 'desc' },
+        select: { data: true },
+      });
+      const prev = Number((open?.data as { passedToday?: unknown } | null)?.passedToday ?? 0);
+      return (Number.isFinite(prev) ? prev : 0) + 1;
+    } catch {
+      return 1;
     }
   }
 
@@ -336,6 +394,82 @@ export class QcReviewsService {
       return;
     }
     await this.notifyQcResult(piCode, failedQty, senderRole, opts);
+  }
+
+  /** Đọc số đoạn mỗi cỡ của đợt (best-effort: lỗi chỉ ghi log, trả map rỗng). */
+  private async readBundleTotals(
+    read: () => Promise<{ segmentSpecId: bigint; _sum: { qty: number | null } }[]>,
+  ): Promise<Map<string, number>> {
+    try {
+      const rows = await read();
+      return new Map(rows.map((r) => [r.segmentSpecId.toString(), r._sum.qty ?? 0]));
+    } catch (error) {
+      this.logger.error(`Failed to read bundle totals: ${(error as Error).message}`);
+      return new Map();
+    }
+  }
+
+  /**
+   * 05/12 (E06/E07): tin KCS của đợt Cắt / công đoạn phụ theo TỪNG CỠ ĐOẠN. Có cỡ lỗi: mỗi cỡ lỗi 1 tin QC_FAILED (khoá theo
+   * cỡ + công đoạn, chấm lại đạt thì tự đóng); các cỡ còn lại của đợt đã đạt nên đóng tin lỗi cũ của chúng. Không lỗi:
+   * 1 tin QC_PASSED gộp theo ngày. `bundleTotals` = số đoạn mỗi cỡ của đợt (lỗi đọc thì bỏ trống, tin vẫn phát).
+   */
+  private async notifySegmentQc(args: {
+    piCode: string;
+    stepKey: string;
+    material: string | undefined;
+    segments: { specId: string; mm: string; failed: number; short: number; scrap: number }[];
+    bundleTotals: Map<string, number>;
+    totalShort: number;
+    notes: string[];
+  }): Promise<void> {
+    const { piCode, stepKey, material, segments, bundleTotals, totalShort, notes } = args;
+    const stageLabel = 'Phôi';
+    const keyOf = (specId: string) => `seg${specId}:${stepKey}`;
+    const bySpec = new Map<string, { mm: string; failed: number; short: number; scrap: number }>();
+    for (const seg of segments) {
+      const cur = bySpec.get(seg.specId) ?? { mm: seg.mm, failed: 0, short: 0, scrap: 0 };
+      cur.failed += seg.failed;
+      cur.short += seg.short;
+      cur.scrap += seg.scrap;
+      bySpec.set(seg.specId, cur);
+    }
+    const failedSpecs = [...bySpec].filter(([, v]) => v.failed > 0);
+    if (failedSpecs.length > 0) {
+      for (const [specId, v] of failedSpecs) {
+        await this.notifyQcResult(piCode, v.failed, BUSINESS_ROLES.PHOI_STAFF, {
+          ...this.withShortText(
+            v.failed,
+            v.short,
+            'đoạn',
+            this.buildFailureText(stepKey, material, [{ mm: v.mm, qty: v.failed, scrap: v.scrap }]),
+            notes,
+          ),
+          stageLabel,
+          itemLabel: `đoạn ${v.mm} mm`,
+          stageKey: 'PHOI',
+          itemKey: keyOf(specId),
+          shortQty: v.short,
+        });
+      }
+      // Các cỡ khác của đợt không lỗi = đã đạt: đóng tin lỗi cũ của chúng (đợt bù).
+      for (const specId of bundleTotals.keys()) {
+        if (!failedSpecs.some(([id]) => id === specId)) {
+          await this.resolveQcFailed(`QC_FAILED:${piCode}:PHOI:${keyOf(specId)}`);
+        }
+      }
+      return;
+    }
+    const total = [...bundleTotals.values()].reduce((a, b) => a + b, 0);
+    await this.notifyQcResult(piCode, 0, BUSINESS_ROLES.PHOI_STAFF, {
+      ...this.withShortText(0, totalShort, 'đoạn', undefined, notes),
+      stageLabel,
+      itemLabel: `đoạn${material ? ` ${material}` : ''}`,
+      stageKey: 'PHOI',
+      passedItemKeys: [...new Set([...bundleTotals.keys(), ...bySpec.keys()])].map(keyOf),
+      ...(bundleTotals.size > 0 ? { passedQty: Math.max(0, total - totalShort) } : {}),
+      shortQty: totalShort,
+    });
   }
 
   private mfgStageToSenderRole(stage: MfgStage): string {
@@ -635,20 +769,31 @@ export class QcReviewsService {
       where: { id: bundle.steelIssue.productionInvoiceId },
       select: { code: true },
     });
-    await this.notifyQcResult(
-      invoice?.code ?? `#${bundle.steelIssue.productionInvoiceId}`,
-      totalFailed,
-      BUSINESS_ROLES.PHOI_STAFF,
-      this.withShortText(
-        totalFailed,
-        totalShort,
-        'đoạn',
-        totalFailed > 0
-          ? this.buildFailureText('CAT', materialLabel(bundle.steelIssue.material), failedBySize)
-          : undefined,
-        notes,
-      ),
+    const cutTotals = await this.readBundleTotals(() =>
+      this.prisma.cutPatternSegment.groupBy({
+        by: ['segmentSpecId'],
+        where: { cutBundleId: bundle.id },
+        _sum: { qty: true },
+      }),
     );
+    await this.notifySegmentQc({
+      piCode: invoice?.code ?? `#${bundle.steelIssue.productionInvoiceId}`,
+      stepKey: 'CAT',
+      material: materialLabel(bundle.steelIssue.material),
+      segments: dto.segments.map((seg) => {
+        const spec = specById.get(parseBigIntId(seg.segmentSpecId).toString())!;
+        return {
+          specId: spec.id.toString(),
+          mm: spec.cutLengthMm.toString(),
+          failed: seg.failedQty,
+          short: seg.shortQty ?? 0,
+          scrap: 0,
+        };
+      }),
+      bundleTotals: cutTotals,
+      totalShort,
+      notes,
+    });
 
     await this.segmentProductionService.recomputeAfterQc(
       bundle.steelIssue.productionInvoiceId,
@@ -851,19 +996,41 @@ export class QcReviewsService {
     );
 
     // Sau khi transaction commit - best-effort (lỗi chỉ ghi log).
-    await this.notifyQcResultForPi(
-      bundle.productionInvoiceId,
-      totalFailed,
-      BUSINESS_ROLES.PHOI_STAFF,
-      this.withShortText(
-        totalFailed,
+    try {
+      const pi = await this.prisma.productionInvoice.findUnique({
+        where: { id: bundle.productionInvoiceId },
+        select: { code: true },
+      });
+      const stepTotals = await this.readBundleTotals(() =>
+        this.prisma.stepBatchSegment.groupBy({
+          by: ['segmentSpecId'],
+          where: { stepBatch: { stepBundleId: bundle.id } },
+          _sum: { qty: true },
+        }),
+      );
+      await this.notifySegmentQc({
+        piCode: pi?.code ?? `#${bundle.productionInvoiceId}`,
+        stepKey: bundle.step,
+        material: materialLabel(bundle.material),
+        segments: dto.segments.map((seg) => {
+          const spec = specById.get(parseBigIntId(seg.segmentSpecId).toString())!;
+          return {
+            specId: spec.id.toString(),
+            mm: spec.cutLengthMm.toString(),
+            failed: seg.failedQty,
+            short: seg.shortQty ?? 0,
+            scrap: seg.failedQty > 0 ? (seg.scrapQty ?? 0) : 0,
+          };
+        }),
+        bundleTotals: stepTotals,
         totalShort,
-        'đoạn',
-        totalFailed > 0
-          ? this.buildFailureText(bundle.step, materialLabel(bundle.material), failedBySize)
-          : undefined,
-      ),
-    );
+        notes: [],
+      });
+    } catch (error) {
+      this.logger.error(
+        `Failed to create QC result notification (step bundle ${bundle.id}): ${(error as Error).message}`,
+      );
+    }
 
     this.publishRealtime(stepBundleId, 'QC_RECORDED', reviewedById);
     return this.toResponseDto(created);
@@ -1000,6 +1167,13 @@ export class QcReviewsService {
       {
         ...this.withShortText(dto.failedQty, shortQty, 'mảnh'),
         ...(sonWorkshopId ? { workshopId: sonWorkshopId } : {}),
+        stageLabel:
+          batch.stage === MfgStage.HAN ? 'Hàn' : batch.stage === MfgStage.SON ? 'Sơn' : 'Phôi',
+        itemLabel: batch.piece?.name,
+        stageKey: batch.stage,
+        itemKey: `piece${batch.pieceId}`,
+        passedQty,
+        shortQty,
       },
     );
     // Nhắc thủ kho Hàn chuyển mảnh sang Sơn (lệnh của xưởng không có kho Sơn). Best-effort, không làm hỏng lượt chấm.
@@ -1113,7 +1287,15 @@ export class QcReviewsService {
       bundle.productionOrder?.productionInvoiceItem?.productionInvoice?.code ?? `#${bundle.id}`,
       dto.failedQty,
       BUSINESS_ROLES.PHOI_STAFF,
-      this.withShortText(dto.failedQty, shortQty, 'mảnh'),
+      {
+        ...this.withShortText(dto.failedQty, shortQty, 'mảnh'),
+        stageLabel: 'Phôi',
+        itemLabel: `${bundle.piece?.name ?? 'mảnh'} (${processStepLabel(bundle.step)})`,
+        stageKey: 'PHOI',
+        itemKey: `piece${bundle.pieceId}:${bundle.step}`,
+        passedQty: bundle.qty - dto.failedQty - shortQty,
+        shortQty,
+      },
     );
     this.publishRealtime(pieceStepBundleId, 'QC_RECORDED', reviewedById, bundle.productionOrderId);
     return this.toResponseDto(created);
@@ -1212,7 +1394,15 @@ export class QcReviewsService {
       bundle.productionInvoiceId,
       dto.failedQty,
       BUSINESS_ROLES.PHOI_STAFF,
-      this.withShortText(dto.failedQty, shortQty, 'cái'),
+      {
+        ...this.withShortText(dto.failedQty, shortQty, 'cái'),
+        stageLabel: 'Phôi',
+        itemLabel: `vật tư TP ${bundle.recipe.outputMaterial.name} (${processStepLabel(bundle.step)})`,
+        stageKey: 'PHOI',
+        itemKey: `recipe${bundle.recipeId}:${bundle.step}`,
+        passedQty: bundle.qty - dto.failedQty - shortQty,
+        shortQty,
+      },
     );
     return this.toResponseDto(created);
   }

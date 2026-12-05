@@ -206,7 +206,14 @@ describe('MaterialYieldIssuesService', () => {
 
       expect(notificationsService.emit).toHaveBeenCalledWith('MATERIAL_YIELD_ISSUE_TO_PHOI', {
         entityId: '100',
-        params: { piCode: 'PI-31', materialCode: 'VTTP-001', qty: 5, unit: material.unit },
+        params: {
+          piCode: 'PI-31',
+          materialCode: 'VTTP-001',
+          materialName: material.name,
+          qty: 5,
+          unit: material.unit,
+          unitLabel: material.unit,
+        },
       });
     });
 

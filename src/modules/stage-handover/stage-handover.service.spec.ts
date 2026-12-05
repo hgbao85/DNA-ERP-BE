@@ -388,7 +388,7 @@ describe('StageHandoverService - giao nhận giữa tổ (24/11/2026)', () => {
     });
 
     it('Phôi: theo loại sắt (mm), ghi dòng + báo Sếp / QLSX', async () => {
-      db.material.findUnique.mockResolvedValue({ code: 'SAT-1' });
+      db.material.findUnique.mockResolvedValue({ code: 'SAT-1', name: 'Sắt hộp 6zem' });
       db.stageHandoverOverride.create.mockResolvedValue({
         id: 1n,
         productionInvoiceId: 100n,
@@ -426,7 +426,7 @@ describe('StageHandoverService - giao nhận giữa tổ (24/11/2026)', () => {
           params: expect.objectContaining({
             piCode: 'PI-1',
             unit: 'mm',
-            target: 'sắt SAT-1',
+            target: 'sắt Sắt hộp 6zem',
           }) as unknown,
         }),
       );

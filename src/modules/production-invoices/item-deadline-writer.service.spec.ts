@@ -8,7 +8,10 @@ const day = (s: string) => new Date(`${s}T00:00:00.000Z`);
 
 describe('ItemDeadlineWriter (Phần A – Đợt 9)', () => {
   let writer: ItemDeadlineWriter;
-  let prisma: { auditLog: { create: jest.Mock } };
+  let prisma: {
+    auditLog: { create: jest.Mock };
+    purchaseProposalItem: { findMany: jest.Mock };
+  };
   let notifications: { emit: jest.Mock; resolve: jest.Mock };
   let tx: {
     productionInvoiceItem: { findMany: jest.Mock; update: jest.Mock };
@@ -17,7 +20,10 @@ describe('ItemDeadlineWriter (Phần A – Đợt 9)', () => {
   };
 
   beforeEach(() => {
-    prisma = { auditLog: { create: jest.fn().mockResolvedValue({}) } };
+    prisma = {
+      auditLog: { create: jest.fn().mockResolvedValue({}) },
+      purchaseProposalItem: { findMany: jest.fn().mockResolvedValue([]) },
+    };
     notifications = {
       emit: jest.fn().mockResolvedValue(undefined),
       resolve: jest.fn().mockResolvedValue(undefined),
@@ -120,6 +126,39 @@ describe('ItemDeadlineWriter (Phần A – Đợt 9)', () => {
           params: expect.objectContaining({ note: 'Sếp đã duyệt', piCode: 'PI-7' }) as unknown,
         }),
       );
+    });
+
+    // E08 (05/12/2026): đổi mốc mua vật tư chỉ báo người mua CÓ vật tư trong lệnh.
+    describe('E08: người mua của mốc mua vật tư', () => {
+      const afterMaterial = { ...base, materialDeadline: day('2026-11-05') };
+      const emitParams = () =>
+        (notifications.emit.mock.calls as [string, { params: Record<string, unknown> }][])[0][1]
+          .params;
+
+      it('mọi dòng mua của lệnh đều có người mua -> params.buyerIds (không trùng)', async () => {
+        prisma.purchaseProposalItem.findMany.mockResolvedValue([
+          { material: { buyerId: 'u-a' } },
+          { material: { buyerId: 'u-b' } },
+          { material: { buyerId: 'u-a' } },
+        ]);
+        await writer.auditAndNotifyDeadlineChange('PI-7', base, afterMaterial);
+        expect(emitParams().buyerIds).toEqual(['u-a', 'u-b']);
+        expect(prisma.purchaseProposalItem.findMany).toHaveBeenCalledWith(
+          expect.objectContaining({
+            where: { proposal: { productionInvoiceId: 7n } },
+          }),
+        );
+      });
+
+      it('có vật tư chưa giao người mua -> không buyerIds (báo cả vai Mua hàng như cũ)', async () => {
+        prisma.purchaseProposalItem.findMany.mockResolvedValue([
+          { material: { buyerId: 'u-a' } },
+          { material: { buyerId: null } },
+        ]);
+        await writer.auditAndNotifyDeadlineChange('PI-7', base, afterMaterial);
+        expect(emitParams().buyerIds).toBeUndefined();
+        expect(emitParams().roles).toContain('PURCHASER');
+      });
     });
 
     it('không đổi gì thì không audit / báo', async () => {

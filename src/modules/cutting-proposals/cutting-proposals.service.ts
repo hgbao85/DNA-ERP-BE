@@ -3183,6 +3183,7 @@ export class CuttingProposalsService implements OnApplicationBootstrap {
     >();
     const baseWarehouseByMaterialId = new Map<bigint, WarehouseLike | null>();
     const materialCodeById = new Map<bigint, string>();
+    const materialNameById = new Map<bigint, string>();
     const warehouseCodeById = new Map<bigint, string>();
     if (buyableLines.length > 0) {
       const materials = await this.prisma.material.findMany({
@@ -3190,6 +3191,7 @@ export class CuttingProposalsService implements OnApplicationBootstrap {
         select: {
           id: true,
           code: true,
+          name: true,
           warehouseId: true,
           warehouse: { select: { id: true, code: true, kind: true, workshopId: true } },
         },
@@ -3212,6 +3214,7 @@ export class CuttingProposalsService implements OnApplicationBootstrap {
           );
         }
         materialCodeById.set(m.id, m.code);
+        materialNameById.set(m.id, m.name);
         warehouseCodeById.set(m.warehouseId, m.warehouse.code);
         warehouseByMaterialId.set(m.id, {
           warehouseId: m.warehouseId,
@@ -3885,6 +3888,9 @@ export class CuttingProposalsService implements OnApplicationBootstrap {
               params: {
                 piCode: pi.code,
                 materialCode: materialCodeById.get(ev.materialId) ?? ev.materialId.toString(),
+                // 05/12 (E04): tên vật tư + đơn vị cây (sắt cây xuất theo cây).
+                materialName: materialNameById.get(ev.materialId),
+                unitLabel: 'cây',
                 issuedQty: ev.issuedQty,
                 neededQty: ev.neededQty,
                 overQty: ev.overQty,

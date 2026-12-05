@@ -789,7 +789,8 @@ export class IssueSlipsService {
       { timeout: 60_000 },
     );
 
-    for (const issue of done.steel) await this.steelIssues.afterCreate(issue, userId);
+    // 05/12 (E04): 1 phiếu = 1 tin "sắt đã xuất" cho Phôi (không còn mỗi loại sắt 1 tin).
+    await this.steelIssues.afterCreateForSlip(done.steel, userId, { id: slip.id, code: slip.code });
     for (const issue of done.consumables) await this.materialIssues.afterCreate(issue, userId);
     for (const issue of done.weavingPieces) await this.weaving.afterPieceIssue(issue, userId);
     for (const issue of done.packagings) await this.packaging.afterCreate(issue, userId);

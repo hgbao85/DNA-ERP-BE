@@ -54,11 +54,21 @@ describe('notifyPurchaseProposalCreated - người nhận theo người mua (N-4
 });
 
 describe('notifyPurchaseDemandDropped - nhu cầu giảm dưới số đã ký (câu 3 với người A)', () => {
-  const run = async (input: { neededQty: number; signedQty: number }, buyerId: string | null) => {
+  const run = async (
+    input: { neededQty: number; signedQty: number },
+    buyerId: string | null,
+    barLine = true,
+  ) => {
     const prisma = {
       productionInvoice: { findUnique: jest.fn().mockResolvedValue({ code: 'PI-2026-031' }) },
       material: {
-        findUnique: jest.fn().mockResolvedValue({ code: 'SAT-001', unit: 'cây', buyerId }),
+        findUnique: jest
+          .fn()
+          .mockResolvedValue({ code: 'SAT-001', name: 'Sắt hộp 6zem', unit: 'Mm', buyerId }),
+      },
+      // Dòng mua có chiều dài cây (stockLengthMm) -> đơn vị hiển thị là "cây".
+      purchaseProposalItem: {
+        findFirst: jest.fn().mockResolvedValue(barLine ? { id: 1n } : null),
       },
     };
     const notifications = { emit: jest.fn().mockResolvedValue(undefined) };
@@ -79,12 +89,27 @@ describe('notifyPurchaseDemandDropped - nhu cầu giảm dưới số đã ký (
       params: {
         piCode: 'PI-2026-031',
         materialCode: 'SAT-001',
-        unit: 'cây',
+        materialName: 'Sắt hộp 6zem',
+        unit: 'Mm',
+        unitLabel: 'cây',
         neededQty: 50,
         signedQty: 110,
         buyerIds: ['u-buyer'],
       },
     });
+  });
+
+  it('E04: dòng mua không phải sắt cây -> unitLabel giữ đơn vị vật tư', async () => {
+    const emit = await run({ neededQty: 50, signedQty: 110 }, 'u-buyer', false);
+    expect(emit).toHaveBeenCalledWith(
+      'PURCHASE_DEMAND_DROPPED',
+      expect.objectContaining({
+        params: expect.objectContaining({
+          materialName: 'Sắt hộp 6zem',
+          unitLabel: 'Mm',
+        }) as unknown,
+      }),
+    );
   });
 
   it('nhu cầu không giảm dưới số đã ký -> không báo', async () => {

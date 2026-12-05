@@ -85,7 +85,7 @@ export interface SegmentOverageNotificationParams {
 export interface StageHandoverOverrideNotificationParams {
   piCode: string;
   stageLabel: string;
-  /** Mảnh (SKU) hoặc loại sắt được mở. */
+  /** Mảnh (SKU) hoặc loại sắt được mở - đã là tên hiển thị, vd "PB mảnh đan, SKU PB-SP1" / "sắt Sắt hộp 6zem" (không ngoặc, không mã SAT). */
   target: string;
   qty: number;
   /** 'mảnh' | 'mm' */
@@ -194,15 +194,18 @@ const specSetupLink = () => ({ module: 'production', page: 'setup' });
 // và forward sang Sếp (approve-parts/approve-detail).
 /** Người nhận thông báo trạng thái xưởng: các tổ làm theo lệnh (Phôi/Hàn/Sơn/KCS) + thủ kho 3 kho vật lý. Thủ kho xác định theo
  *  `warehouseScope` (không theo role WAREHOUSE_STAFF đơn thuần: dữ liệu demo cho cả khsx/sales giữ role này) và loại Mua hàng. */
-const floorStageRecipients = (): RecipientCriteria => ({
+const floorStageRecipients = (p?: { warehouseCodes?: string[] }): RecipientCriteria => ({
   roles: [
     BUSINESS_ROLES.PHOI_STAFF,
     BUSINESS_ROLES.HAN_STAFF,
     BUSINESS_ROLES.SON_STAFF,
     BUSINESS_ROLES.KCS_STAFF,
   ],
-  warehouseIds: ['phoi-son-han', 'vat-tu-tp', 'thanh-pham'],
-  warehouseFamilies: true,
+  // 05/12/2026 (E08): nơi phát truyền `warehouseCodes` (kho Phôi/Hàn/Sơn của xưởng lệnh + kho nhận thành phẩm) thì chỉ thủ kho các
+  // kho đó nhận (mã kho đúng từng kho, không mở rộng theo nhóm); không có thì giữ như cũ (cả 3 nhóm kho).
+  ...(p?.warehouseCodes?.length
+    ? { warehouseIds: p.warehouseCodes, warehouseFamilies: false }
+    : { warehouseIds: ['phoi-son-han', 'vat-tu-tp', 'thanh-pham'], warehouseFamilies: true }),
   warehouseScopeRoles: [BUSINESS_ROLES.WAREHOUSE_STAFF],
   warehouseScopeExcludeRoles: [BUSINESS_ROLES.PURCHASER],
   excludeRoles: [BUSINESS_ROLES.PURCHASER],
@@ -221,6 +224,8 @@ export interface PiNotificationParams {
   count: number;
   reason?: string;
   errorMessage?: string;
+  /** 05/12/2026 (E05): mã PI thật khi `piCode` đã là số LSX (lệnh bị xoá trước khi emit nên withLenhCode không tra được). */
+  piRawCode?: string;
 }
 
 const piLabel = (p: PiNotificationParams) => `${p.piCode}: ${p.count} SKU`;
@@ -229,6 +234,22 @@ const piLabel = (p: PiNotificationParams) => `${p.piCode}: ${p.count} SKU`;
 function reasonText(reason: string | null | undefined): string {
   const t = (reason ?? '').trim().replace(/[.!?…]+$/u, '');
   return t || 'không nêu lý do';
+}
+
+/** 05/12/2026 (E04): tên vật tư để hiện trong câu - có `materialName` thì dùng, tin cũ trong DB chỉ có mã thì giữ mã. */
+function matName(p: { materialName?: string; materialCode?: string }): string {
+  return p.materialName ?? p.materialCode ?? 'Vật tư';
+}
+
+/** 05/12/2026 (E04): " cây" / " kg"... (có dấu cách đầu) - `unitLabel` (đã tính đúng sắt cây) ưu tiên hơn `unit` cấu hình; rỗng khi không có. */
+function unitSuffix(p: { unitLabel?: string; unit?: string }): string {
+  const u = p.unitLabel ?? p.unit;
+  return u ? ` ${u}` : '';
+}
+
+/** 05/12/2026 (E05): mã PI thật để dựng link focus. Tin mà nơi phát đã truyền sẵn số LSX vào `piCode` thì truyền thêm `piRawCode`. */
+function rawPiCode(p: { piCode: string; piRawCode?: string }): string {
+  return p.piRawCode ?? p.piCode;
 }
 
 /** Tên kho đứng sau chữ "Kho" trong câu: không thêm "Kho" nếu tên kho đã bắt đầu bằng "Kho" (như workshopLabel với "Xưởng"). */
@@ -253,11 +274,20 @@ export interface PurchaseProposalNotificationParams {
   warehouseCodes?: string[];
   /** Chỉ `PURCHASE_PROPOSAL_CREATED`: người mua được giao các vật tư còn chờ (Material.buyerId). Vắng = báo mọi Mua hàng. */
   buyerIds?: string[];
+  /** 05/12/2026 (E04): tên vật tư + đơn vị hiển thị (sắt cây = "cây"). Thiếu ở tin cũ thì dùng `materialCode` / `unit`. */
+  materialName?: string;
+  unitLabel?: string;
+  /** 05/12/2026 (E03), chỉ `PURCHASE_PROPOSAL_ITEM_RECEIVED`: số dòng của lệnh đã nhận trong ngày (tin gộp theo lệnh + ngày). */
+  linesToday?: number;
+  /** 05/12/2026 (E05): mã PI thật khi `piCode` đã là số LSX (dùng cho link). */
+  piRawCode?: string;
 }
 
 /** `PURCHASE_RECEIPT_REJECTED` (Đợt 5d). */
 export interface PurchaseReceiptRejectedParams {
   materialCode: string;
+  materialName?: string;
+  unitLabel?: string;
   unit?: string;
   deliveredQty: number;
   reason: string;
@@ -269,6 +299,8 @@ export interface PurchaseReceiptRejectedParams {
 /** Kho nhận vượt số còn lại của đơn (Đợt 5e, bản v8 4.12). */
 export interface PurchaseOverReceivedParams {
   materialCode: string;
+  materialName?: string;
+  unitLabel?: string;
   unit?: string;
   receivedQty: number;
   overQty: number;
@@ -282,6 +314,8 @@ export interface PurchaseOverReceivedParams {
 export interface PurchaseOrderQtyResetParams {
   piCode: string;
   materialCode: string;
+  materialName?: string;
+  unitLabel?: string;
   unit?: string;
   /** Số mua người mua đã nhập (bị bỏ). */
   oldOrderQty: number;
@@ -296,6 +330,8 @@ export interface PurchaseOrderQtyResetParams {
 export interface PurchaseDemandDroppedParams {
   piCode: string;
   materialCode: string;
+  materialName?: string;
+  unitLabel?: string;
   unit?: string;
   /** Nhu cầu mới sau khi tính lại. */
   neededQty: number;
@@ -308,6 +344,10 @@ export interface PurchaseDemandDroppedParams {
 export interface FloorStageNotificationParams {
   piCode: string;
   poNumber: string;
+  /** 05/12/2026 (E08): mã kho Phôi + Hàn + Sơn của xưởng lệnh + kho nhận thành phẩm - có thì chỉ thủ kho các kho này nhận
+   *  (thiếu = như cũ: thủ kho mọi kho Phôi/Hàn/Sơn/vật tư TP/thành phẩm). */
+  warehouseCodes?: string[];
+  piRawCode?: string;
 }
 
 /** Mốc kế hoạch của 1 dòng SKU trong lệnh sản xuất bị đổi ("Sửa thời hạn"). Người nhận do service tính (theo mốc nào
@@ -321,6 +361,9 @@ export interface PiDeadlineChangedNotificationParams {
   warehouseIds: string[];
   /** Phần A – Đợt 9: ghi chú đứng đầu nội dung, vd "Sếp đã duyệt". */
   note?: string;
+  /** 05/12/2026 (E08): người mua CÓ vật tư trong lệnh. Có (không rỗng) thì thay cho cả vai Mua hàng ở `roles`. */
+  buyerIds?: string[];
+  piRawCode?: string;
 }
 
 // ─── Phần A – Đợt 9 (YC2): sửa kế hoạch (mốc) ở mọi giai đoạn + Sếp duyệt lại ──────────────────────────────────────────
@@ -391,6 +434,7 @@ export interface SteelReturnShortNotificationParams {
   lenhCode: string;
   factoryCode: string;
   materialCode: string;
+  materialName?: string;
   lengthMm: number;
   recordedBars: number;
   countedBars: number;
@@ -404,12 +448,18 @@ export interface SteelIssueNotificationParams {
   piCode: string;
   materialCode: string;
   barCount: number;
+  /** 05/12/2026 (E04): 1 phiếu xuất sắt = 1 tin. Có `lines` thì câu liệt kê từng loại sắt; thiếu thì dùng `materialCode` + `barCount`. */
+  lines?: Array<{ materialName?: string; materialCode?: string; qty: number; unitLabel?: string }>;
+  /** Mã phiếu xuất (XK-...) để đứng đầu câu. Tuỳ chọn. */
+  slipCode?: string;
+  materialName?: string;
 }
 
 /** Phôi nhận sắt LỆCH số kho xuất (2026-10-12). */
 export interface SteelIssueReceivedMismatchParams {
   piCode: string;
   materialCode: string;
+  materialName?: string;
   barCount: number;
   receivedBarCount: number;
   receiverName: string;
@@ -540,6 +590,12 @@ export interface QcResultNotificationParams {
   todo?: string;
   /** P1 (18/11/2026, TUỲ CHỌN): xưởng của lệnh (id, chuỗi số) để lọc tin theo xưởng QLSX. Thiếu = không suy ra được xưởng. */
   workshopId?: string;
+  /** 05/12/2026 (E06, TUỲ CHỌN): công đoạn ("Phôi" / "Hàn" / "Sơn" / "Chuyền kiểm"), tên mảnh / đoạn / vật tư vừa chấm, số đạt / thiếu.
+   *  Có `stageLabel` thì tiêu đề dùng câu mới; thiếu thì giữ câu cũ (tin cũ trong DB). */
+  stageLabel?: string;
+  itemLabel?: string;
+  passedQty?: number;
+  shortQty?: number;
 }
 
 /** KCS chấm đạt (P1, 18/11/2026). `note` (vd câu "KCS ghi thiếu N ... so với số báo") thay câu mặc định "Không có lỗi.". */
@@ -547,6 +603,13 @@ export interface QcPassedNotificationParams {
   piCode: string;
   workshopId?: string;
   note?: string;
+  /** 05/12/2026 (E06, TUỲ CHỌN): xem QcResultNotificationParams. `passedToday` = số đợt đạt của lệnh + công đoạn trong ngày (tin gộp). */
+  stageLabel?: string;
+  itemLabel?: string;
+  passedQty?: number;
+  failedQty?: number;
+  shortQty?: number;
+  passedToday?: number;
 }
 
 /** Phase 3b, nhóm 7.5-ii "Xuất vật tư tiêu hao / vật tư thành phẩm / bao bì" (xem changelog
@@ -555,6 +618,9 @@ export interface QcPassedNotificationParams {
 export interface MaterialIssueNotificationParams {
   piCode: string;
   materialCode: string;
+  /** 05/12/2026 (E04): tên vật tư + đơn vị hiển thị; thiếu thì dùng `materialCode` / `unit`. */
+  materialName?: string;
+  unitLabel?: string;
   qty: number;
   unit: string;
   /** Chỉ `MATERIAL_ISSUE_TO_TEAM` dùng - quyết định tổ nhận (Hàn hay Sơn). */
@@ -570,6 +636,11 @@ export interface WarehouseTransferNotificationParams {
   fromWarehouseName: string;
   itemCount: number;
   reason?: string;
+  /** 05/12/2026 (E06): lệnh + tóm tắt hàng + kho đích để câu nêu rõ chuyện gì. Thiếu = câu cũ. */
+  piCode?: string;
+  /** vd "8 PB mảnh không đan". */
+  summary?: string;
+  toWarehouseName?: string;
 }
 
 /** Phase 3b, nhóm 7.5-v "Chuyền kiểm có lỗi" (xem changelog 2026-09-25 mục 24). Recipient CHỈ
@@ -581,6 +652,9 @@ export interface TransferCheckDefectNotificationParams {
   piCode: string;
   pieceName: string;
   defectCount: number;
+  /** 05/12/2026 (E06): số mảnh lỗi + nhãn mảnh/SKU hiển thị. Thiếu = câu cũ (dùng `pieceName` / `defectCount`). */
+  defectQty?: number;
+  itemLabel?: string;
   /** Lý do của lỗi ĐẦU TIÊN trong lần kiểm này - đủ cho QLSX biết sơ bộ, không liệt kê hết mọi lý
    *  do (1 lần kiểm có thể có nhiều defect khác lý do nhau). */
   reason: string;
@@ -623,6 +697,10 @@ export interface WeavingPromiseDueParams {
 
 export interface WeavingIssueNotificationParams {
   poNumber: string;
+  /** 05/12/2026 (E05): mã PI của lệnh (withLenhCode đổi sang số LSX) - có thì đứng đầu câu thay mã PO. */
+  piCode?: string;
+  /** 05/12/2026 (E08): kho nhận thành phẩm của lệnh - có thì CHỈ thủ kho kho này nhận. */
+  warehouseCode?: string;
   pieceName: string;
   weavingPointName: string;
   outstandingQty: number;
@@ -937,8 +1015,9 @@ const notificationTypeDefinitions = {
     severity: 'WARNING',
     entityType: 'SKU',
     title: (p: SkuNotificationParams) => `${skuLabel(p)}: định mức mảnh bị trả lại`,
+    // 05/12/2026 (E21): reasonText bỏ dấu chấm cuối của lý do - trước đây ra "..".
     message: (p: SkuNotificationParams) =>
-      `KHSX trả lại: ${p.reason ?? 'không nêu lý do'}. Sửa rồi nộp lại.`,
+      `KHSX trả lại: ${reasonText(p.reason)}. Sửa rồi nộp lại.`,
     link: specSetupLink,
     recipients: skuNeedsQuotaRecipients(BUSINESS_ROLES.SPEC_STEEL_STAFF),
   } satisfies NotificationTypeDef<SkuNotificationParams>,
@@ -950,7 +1029,7 @@ const notificationTypeDefinitions = {
     entityType: 'SKU',
     title: (p: SkuNotificationParams) => `${skuLabel(p)}: định mức chi tiết bị trả lại`,
     message: (p: SkuNotificationParams) =>
-      `KHSX trả lại: ${p.reason ?? 'không nêu lý do'}. Sửa rồi nộp lại.`,
+      `KHSX trả lại: ${reasonText(p.reason)}. Sửa rồi nộp lại.`,
     link: specSetupLink,
     recipients: skuNeedsQuotaRecipients(BUSINESS_ROLES.SPEC_ACCESSORY_PACKAGING_STAFF),
   } satisfies NotificationTypeDef<SkuNotificationParams>,
@@ -1004,7 +1083,8 @@ const notificationTypeDefinitions = {
     entityType: 'SKU',
     title: (p: SkuNotificationParams) => `SKU bị Sếp từ chối: ${skuLabel(p)}`,
     message: (p: SkuNotificationParams) =>
-      `Lý do: ${reasonText(p.reason)}. Cần làm lại từ đầu (cả 2 nhánh).`,
+      // 05/12/2026 (E01): Sếp từ chối thì quyết định duyệt của KHSX ở cả 2 nhánh bị đặt lại, số liệu định mức giữ nguyên.
+      `Sếp từ chối: ${reasonText(p.reason)}. KHSX duyệt lại cả 2 nhánh định mức (số liệu đã nhập giữ nguyên).`,
     link: () => ({
       module: 'production_plan',
       page: 'duyet-sku',
@@ -1076,7 +1156,8 @@ const notificationTypeDefinitions = {
       alternatives: [{ module: 'production_plan', page: 'lenh-sx' }],
     }),
     title: (p: PiNotificationParams) => `${piLabel(p)} đã được Sếp duyệt`,
-    message: () => 'Đã tạo lệnh sản xuất, bắt đầu cắt sắt.',
+    // 05/12/2026 (E22): xưởng chỉ làm khi QLSX bấm Bắt đầu.
+    message: () => 'Sếp đã duyệt lệnh. Chờ QLSX bấm Bắt đầu thì xưởng mới làm.',
     recipients: () => ({
       roles: [BUSINESS_ROLES.PRODUCTION_PLANNER, BUSINESS_ROLES.PRODUCTION_MANAGER],
     }),
@@ -1211,7 +1292,7 @@ const notificationTypeDefinitions = {
       // có dòng để chỉ tới. `focus` theo MÃ PI vì danh sách đó không biết id đề xuất mua.
       module: 'production',
       page: 'ke-hoach',
-      params: { focus: `PI_CODE:${p.piCode}` },
+      params: { focus: `PI_CODE:${rawPiCode(p)}` },
     }),
     recipients: () => ({ roles: [BUSINESS_ROLES.PRODUCTION_MANAGER] }),
   } satisfies NotificationTypeDef<PurchaseProposalNotificationParams>,
@@ -1229,12 +1310,14 @@ const notificationTypeDefinitions = {
       // có dòng để chỉ tới. `focus` theo MÃ PI vì danh sách đó không biết id đề xuất mua.
       module: 'production',
       page: 'ke-hoach',
-      params: { focus: `PI_CODE:${p.piCode}` },
+      params: { focus: `PI_CODE:${rawPiCode(p)}` },
       alternatives: [{ module: 'inbound_warehouse', page: 'lich-su-kho' }],
     }),
     title: (p: PurchaseProposalNotificationParams) => `${p.piCode}: hàng về kho`,
+    // 05/12/2026 (E03, E04): tên vật tư + đơn vị hiển thị; tin gộp theo lệnh + ngày nên nêu số dòng đã nhận trong ngày.
     message: (p: PurchaseProposalNotificationParams) =>
-      `${p.materialCode ?? 'Vật tư'}: đã nhận ${p.qty ?? 0}${p.unit ? ` ${p.unit}` : ''}.`,
+      `${matName(p)}: đã nhận ${p.qty ?? 0}${unitSuffix(p)}.` +
+      ((p.linesToday ?? 0) > 1 ? ` Hôm nay đã nhận ${p.linesToday} dòng của lệnh này.` : ''),
     recipients: (p: PurchaseProposalNotificationParams & { warehouseCode?: string }) => ({
       ...(p.warehouseCode
         ? {
@@ -1258,7 +1341,7 @@ const notificationTypeDefinitions = {
       // có dòng để chỉ tới. `focus` theo MÃ PI vì danh sách đó không biết id đề xuất mua.
       module: 'production',
       page: 'ke-hoach',
-      params: { focus: `PI_CODE:${p.piCode}` },
+      params: { focus: `PI_CODE:${rawPiCode(p)}` },
       alternatives: [{ module: 'purchasing', page: 'lenh-mua-ncc' }],
     }),
     title: (p: PurchaseProposalNotificationParams) => `${p.piCode}: đề xuất mua đã đủ hàng`,
@@ -1275,9 +1358,9 @@ const notificationTypeDefinitions = {
     severity: 'WARNING',
     entityType: 'PURCHASE_PROPOSAL',
     title: (p: PurchaseReceiptRejectedParams) =>
-      `Kho từ chối nhận ${p.materialCode}${p.orderCode ? ` - đơn ${p.orderCode}` : ''}`,
+      `Kho từ chối nhận ${matName(p)}${p.orderCode ? ` - đơn ${p.orderCode}` : ''}`,
     message: (p: PurchaseReceiptRejectedParams) =>
-      `Phiếu giao ${p.deliveredQty}${p.unit ? ` ${p.unit}` : ''}. Lý do: ${p.reason}`,
+      `Phiếu giao ${p.deliveredQty}${unitSuffix(p)}. Lý do: ${p.reason}`,
     link: () => ({ module: 'purchasing', page: 'don-dat-hang' }),
     recipients: (p: PurchaseReceiptRejectedParams) =>
       p.buyerIds.length > 0 ? { userIds: p.buyerIds } : { roles: [BUSINESS_ROLES.PURCHASER] },
@@ -1290,9 +1373,9 @@ const notificationTypeDefinitions = {
     severity: 'WARNING',
     entityType: 'PURCHASE_PROPOSAL',
     title: (p: PurchaseOverReceivedParams) =>
-      `Kho nhận vượt ${p.overQty}${p.unit ? ` ${p.unit}` : ''} ${p.materialCode}${p.orderCode ? ` - đơn ${p.orderCode}` : ''}`,
+      `Kho nhận vượt ${p.overQty}${unitSuffix(p)} ${matName(p)}${p.orderCode ? ` - đơn ${p.orderCode}` : ''}`,
     message: (p: PurchaseOverReceivedParams) =>
-      `Thực nhận ${p.receivedQty}${p.unit ? ` ${p.unit}` : ''}, phần vượt vào tồn chưa giữ. Lý do: ${p.reason}`,
+      `Thực nhận ${p.receivedQty}${unitSuffix(p)}, phần vượt vào tồn chưa giữ. Lý do: ${p.reason}`,
     link: () => ({ module: 'purchasing', page: 'nhan-vuot' }),
     recipients: (p: PurchaseOverReceivedParams) =>
       p.buyerIds.length > 0 ? { userIds: p.buyerIds } : { roles: [BUSINESS_ROLES.PURCHASER] },
@@ -1306,7 +1389,7 @@ const notificationTypeDefinitions = {
     severity: 'WARNING',
     entityType: 'PURCHASE_PROPOSAL',
     title: (p: PurchaseDemandDroppedParams) =>
-      `${p.piCode}: ${p.materialCode} chỉ còn cần ${p.neededQty}${p.unit ? ` ${p.unit}` : ''}, đã ký mua ${p.signedQty}`,
+      `${p.piCode}: ${matName(p)} chỉ còn cần ${p.neededQty}${unitSuffix(p)}, đã ký mua ${p.signedQty}`,
     message: () =>
       'Phiếu đã có Giám đốc ký nên phần mềm không tự sửa. Nhà cung cấp chưa giao thì làm phiếu thay thế; đã giao hoặc giữ đơn thì nhận đủ - phần dư vào tồn tự do.',
     link: () => ({ module: 'purchasing', page: 'don-dat-hang' }),
@@ -1323,7 +1406,7 @@ const notificationTypeDefinitions = {
     severity: 'WARNING',
     entityType: 'PURCHASE_PROPOSAL',
     title: (p: PurchaseOrderQtyResetParams) =>
-      `Số cần mua ${p.materialCode} giảm còn ${p.newBuyQty}${p.unit ? ` ${p.unit}` : ''} - nhập lại số mua${p.slipPrinted ? ' - phiếu đã in, cần in lại' : ''}`,
+      `Số cần mua ${matName(p)} giảm còn ${p.newBuyQty}${unitSuffix(p)} - nhập lại số mua${p.slipPrinted ? ' - phiếu đã in, cần in lại' : ''}`,
     message: (p: PurchaseOrderQtyResetParams) =>
       `${p.piCode}: số mua bạn nhập trước đó (${p.oldOrderQty}) đã được bỏ vì nhu cầu giảm.${p.slipPrinted ? ' Phiếu đã in cần in lại.' : ''}`,
     link: () => ({ module: 'purchasing', page: 'don-dat-hang' }),
@@ -1347,7 +1430,13 @@ const notificationTypeDefinitions = {
     entityType: 'STEEL_ISSUE',
     title: (p: SteelIssueNotificationParams) =>
       `${p.piCode}: sắt đã xuất - công nhân nhận bằng mã QR "Khu nhận sắt" của xưởng`,
-    message: (p: SteelIssueNotificationParams) => `${p.materialCode}: ${p.barCount} cây.`,
+    // 05/12/2026 (E04): 1 phiếu xuất = 1 tin, liệt kê từng loại sắt bằng tên + "cây": "Phiếu XK-...: Sắt hộp 6zem 2 cây, Sắt phi 6 2 cây."
+    message: (p: SteelIssueNotificationParams) =>
+      p.lines?.length
+        ? `${p.slipCode ? `Phiếu ${p.slipCode}: ` : ''}${p.lines
+            .map((l) => `${matName(l)} ${l.qty} ${l.unitLabel ?? 'cây'}`)
+            .join(', ')}.`
+        : `${matName(p)}: ${p.barCount} cây.`,
     link: () => ({ module: 'production', page: 'phoi-xac-nhan-nhan-sat' }),
     recipients: () => ({ roles: [BUSINESS_ROLES.PHOI_STAFF] }),
   } satisfies NotificationTypeDef<SteelIssueNotificationParams>,
@@ -1361,7 +1450,7 @@ const notificationTypeDefinitions = {
     severity: 'WARNING',
     entityType: 'STEEL_ISSUE',
     title: (p: SteelIssueReceivedMismatchParams) =>
-      `${p.piCode}: Phôi nhận ${p.receivedBarCount}/${p.barCount} cây ${p.materialCode}`,
+      `${p.piCode}: Phôi nhận ${p.receivedBarCount}/${p.barCount} cây ${matName(p)}`,
     message: (p: SteelIssueReceivedMismatchParams) =>
       `${p.receiverName} xác nhận nhận ${p.receivedBarCount} cây, kho xuất ${p.barCount} cây ` +
       `(${p.receivedBarCount < p.barCount ? 'thiếu' : 'thừa'} ${Math.abs(p.barCount - p.receivedBarCount)}). Kho kiểm lại.`,
@@ -1538,11 +1627,11 @@ const notificationTypeDefinitions = {
     severity: 'INFO',
     entityType: 'PRODUCTION_ORDER',
     title: (p: FloorStageNotificationParams) => `${p.piCode}: QLSX cho phép sản xuất`,
-    message: (p: FloorStageNotificationParams) => `${p.poNumber}: xưởng có thể bắt đầu làm.`,
+    message: () => 'Xưởng có thể bắt đầu làm.',
     link: (p: FloorStageNotificationParams) => ({
       module: 'production',
       page: 'phoi-lenh-sx',
-      params: { focus: `PI_CODE:${p.piCode}` },
+      params: { focus: `PI_CODE:${rawPiCode(p)}` },
       alternatives: [{ module: 'inbound_warehouse', page: 'xuat-kho' }],
     }),
     recipients: floorStageRecipients,
@@ -1559,22 +1648,29 @@ const notificationTypeDefinitions = {
     link: (p: PiDeadlineChangedNotificationParams) => ({
       module: 'production',
       page: 'phoi-lenh-sx',
-      params: { focus: `PI_CODE:${p.piCode}` },
+      params: { focus: `PI_CODE:${rawPiCode(p)}` },
       alternatives: [
         { module: 'inbound_warehouse', page: 'xuat-kho' },
         { module: 'purchasing', page: 'lenh-mua-ncc' },
         { module: 'sales', page: 'orders' },
       ],
     }),
-    recipients: (p: PiDeadlineChangedNotificationParams): RecipientCriteria => ({
-      roles: p.roles,
-      warehouseIds: p.warehouseIds,
-      warehouseFamilies: true,
-      warehouseScopeRoles: [BUSINESS_ROLES.WAREHOUSE_STAFF],
-      warehouseScopeExcludeRoles: [BUSINESS_ROLES.PURCHASER],
-      // Mua hàng giữ cả role WAREHOUSE_STAFF: chỉ báo họ khi chính mốc mua vật tư đổi.
-      excludeRoles: p.roles.includes(BUSINESS_ROLES.PURCHASER) ? [] : [BUSINESS_ROLES.PURCHASER],
-    }),
+    recipients: (p: PiDeadlineChangedNotificationParams): RecipientCriteria => {
+      // 05/12/2026 (E08): có `buyerIds` (người mua CÓ vật tư trong lệnh) thì báo đích danh họ thay cho cả vai Mua hàng.
+      const buyers = p.buyerIds?.length ? p.buyerIds : null;
+      const roles = buyers ? p.roles.filter((r) => r !== BUSINESS_ROLES.PURCHASER) : p.roles;
+      return {
+        roles,
+        ...(buyers ? { userIds: buyers } : {}),
+        warehouseIds: p.warehouseIds,
+        warehouseFamilies: true,
+        warehouseScopeRoles: [BUSINESS_ROLES.WAREHOUSE_STAFF],
+        warehouseScopeExcludeRoles: [BUSINESS_ROLES.PURCHASER],
+        // Mua hàng giữ cả role WAREHOUSE_STAFF: chỉ báo họ khi chính mốc mua vật tư đổi (nhóm kho đã loại Mua hàng qua
+        // warehouseScopeExcludeRoles; người mua đúng vật tư vào qua userIds nên không bị excludeRoles loại).
+        excludeRoles: p.roles.includes(BUSINESS_ROLES.PURCHASER) ? [] : [BUSINESS_ROLES.PURCHASER],
+      };
+    },
   } satisfies NotificationTypeDef<PiDeadlineChangedNotificationParams>,
 
   PRODUCTION_ORDER_FLOOR_PAUSED: {
@@ -1582,12 +1678,11 @@ const notificationTypeDefinitions = {
     severity: 'WARNING',
     entityType: 'PRODUCTION_ORDER',
     title: (p: FloorStageNotificationParams) => `${p.piCode}: lệnh bị TẠM DỪNG`,
-    message: (p: FloorStageNotificationParams) =>
-      `${p.poNumber}: chưa thao tác được cho tới khi QLSX bấm tiếp tục.`,
+    message: () => 'Chưa thao tác được cho tới khi QLSX bấm tiếp tục.',
     link: (p: FloorStageNotificationParams) => ({
       module: 'production',
       page: 'phoi-lenh-sx',
-      params: { focus: `PI_CODE:${p.piCode}` },
+      params: { focus: `PI_CODE:${rawPiCode(p)}` },
       alternatives: [{ module: 'inbound_warehouse', page: 'xuat-kho' }],
     }),
     recipients: floorStageRecipients,
@@ -1598,11 +1693,11 @@ const notificationTypeDefinitions = {
     severity: 'INFO',
     entityType: 'PRODUCTION_ORDER',
     title: (p: FloorStageNotificationParams) => `${p.piCode}: QLSX cho tiếp tục sản xuất`,
-    message: (p: FloorStageNotificationParams) => `${p.poNumber}: lệnh đã mở lại, làm tiếp được.`,
+    message: () => 'Lệnh đã mở lại, làm tiếp được.',
     link: (p: FloorStageNotificationParams) => ({
       module: 'production',
       page: 'phoi-lenh-sx',
-      params: { focus: `PI_CODE:${p.piCode}` },
+      params: { focus: `PI_CODE:${rawPiCode(p)}` },
       alternatives: [{ module: 'inbound_warehouse', page: 'xuat-kho' }],
     }),
     recipients: floorStageRecipients,
@@ -1613,12 +1708,11 @@ const notificationTypeDefinitions = {
     severity: 'INFO',
     entityType: 'PRODUCTION_ORDER',
     title: (p: FloorStageNotificationParams) => `${p.piCode}: lệnh đã KẾT THÚC`,
-    message: (p: FloorStageNotificationParams) =>
-      `${p.poNumber}: không còn thao tác trên lệnh này.`,
+    message: () => 'Không còn thao tác trên lệnh này.',
     link: (p: FloorStageNotificationParams) => ({
       module: 'production',
       page: 'phoi-lenh-sx',
-      params: { focus: `PI_CODE:${p.piCode}` },
+      params: { focus: `PI_CODE:${rawPiCode(p)}` },
       alternatives: [{ module: 'inbound_warehouse', page: 'xuat-kho' }],
     }),
     recipients: floorStageRecipients,
@@ -1633,7 +1727,8 @@ const notificationTypeDefinitions = {
     entityType: 'MATERIAL_YIELD_RECIPE_ISSUE',
     title: (p: MaterialIssueNotificationParams) =>
       `${p.piCode}: nguyên liệu thành phẩm đã xuất - vào xác nhận nhận`,
-    message: (p: MaterialIssueNotificationParams) => `${p.materialCode}: ${p.qty} ${p.unit}.`,
+    message: (p: MaterialIssueNotificationParams) =>
+      `${matName(p)}: ${p.qty} ${p.unitLabel ?? p.unit}.`,
     link: () => ({ module: 'production', page: 'phoi-xac-nhan-nhan-sat' }),
     recipients: () => ({ roles: [BUSINESS_ROLES.PHOI_STAFF] }),
   } satisfies NotificationTypeDef<MaterialIssueNotificationParams>,
@@ -1705,14 +1800,15 @@ const notificationTypeDefinitions = {
     severity: 'WARNING',
     entityType: 'PRODUCTION_INVOICE',
     title: (p: StageHandoverOverrideNotificationParams) =>
-      `${p.piCode}: QLSX mở chặn tổ ${p.stageLabel} (${p.target})`,
+      // 05/12/2026 (E05): bỏ ngoặc lồng; `target` đã là tên hiển thị.
+      `${p.piCode}: QLSX mở chặn tổ ${p.stageLabel} — ${p.target}`,
     message: (p: StageHandoverOverrideNotificationParams) =>
       `Cho báo thêm ${p.qty} ${p.unit} ngoài số hàng đã nhận - lý do: ${p.reason}`,
     // Màn theo dõi giao nhận của QLSX (FE làm ở đợt 2/4 của docs THIET-KE-GIAO-NHAN-GIUA-TO), mở đúng lệnh theo mã PI.
     link: (p: StageHandoverOverrideNotificationParams) => ({
       module: 'production',
       page: 'giao-nhan-giua-to',
-      params: { focus: `PI_CODE:${p.piCode}` },
+      params: { focus: `PI_CODE:${rawPiCode(p)}` },
       // Giám đốc không có tab "Giao nhận giữa tổ" (chỉ QLSX) - đích thay thế là Tổng hợp lệnh SX.
       alternatives: [{ module: 'boss', page: 'thong-ke' }],
     }),
@@ -1787,16 +1883,34 @@ const notificationTypeDefinitions = {
     category: 'RESULT',
     severity: 'WARNING',
     entityType: 'QC_REVIEW',
+    // 05/12/2026 (E06): có `stageLabel` thì nêu công đoạn + số lỗi + mảnh/đoạn (+ thiếu); thiếu thì giữ 2 câu cũ.
     title: (p: QcResultNotificationParams) =>
-      p.detail
-        ? `${p.piCode}: KCS chấm lỗi - ${p.detail}`
-        : `${p.piCode}: KCS chấm lỗi ${p.failedQty}`,
+      p.stageLabel
+        ? `${p.piCode}: KCS ${p.stageLabel} chấm lỗi ${p.failedQty}${p.itemLabel ? ` ${p.itemLabel}` : ''}${
+            (p.shortQty ?? 0) > 0 ? `, thiếu ${p.shortQty}` : ''
+          }`
+        : p.detail
+          ? `${p.piCode}: KCS chấm lỗi - ${p.detail}`
+          : `${p.piCode}: KCS chấm lỗi ${p.failedQty}`,
     // Áp cho mọi đợt KCS chấm (Phôi / Hàn / Sơn): tài khoản thống kê không còn tự báo bù, trừ Vật tư TP.
     // 17/11/2026: đợt Cắt / công đoạn phụ truyền todo (việc cụ thể cho QLSX); P1 (18/11): Hàn / Sơn / pat / chân nhôm
     // KHÔNG truyền todo nên dùng câu mặc định (công nhân báo bù, KCS tự chấm đợt mới).
-    message: (p: QcResultNotificationParams) =>
-      p.todo ??
-      `Công nhân làm bù ${p.failedQty} rồi quét mã QR báo bù; KCS tự chấm đợt mới. Vật tư TP thì báo bù ở Lệnh sản xuất.`,
+    // 05/12/2026 (E06): tin mới (có `stageLabel`) nêu nguyên nhân (`detail`) và chỉ nhắc "Vật tư TP" khi đúng là vật tư TP.
+    message: (p: QcResultNotificationParams) => {
+      if (!p.stageLabel) {
+        return (
+          p.todo ??
+          `Công nhân làm bù ${p.failedQty} rồi quét mã QR báo bù; KCS tự chấm đợt mới. Vật tư TP thì báo bù ở Lệnh sản xuất.`
+        );
+      }
+      const cause = p.detail?.trim().replace(/[.!?…]+$/u, '');
+      const next =
+        p.todo ??
+        (/^vật tư/iu.test(p.itemLabel ?? '')
+          ? 'Báo bù ở Lệnh sản xuất.'
+          : `Công nhân làm bù ${p.failedQty} rồi quét mã QR báo bù; KCS tự chấm đợt mới.`);
+      return cause ? `${cause}. ${next}` : next;
+    },
     // 05/12/2026: tổ gửi (Phôi / Hàn / Sơn) mở "Lệnh sản xuất". QLSX không có tab đó (cùng phân hệ nên `alternatives` không
     // cứu được) - FE rơi về tab mặc định của QLSX.
     link: () => ({ module: 'production', page: 'phoi-lenh-sx' }),
@@ -1818,8 +1932,16 @@ const notificationTypeDefinitions = {
     severity: 'INFO',
     entityType: 'QC_REVIEW',
     link: () => ({ module: 'production', page: 'ke-hoach' }),
-    title: (p: QcPassedNotificationParams) => `${p.piCode}: KCS duyệt đạt`,
-    message: (p: QcPassedNotificationParams) => p.note ?? 'Không có lỗi.',
+    // 05/12/2026 (E06): có `stageLabel` + `passedQty` thì nêu công đoạn / số đạt / mảnh; tin gộp theo (lệnh, công đoạn, ngày) nên
+    // nêu số đợt đạt trong ngày. Thiếu tham số thì giữ câu cũ.
+    title: (p: QcPassedNotificationParams) =>
+      p.stageLabel && p.passedQty != null
+        ? `${p.piCode}: KCS ${p.stageLabel} đạt ${p.passedQty}${p.itemLabel ? ` ${p.itemLabel}` : ''}`
+        : `${p.piCode}: KCS duyệt đạt`,
+    message: (p: QcPassedNotificationParams) =>
+      (p.note ??
+        ((p.shortQty ?? 0) > 0 ? `KCS ghi thiếu ${p.shortQty} so với số báo.` : 'Không có lỗi.')) +
+      ((p.passedToday ?? 0) > 1 ? ` Hôm nay ${p.passedToday} đợt đạt.` : ''),
     recipients: () => ({ roles: [BUSINESS_ROLES.PRODUCTION_MANAGER] }),
   } satisfies NotificationTypeDef<QcPassedNotificationParams>,
 
@@ -1836,7 +1958,8 @@ const notificationTypeDefinitions = {
     entityType: 'MATERIAL_ISSUE',
     title: (p: MaterialIssueNotificationParams) =>
       `${p.piCode}: vật tư đã xuất - vào xác nhận nhận`,
-    message: (p: MaterialIssueNotificationParams) => `${p.materialCode}: ${p.qty} ${p.unit}.`,
+    message: (p: MaterialIssueNotificationParams) =>
+      `${matName(p)}: ${p.qty} ${p.unitLabel ?? p.unit}.`,
     link: () => ({ module: 'production', page: 'han-son-xac-nhan-vat-tu' }),
     recipients: (p: MaterialIssueNotificationParams) => ({
       roles: [p.stage === 'SON' ? BUSINESS_ROLES.SON_STAFF : BUSINESS_ROLES.HAN_STAFF],
@@ -1852,7 +1975,8 @@ const notificationTypeDefinitions = {
     entityType: 'MATERIAL_YIELD_ISSUE',
     title: (p: MaterialIssueNotificationParams) =>
       `${p.piCode}: vật tư đã xuất - vào xác nhận nhận`,
-    message: (p: MaterialIssueNotificationParams) => `${p.materialCode}: ${p.qty} ${p.unit}.`,
+    message: (p: MaterialIssueNotificationParams) =>
+      `${matName(p)}: ${p.qty} ${p.unitLabel ?? p.unit}.`,
     link: () => ({ module: 'production', page: 'phoi-xac-nhan-nhan-sat' }),
     recipients: () => ({ roles: [BUSINESS_ROLES.PHOI_STAFF] }),
   } satisfies NotificationTypeDef<MaterialIssueNotificationParams>,
@@ -1869,7 +1993,8 @@ const notificationTypeDefinitions = {
     entityType: 'PACKAGING_ISSUE',
     link: () => ({ module: 'production', page: 'ke-hoach' }),
     title: (p: MaterialIssueNotificationParams) => `${p.piCode}: vật tư đóng gói đã xuất`,
-    message: (p: MaterialIssueNotificationParams) => `${p.materialCode}: ${p.qty} ${p.unit}.`,
+    message: (p: MaterialIssueNotificationParams) =>
+      `${matName(p)}: ${p.qty} ${p.unitLabel ?? p.unit}.`,
     recipients: () => ({ roles: [BUSINESS_ROLES.PRODUCTION_MANAGER] }),
   } satisfies NotificationTypeDef<MaterialIssueNotificationParams>,
 
@@ -1887,9 +2012,15 @@ const notificationTypeDefinitions = {
     category: 'ACTION_REQUIRED',
     severity: 'INFO',
     entityType: 'WAREHOUSE_TRANSFER',
-    title: (p: WarehouseTransferNotificationParams) => `Phiếu ${p.code} chờ xác nhận nhận hàng`,
+    // 05/12/2026 (E06): có `piCode` / `summary` thì nêu lệnh, hàng, kho đi - kho đến; thiếu thì giữ câu cũ.
+    title: (p: WarehouseTransferNotificationParams) =>
+      p.piCode
+        ? `${p.piCode}: phiếu chuyển ${p.code} chờ xác nhận nhận hàng`
+        : `Phiếu ${p.code} chờ xác nhận nhận hàng`,
     message: (p: WarehouseTransferNotificationParams) =>
-      `Từ ${p.fromWarehouseName}: ${p.itemCount} dòng.`,
+      p.summary
+        ? `${p.summary}, từ ${p.fromWarehouseName}${p.toWarehouseName ? ` sang ${p.toWarehouseName}` : ''}.`
+        : `Từ ${p.fromWarehouseName}: ${p.itemCount} dòng.`,
     link: () => ({ module: 'inbound_warehouse', page: 'nhap-kho', params: { sub: 'noi-bo' } }),
     recipients: (p: WarehouseTransferNotificationParams & { toWarehouseCode: string }) => ({
       warehouseIds: [p.toWarehouseCode],
@@ -1909,9 +2040,22 @@ const notificationTypeDefinitions = {
     category: 'RESULT',
     severity: 'WARNING',
     entityType: 'WAREHOUSE_TRANSFER',
-    title: (p: WarehouseTransferNotificationParams) => `Phiếu ${p.code} bị từ chối`,
-    message: (p: WarehouseTransferNotificationParams) => `Lý do: ${p.reason}`,
-    link: () => ({ module: 'inbound_warehouse', page: 'lich-su-kho' }),
+    title: (p: WarehouseTransferNotificationParams) =>
+      p.piCode ? `${p.piCode}: phiếu chuyển ${p.code} bị từ chối` : `Phiếu ${p.code} bị từ chối`,
+    message: (p: WarehouseTransferNotificationParams) =>
+      p.summary
+        ? `${p.summary}, từ ${p.fromWarehouseName}${p.toWarehouseName ? ` sang ${p.toWarehouseName}` : ''}. Lý do: ${reasonText(p.reason)}.`
+        : `Lý do: ${p.reason}`,
+    // 05/12/2026 (E27): "Lịch sử kho" không có dòng nào cho phiếu bị từ chối. Có `piCode` thì mở "Xuất theo đơn hàng" (nơi lập lại
+    // phiếu chuyển) nháy đúng lệnh; tin cũ / không có lệnh giữ "Lịch sử kho".
+    link: (p: WarehouseTransferNotificationParams) =>
+      p.piCode
+        ? {
+            module: 'inbound_warehouse',
+            page: 'xuat-kho',
+            params: { focus: `PI_CODE:${p.piCode}` },
+          }
+        : { module: 'inbound_warehouse', page: 'lich-su-kho' },
     recipients: (p: WarehouseTransferNotificationParams & { createdById: string }) => ({
       userIds: [p.createdById],
     }),
@@ -1928,9 +2072,16 @@ const notificationTypeDefinitions = {
     category: 'RESULT',
     severity: 'WARNING',
     entityType: 'TRANSFER_CHECK_RESULT',
-    link: () => ({ module: 'production', page: 'ke-hoach' }),
+    // 05/12/2026 (E06): link nháy đúng lệnh (focus theo mã PI).
+    link: (p: TransferCheckDefectNotificationParams) => ({
+      module: 'production',
+      page: 'ke-hoach',
+      params: { focus: `PI_CODE:${rawPiCode(p)}` },
+    }),
     title: (p: TransferCheckDefectNotificationParams) =>
-      `${p.piCode}: ${p.pieceName} chuyền kiểm có lỗi`,
+      p.defectQty != null
+        ? `${p.piCode}: chuyền kiểm lỗi ${p.defectQty} ${p.itemLabel ?? p.pieceName}`
+        : `${p.piCode}: ${p.pieceName} chuyền kiểm có lỗi`,
     message: (p: TransferCheckDefectNotificationParams) =>
       p.defectCount > 1 ? `${p.reason} (và ${p.defectCount - 1} lỗi khác).` : `${p.reason}.`,
     recipients: () => ({ roles: [BUSINESS_ROLES.PRODUCTION_MANAGER] }),
@@ -2112,12 +2263,14 @@ const notificationTypeDefinitions = {
     category: 'ACTION_REQUIRED',
     severity: 'INFO',
     entityType: 'WEAVING_ALLOCATION',
+    // 05/12/2026 (E05): có `piCode` thì đứng đầu câu (withLenhCode đổi sang số LSX) thay mã PO.
     title: (p: WeavingIssueNotificationParams) =>
-      `${p.poNumber}: ${p.pieceName} đang chờ nhận về từ điểm đan ${p.weavingPointName}`,
+      `${p.piCode ?? p.poNumber}: ${p.pieceName} đang chờ nhận về từ điểm đan ${p.weavingPointName}`,
     message: (p: WeavingIssueNotificationParams) => `Đang treo: ${p.outstandingQty}.`,
     link: () => ({ module: 'inbound_warehouse', page: 'nhap-dan' }),
+    // 05/12/2026 (E08): có `warehouseCode` (kho nhận thành phẩm của lệnh) thì CHỈ thủ kho kho đó nhận, không báo cả 3 kho thành phẩm.
     recipients: (p: WeavingIssueNotificationParams & { warehouseCodes: string[] }) => ({
-      warehouseIds: p.warehouseCodes,
+      warehouseIds: p.warehouseCode ? [p.warehouseCode] : p.warehouseCodes,
       warehouseScopeRoles: [BUSINESS_ROLES.WAREHOUSE_STAFF],
       warehouseScopeExcludeRoles: [BUSINESS_ROLES.PURCHASER],
     }),
@@ -2398,12 +2551,12 @@ const notificationTypeDefinitions = {
         : {
             module: 'boss',
             page: 'thong-ke',
-            params: { focus: `PI_CODE:${p.piCode}` },
+            params: { focus: `PI_CODE:${rawPiCode(p)}` },
             alternatives: [
               {
                 module: 'production_plan',
                 page: 'thongke',
-                params: { focus: `PI_CODE:${p.piCode}` },
+                params: { focus: `PI_CODE:${rawPiCode(p)}` },
               },
               // QLSX: không còn thấy lệnh ở "Tổng hợp lệnh SX" (lọc theo xưởng) -> mở "Sản lượng xưởng" (mặc định tab Chia máy cắt, nơi lệnh đổi xưởng hiện / mất).
               { module: 'production', page: 'san-luong-xuong' },
@@ -2433,7 +2586,7 @@ const notificationTypeDefinitions = {
     link: (p: PiTimelineReplanNotificationParams) => ({
       module: 'production_plan',
       page: 'lenh-sx',
-      params: { focus: `PI_CODE:${p.piCode}` },
+      params: { focus: `PI_CODE:${rawPiCode(p)}` },
     }),
     recipients: () => ({
       roles: [BUSINESS_ROLES.PRODUCTION_PLANNER],
@@ -2453,7 +2606,7 @@ const notificationTypeDefinitions = {
     link: (p: PiCuttingRecheckNotificationParams) => ({
       module: 'production_plan',
       page: 'gom-cat',
-      params: { focus: `PI_CODE:${p.piCode}` },
+      params: { focus: `PI_CODE:${rawPiCode(p)}` },
     }),
     recipients: () => ({
       roles: [BUSINESS_ROLES.PRODUCTION_PLANNER],
@@ -2684,7 +2837,7 @@ const notificationTypeDefinitions = {
     title: (p: SteelReturnShortNotificationParams) =>
       `Lệnh ${p.lenhCode}: thiếu ${p.recordedBars - p.countedBars} cây sắt trả về`,
     message: (p: SteelReturnShortNotificationParams) =>
-      `SKU ${p.factoryCode} đã huỷ: QLSX ghi trả ${p.recordedBars} cây ${p.materialCode} ${p.lengthMm} mm, thủ kho Phôi đếm được ${p.countedBars} cây. ` +
+      `SKU ${p.factoryCode} đã huỷ: QLSX ghi trả ${p.recordedBars} cây ${matName(p)} ${p.lengthMm} mm, thủ kho Phôi đếm được ${p.countedBars} cây. ` +
       `${p.recordedBars - p.countedBars} cây chênh vẫn tính còn ở tổ cắt - tìm thấy thì "Ghi trả thêm", không thấy thì "Xác nhận mất" ở "Sắt SKU đã huỷ".`,
     link: () => ({ module: 'production', page: 'sat-sku-huy' }),
     recipients: () => ({ roles: [BUSINESS_ROLES.PRODUCTION_MANAGER] }),
@@ -2699,8 +2852,7 @@ const notificationTypeDefinitions = {
     entityType: 'PRODUCTION_INVOICE',
     // Người Kế hoạch bấm duyệt cũng phải nhận tin này (mặc định loại người gây ra sự kiện).
     notifyActor: true,
-    title: (p: SteelOverIssuedParams) =>
-      `${p.piCode}: ${p.materialCode} đã xuất dư ${p.overQty} cây`,
+    title: (p: SteelOverIssuedParams) => `${p.piCode}: ${matName(p)} đã xuất dư ${p.overQty} cây`,
     message: (p: SteelOverIssuedParams) =>
       `Phôi đã nhận ${p.issuedQty} cây, nhu cầu mới của lệnh chỉ còn ${p.neededQty} cây. ` +
       'Phần dư đang ở tổ Phôi - dùng cho lệnh khác hoặc trả kho theo cách xưởng đang làm. ' +
@@ -2741,6 +2893,7 @@ const notificationTypeDefinitions = {
 export interface SteelOverIssuedParams {
   piCode: string;
   materialCode: string;
+  materialName?: string;
   issuedQty: number;
   neededQty: number;
   overQty: number;

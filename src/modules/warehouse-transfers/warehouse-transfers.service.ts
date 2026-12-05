@@ -140,6 +140,71 @@ export class WarehouseTransfersService {
     });
   }
 
+  /**
+   * 05/12 (E06): lệnh + tóm tắt hàng + kho đích cho câu tin phiếu chuyển. `piCode` truyền MÃ PI (tin tự đổi sang số LSX khi hiển thị);
+   * phiếu không gắn lệnh thì bỏ trống. `summary` vd "8 PB mảnh không đan, 2 Bu lông".
+   */
+  private transferNoticeParams(transfer: WarehouseTransferWithRefs): {
+    piCode?: string;
+    summary: string;
+    toWarehouseName: string;
+  } {
+    const piCode =
+      transfer.productionInvoice?.code ??
+      transfer.pieceItems.find((p) => p.productionOrder?.productionInvoiceItem?.productionInvoice)
+        ?.productionOrder.productionInvoiceItem.productionInvoice?.code;
+    const parts = new Map<string, number>();
+    for (const p of transfer.pieceItems) {
+      const name = p.piece?.name ?? 'mảnh';
+      parts.set(name, (parts.get(name) ?? 0) + p.quantity);
+    }
+    for (const i of transfer.items) {
+      parts.set(i.materialName, (parts.get(i.materialName) ?? 0) + Number(i.quantity));
+    }
+    return {
+      ...(piCode ? { piCode } : {}),
+      summary: [...parts].map(([name, qty]) => `${qty} ${name}`).join(', '),
+      toWarehouseName: transfer.toWarehouse.name,
+    };
+  }
+
+  /**
+   * 05/12 (E27): lập phiếu mảnh mới cho cùng lệnh + mảnh thì đóng tin "phiếu bị từ chối" cũ của lệnh + mảnh đó.
+   * Best-effort, ngoài transaction; lỗi chỉ ghi log.
+   */
+  private async resolveRejectedForReissue(
+    pieceItems: { productionOrderId: bigint; pieceId: bigint }[],
+  ): Promise<void> {
+    try {
+      if (pieceItems.length === 0) return;
+      const old = await this.prisma.warehouseTransfer.findMany({
+        where: {
+          status: TransferStatus.REJECTED,
+          pieceItems: {
+            some: {
+              OR: pieceItems.map((p) => ({
+                productionOrderId: p.productionOrderId,
+                pieceId: p.pieceId,
+              })),
+            },
+          },
+        },
+        select: { id: true },
+      });
+      for (const t of old) {
+        await this.notifications.resolve({
+          entityType: 'WAREHOUSE_TRANSFER',
+          entityId: t.id.toString(),
+          types: ['WAREHOUSE_TRANSFER_REJECTED'],
+        });
+      }
+    } catch (error) {
+      this.logger.error(
+        `Failed to resolve WAREHOUSE_TRANSFER_REJECTED khi lập lại phiếu: ${(error as Error).message}`,
+      );
+    }
+  }
+
   /** Best-effort NGOÀI transaction - cùng lý do kỹ thuật đã ghi ở nhiều nơi khác (mục 15.2/16.2/
    *  17.2/19.2/22.2 changelog notification). */
   private async notifyTransferCreated(transfer: WarehouseTransferWithRefs): Promise<void> {
@@ -153,6 +218,7 @@ export class WarehouseTransfersService {
           fromWarehouseName: transfer.fromWarehouse.name,
           itemCount,
           toWarehouseCode: transfer.toWarehouse.code,
+          ...this.transferNoticeParams(transfer),
         },
       });
     } catch (error) {
@@ -190,6 +256,7 @@ export class WarehouseTransfersService {
           itemCount,
           reason,
           createdById: transfer.createdById,
+          ...this.transferNoticeParams(transfer),
         },
       });
     } catch (error) {
@@ -646,6 +713,12 @@ export class WarehouseTransfersService {
     }, TRANSFER_TX_OPTIONS);
     if ('raced' in transfer) return transfer.raced;
 
+    await this.resolveRejectedForReissue(
+      transfer.pieceItems.map((p) => ({
+        productionOrderId: p.productionOrderId,
+        pieceId: p.pieceId,
+      })),
+    );
     await this.notifyTransferCreated(transfer);
     this.publishTransferChanged(transfer.id, 'CREATED', transfer.createdById);
     return this.toResponseDto(transfer);
@@ -974,6 +1047,13 @@ export class WarehouseTransfersService {
     }, TRANSFER_TX_OPTIONS);
 
     await this.resolveTransferCreated(confirmed.id);
+    // 05/12 (E27): kho đích nhận phiếu mới của cùng lệnh + mảnh -> đóng tin phiếu bị từ chối cũ.
+    await this.resolveRejectedForReissue(
+      confirmed.pieceItems.map((p) => ({
+        productionOrderId: p.productionOrderId,
+        pieceId: p.pieceId,
+      })),
+    );
     if (confirmed.productionInvoiceId) {
       await this.resolveWorkshopMoveIfDone(
         confirmed.productionInvoiceId,

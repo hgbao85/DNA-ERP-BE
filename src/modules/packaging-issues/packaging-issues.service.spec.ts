@@ -250,7 +250,14 @@ describe('PackagingIssuesService', () => {
 
       expect(notificationsService.emit).toHaveBeenCalledWith('PACKAGING_ISSUE_CREATED', {
         entityId: '100',
-        params: { piCode: 'PI-31', materialCode: 'TEM-01', qty: 5, unit: material.unit },
+        params: {
+          piCode: 'PI-31',
+          materialCode: 'TEM-01',
+          materialName: material.name,
+          qty: 5,
+          unit: material.unit,
+          unitLabel: material.unit,
+        },
       });
     });
 

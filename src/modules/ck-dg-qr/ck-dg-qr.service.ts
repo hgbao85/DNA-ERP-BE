@@ -516,6 +516,9 @@ export class CkDgQrService {
             piCode: item.productionInvoice?.code ?? `#${item.productionInvoiceId}`,
             pieceName: batch.piece.name,
             defectCount: defects.length,
+            // 05/12 (E06): số mảnh lỗi + nhãn mảnh để tin nêu rõ.
+            defectQty: defects.length,
+            itemLabel: batch.piece.name,
             reason: defects[0].reason,
           },
         });

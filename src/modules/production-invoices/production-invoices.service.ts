@@ -2790,7 +2790,13 @@ export class ProductionInvoicesService implements OnModuleInit {
     await this.notifyPi(
       'PI_REJECTED_BY_QLSX',
       pi.id,
-      { piCode: pi.code, count: 1, reason },
+      {
+        // 05/12 (E05): lệnh đã bị xoá nên tin không tra được số LSX - truyền sẵn số LSX; link vẫn dùng mã PI thật.
+        piCode: lenhDisplayCode(pi, pi.items),
+        piRawCode: pi.code,
+        count: 1,
+        reason,
+      },
       undefined,
       actorUserId,
     );
@@ -2881,7 +2887,13 @@ export class ProductionInvoicesService implements OnModuleInit {
     await this.notifyPi(
       'PI_REJECTED_BY_QLSX',
       pi.id,
-      { piCode: pi.code, count: itemIds.length, reason },
+      {
+        // 05/12 (E05): lệnh đã bị xoá nên tin không tra được số LSX - truyền sẵn số LSX; link vẫn dùng mã PI thật.
+        piCode: lenhDisplayCode(pi, pi.items),
+        piRawCode: pi.code,
+        count: itemIds.length,
+        reason,
+      },
       undefined,
       actorUserId,
     );
@@ -2946,7 +2958,13 @@ export class ProductionInvoicesService implements OnModuleInit {
     await this.notifyPi(
       'PI_REJECTED_BY_BOSS',
       pi.id,
-      { piCode: pi.code, count: 1, reason },
+      {
+        // 05/12 (E05): lệnh đã bị xoá nên tin không tra được số LSX - truyền sẵn số LSX; link vẫn dùng mã PI thật.
+        piCode: lenhDisplayCode(pi, pi.items),
+        piRawCode: pi.code,
+        count: 1,
+        reason,
+      },
       undefined,
       actorUserId,
     );
@@ -3177,7 +3195,13 @@ export class ProductionInvoicesService implements OnModuleInit {
     await this.notifyPi(
       'PI_REJECTED_BY_BOSS',
       pi.id,
-      { piCode: pi.code, count: itemIds.length, reason },
+      {
+        // 05/12 (E05): lệnh đã bị xoá nên tin không tra được số LSX - truyền sẵn số LSX; link vẫn dùng mã PI thật.
+        piCode: lenhDisplayCode(pi, pi.items),
+        piRawCode: pi.code,
+        count: itemIds.length,
+        reason,
+      },
       undefined,
       actorUserId,
     );
@@ -3507,6 +3531,9 @@ export class ProductionInvoicesService implements OnModuleInit {
         piCode: pi.code,
         pieceName: result.pieceName,
         defectCount: dto.defects.length,
+        // 05/12 (E06): số mảnh lỗi + nhãn mảnh để tin nêu rõ.
+        defectQty: dto.defects.length,
+        itemLabel: result.pieceName,
         reason: dto.defects[0].reason,
       });
     }

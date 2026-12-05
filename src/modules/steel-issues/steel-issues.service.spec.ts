@@ -432,7 +432,88 @@ describe('SteelIssuesService', () => {
         'STEEL_ISSUE_TO_PHOI',
         expect.objectContaining({
           entityId: '100',
-          params: { piCode: 'PI-31', materialCode: 'ST-18', barCount: 20 },
+          params: {
+            piCode: 'PI-31',
+            materialCode: 'ST-18',
+            materialName: 'Sắt vuông 18x18',
+            unitLabel: 'cây',
+            barCount: 20,
+          },
+        }),
+      );
+    });
+
+    // E04 (05/12): phiếu xuất XK nhiều loại sắt -> 1 tin cho mỗi lệnh trong phiếu, liệt kê tên + số cây từng loại.
+    // QA 05/12 (V1): phiếu gồm sắt của 2 lệnh -> 2 tin, mỗi tin chỉ có sắt của lệnh mình, khoá phiếu + lệnh.
+    it('V1: afterCreateForSlip - phiếu có sắt của 2 lệnh phát 2 tin riêng, không trộn sắt của lệnh khác', async () => {
+      const other = {
+        ...issue,
+        id: 102n,
+        barCount: 3,
+        productionInvoiceId: 2n,
+        productionInvoice: { code: 'PI-2' },
+        material: { id: 31n, code: 'ST-06', name: 'Sắt phi 6' },
+      };
+
+      await service.afterCreateForSlip([issue, other] as never, 'user-1', {
+        id: 9n,
+        code: 'XK-261205-001',
+      });
+
+      expect(notificationsService.emit).toHaveBeenCalledTimes(2);
+      expect(notificationsService.emit).toHaveBeenCalledWith(
+        'STEEL_ISSUE_TO_PHOI',
+        expect.objectContaining({
+          dedupeKey: 'STEEL_ISSUE_TO_PHOI:9:1',
+          params: expect.objectContaining({
+            barCount: 20,
+            lines: [expect.objectContaining({ materialName: 'Sắt vuông 18x18', qty: 20 })],
+          }) as unknown,
+        }),
+      );
+      expect(notificationsService.emit).toHaveBeenCalledWith(
+        'STEEL_ISSUE_TO_PHOI',
+        expect.objectContaining({
+          dedupeKey: 'STEEL_ISSUE_TO_PHOI:9:2',
+          params: expect.objectContaining({
+            piCode: 'PI-2',
+            barCount: 3,
+            lines: [expect.objectContaining({ materialName: 'Sắt phi 6', qty: 3 })],
+          }) as unknown,
+        }),
+      );
+    });
+
+    it('E04: afterCreateForSlip - 1 phiếu 2 loại sắt cùng lệnh phát ĐÚNG 1 tin, dedupeKey theo phiếu + lệnh, lines đủ 2 loại', async () => {
+      const second = {
+        ...issue,
+        id: 101n,
+        barCount: 4,
+        material: { id: 31n, code: 'ST-06', name: 'Sắt phi 6' },
+      };
+
+      await service.afterCreateForSlip([issue, second] as never, 'user-1', {
+        id: 9n,
+        code: 'XK-261205-001',
+      });
+
+      expect(notificationsService.emit).toHaveBeenCalledTimes(1);
+      expect(notificationsService.emit).toHaveBeenCalledWith(
+        'STEEL_ISSUE_TO_PHOI',
+        expect.objectContaining({
+          dedupeKey: 'STEEL_ISSUE_TO_PHOI:9:1',
+          params: expect.objectContaining({
+            slipCode: 'XK-261205-001',
+            barCount: 24,
+            lines: [
+              expect.objectContaining({
+                materialName: 'Sắt vuông 18x18',
+                qty: 20,
+                unitLabel: 'cây',
+              }),
+              expect.objectContaining({ materialName: 'Sắt phi 6', qty: 4, unitLabel: 'cây' }),
+            ],
+          }) as unknown,
         }),
       );
     });

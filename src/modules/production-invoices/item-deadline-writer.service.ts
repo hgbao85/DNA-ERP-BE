@@ -257,6 +257,27 @@ export class ItemDeadlineWriter {
       newValue,
     });
     try {
+      // 05/12 (E08): người mua CÓ vật tư trong lệnh (cùng cách chọn người mua của PURCHASE_PROPOSAL_CREATED): có vật tư chưa giao
+      // người mua (buyerId null) hoặc lệnh chưa có dòng mua thì không đích danh, giữ cả vai Mua hàng như cũ.
+      let buyerIds: string[] | undefined;
+      const buyerPiId = after.productionInvoiceId ?? before.productionInvoiceId;
+      if (roles.has(BUSINESS_ROLES.PURCHASER) && buyerPiId != null) {
+        try {
+          const lines = await this.prisma.purchaseProposalItem.findMany({
+            where: { proposal: { productionInvoiceId: buyerPiId } },
+            select: { material: { select: { buyerId: true } } },
+          });
+          const ids = lines.map((l) => l.material.buyerId);
+          if (ids.length > 0 && ids.every((id): id is string => !!id)) {
+            buyerIds = [...new Set(ids)];
+          }
+        } catch (error) {
+          // Không tra được người mua thì báo cả vai Mua hàng như cũ (báo dư còn hơn nuốt tin).
+          this.logger.error(
+            `Không tra được người mua của lệnh ${buyerPiId}: ${(error as Error).message}`,
+          );
+        }
+      }
       await this.notifications.emit('PI_ITEM_DEADLINE_CHANGED', {
         entityId: (after.productionInvoiceId ?? before.productionInvoiceId ?? 0n).toString(),
         actorId: this.cls.get('userId'),
@@ -266,6 +287,7 @@ export class ItemDeadlineWriter {
           changes,
           roles: [...roles],
           warehouseIds: [...warehouseIds],
+          ...(buyerIds ? { buyerIds } : {}),
           ...(note ? { note } : {}),
         },
       });

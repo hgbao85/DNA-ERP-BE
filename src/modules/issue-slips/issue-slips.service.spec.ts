@@ -41,7 +41,7 @@ describe('IssueSlipsService - phiếu xuất XK (Đợt 6, bản v8 YC4)', () =>
   let steel: {
     prepareIssue: jest.Mock;
     createInTx: jest.Mock;
-    afterCreate: jest.Mock;
+    afterCreateForSlip: jest.Mock;
     assertWarehouseScope: jest.Mock;
   };
   let consumable: { prepareIssue: jest.Mock; createInTx: jest.Mock; afterCreate: jest.Mock };
@@ -144,7 +144,7 @@ describe('IssueSlipsService - phiếu xuất XK (Đợt 6, bản v8 YC4)', () =>
           }),
       ),
       createInTx: jest.fn().mockResolvedValue({ id: 301n }),
-      afterCreate: jest.fn(),
+      afterCreateForSlip: jest.fn(),
       assertWarehouseScope: jest.fn(),
     };
     consumable = {
@@ -458,8 +458,38 @@ describe('IssueSlipsService - phiếu xuất XK (Đợt 6, bản v8 YC4)', () =>
           confirmKey: 'key-1',
         }) as unknown,
       });
-      expect(steel.afterCreate).toHaveBeenCalledWith({ id: 301n }, 'kho-1');
+      // E04 (05/12): 1 phiếu = 1 lần báo cho cả phiếu (không còn mỗi dòng sắt một lần).
+      expect(steel.afterCreateForSlip).toHaveBeenCalledTimes(1);
+      expect(steel.afterCreateForSlip).toHaveBeenCalledWith([{ id: 301n }], 'kho-1', {
+        id: 9n,
+        code: 'XK-261106-001',
+      });
       expect(consumable.afterCreate).toHaveBeenCalledWith({ id: 401n }, 'kho-1');
+    });
+
+    it('E04: phiếu có 2 dòng sắt khác loại -> afterCreateForSlip gọi ĐÚNG 1 lần với cả 2 đợt xuất', async () => {
+      prisma.issueSlip.findUnique.mockResolvedValue(
+        slip({
+          lines: [
+            steelLine(),
+            steelLine({
+              id: 13n,
+              materialId: 34n,
+              material: { code: 'SAT-002', name: 'Sắt phi 6', unit: 'cây' },
+            }),
+          ],
+        }),
+      );
+      steel.createInTx.mockResolvedValueOnce({ id: 301n }).mockResolvedValueOnce({ id: 302n });
+
+      await service.confirm('9', ['u'], 'kho-1', null, 'k-2steel');
+
+      expect(steel.afterCreateForSlip).toHaveBeenCalledTimes(1);
+      expect(steel.afterCreateForSlip).toHaveBeenCalledWith(
+        [{ id: 301n }, { id: 302n }],
+        'kho-1',
+        expect.objectContaining({ id: 9n }),
+      );
     });
 
     it('rà soát 14/11 XK1: thủ kho kho khác xác nhận phiếu -> 403, không tra dòng, không ghi', async () => {
@@ -538,7 +568,7 @@ describe('IssueSlipsService - phiếu xuất XK (Đợt 6, bản v8 YC4)', () =>
           throw new Error('boom');
         });
         await expect(service.confirm('9', ['u'], 'kho-1', null, 'k-throw')).resolves.toBeDefined();
-        expect(steel.afterCreate).toHaveBeenCalled();
+        expect(steel.afterCreateForSlip).toHaveBeenCalled();
       });
     });
 

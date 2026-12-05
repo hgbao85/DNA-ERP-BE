@@ -69,8 +69,8 @@ describe('SkusService', () => {
       findUniqueOrThrow: jest.Mock;
       count: jest.Mock;
     };
-    planFormManhReview: { upsert: jest.Mock; deleteMany: jest.Mock };
-    planFormDetailReview: { upsert: jest.Mock; deleteMany: jest.Mock };
+    planFormManhReview: { upsert: jest.Mock; deleteMany: jest.Mock; updateMany: jest.Mock };
+    planFormDetailReview: { upsert: jest.Mock; deleteMany: jest.Mock; updateMany: jest.Mock };
     productionInvoice: { create: jest.Mock; update: jest.Mock; findMany: jest.Mock };
     productionInvoiceItem: { create: jest.Mock; count: jest.Mock };
     productionOrder: { count: jest.Mock };
@@ -148,8 +148,8 @@ describe('SkusService', () => {
         findUniqueOrThrow: jest.fn(),
         count: jest.fn().mockResolvedValue(0),
       },
-      planFormManhReview: { upsert: jest.fn(), deleteMany: jest.fn() },
-      planFormDetailReview: { upsert: jest.fn(), deleteMany: jest.fn() },
+      planFormManhReview: { upsert: jest.fn(), deleteMany: jest.fn(), updateMany: jest.fn() },
+      planFormDetailReview: { upsert: jest.fn(), deleteMany: jest.fn(), updateMany: jest.fn() },
       productionInvoice: {
         create: jest.fn(),
         update: jest.fn(),
@@ -2276,7 +2276,7 @@ describe('SkusService', () => {
   });
 
   describe('rejectByBoss', () => {
-    it('rewinds to IN_PROGRESS, clears both forwarded flags, and wipes review decisions but not quota data', async () => {
+    it('E01: rewinds to IN_PROGRESS, clears both forwarded flags, resets review decisions (status null, không xoá dòng) but not quota data', async () => {
       prisma.planForm.findUnique.mockResolvedValue(
         planForm({
           status: 'WAITING_BOSS_APPROVAL',
@@ -2298,12 +2298,21 @@ describe('SkusService', () => {
           bossRejectReason: null,
         },
       });
-      expect(prisma.planFormManhReview.deleteMany).toHaveBeenCalledWith({
-        where: { planFormId: 5n },
-      });
-      expect(prisma.planFormDetailReview.deleteMany).toHaveBeenCalledWith({
-        where: { planFormId: 5n },
-      });
+      // E01 (05/12): KHÔNG xoá dòng review (xoá làm Spec +1 / KHSX đếm sai) - đặt lại quyết định về chưa duyệt.
+      expect(prisma.planFormManhReview.deleteMany).not.toHaveBeenCalled();
+      expect(prisma.planFormDetailReview.deleteMany).not.toHaveBeenCalled();
+      expect(prisma.planFormManhReview.updateMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { planFormId: 5n },
+          data: expect.objectContaining({ status: null }) as unknown,
+        }),
+      );
+      expect(prisma.planFormDetailReview.updateMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { planFormId: 5n },
+          data: expect.objectContaining({ status: null }) as unknown,
+        }),
+      );
       // rewindToDetailReview không đụng BomRevision - dữ liệu định mức giữ nguyên.
       expect(bomRevisionsService.activateInTransaction).not.toHaveBeenCalled();
     });
@@ -2337,6 +2346,8 @@ describe('SkusService', () => {
       await expect(service.rejectByBoss('5', 'x')).rejects.toThrow(ConflictException);
       expect(prisma.planFormManhReview.deleteMany).not.toHaveBeenCalled();
       expect(prisma.planFormDetailReview.deleteMany).not.toHaveBeenCalled();
+      expect(prisma.planFormManhReview.updateMany).not.toHaveBeenCalled();
+      expect(prisma.planFormDetailReview.updateMany).not.toHaveBeenCalled();
     });
   });
 
@@ -2651,7 +2662,7 @@ describe('SkusService', () => {
       );
     });
 
-    it('approve() resolve SKU_SENT_TO_BOSS rồi emit SKU_APPROVED', async () => {
+    it('approve() resolve SKU_SENT_TO_BOSS + SKU_REJECTED_BY_BOSS (E02) rồi emit SKU_APPROVED', async () => {
       prisma.planForm.findUnique.mockResolvedValue(planForm({ status: 'WAITING_BOSS_APPROVAL' }));
       prisma.bomRevision.findFirst.mockResolvedValue(null);
       prisma.planForm.updateMany.mockResolvedValue({ count: 1 });
@@ -2659,8 +2670,12 @@ describe('SkusService', () => {
 
       await service.approve('5', 'key-1', 'user-boss');
 
+      // E02 (05/12): duyệt xong thì tin "Sếp từ chối" cũ cũng phải tự đóng.
       expect(notificationsService.resolve).toHaveBeenCalledWith(
-        expect.objectContaining({ entityId: '5', types: ['SKU_SENT_TO_BOSS'] }),
+        expect.objectContaining({
+          entityId: '5',
+          types: expect.arrayContaining(['SKU_SENT_TO_BOSS', 'SKU_REJECTED_BY_BOSS']) as unknown,
+        }),
       );
       expect(notificationsService.emit).toHaveBeenCalledWith(
         'SKU_APPROVED',
@@ -2688,7 +2703,10 @@ describe('SkusService', () => {
       await service.rejectByBoss('5', 'Sai quy cách sơn', 'user-boss');
 
       expect(notificationsService.resolve).toHaveBeenCalledWith(
-        expect.objectContaining({ entityId: '5', types: ['SKU_SENT_TO_BOSS'] }),
+        expect.objectContaining({
+          entityId: '5',
+          types: expect.arrayContaining(['SKU_SENT_TO_BOSS']) as unknown,
+        }),
       );
       expect(notificationsService.emit).toHaveBeenCalledWith(
         'SKU_REJECTED_BY_BOSS',

@@ -938,7 +938,10 @@ export class OrderCancellationService {
     try {
       const [codes, material, req] = await Promise.all([
         loadLenhDisplayCodes(this.prisma, [row.productionInvoiceId]),
-        this.prisma.material.findUnique({ where: { id: row.materialId }, select: { code: true } }),
+        this.prisma.material.findUnique({
+          where: { id: row.materialId },
+          select: { code: true, name: true },
+        }),
         this.prisma.productionOrderCancelRequest.findUnique({
           where: { id: row.cancelRequestId },
           select: {
@@ -953,6 +956,9 @@ export class OrderCancellationService {
           lenhCode: codes.get(row.productionInvoiceId.toString()) ?? `#${row.productionInvoiceId}`,
           factoryCode: req?.productionOrder.mfgProduct.factoryCode ?? '',
           materialCode: material?.code ?? '',
+          // 05/12 (E04): tên vật tư (tin dùng thay mã) + đơn vị cây.
+          materialName: material?.name,
+          unitLabel: 'cây',
           lengthMm: row.lengthMm,
           recordedBars: row.bars,
           countedBars,
@@ -1644,6 +1650,22 @@ export class OrderCancellationService {
       entityId,
       types: ['PURCHASE_DEMAND_DROPPED', 'PURCHASE_ORDER_QTY_RESET'],
     });
+    // 05/12 (E09): đề xuất mua của lệnh huỷ - "n vật tư cần mua" / "sắp về" / "đã duyệt" gắn id ĐỀ XUẤT (không phải id lệnh).
+    const proposals = await this.prisma.purchaseProposal.findMany({
+      where: { productionInvoiceId: piId },
+      select: { id: true },
+    });
+    for (const proposal of proposals) {
+      await this.notifications.resolve({
+        entityType: 'PURCHASE_PROPOSAL',
+        entityId: proposal.id.toString(),
+        types: [
+          'PURCHASE_PROPOSAL_CREATED',
+          'PURCHASE_PROPOSAL_READY_TO_RECEIVE',
+          'PURCHASE_PROPOSAL_APPROVED',
+        ],
+      });
+    }
     await this.notifications.resolve({
       entityType: 'PRODUCTION_INVOICE',
       entityId,

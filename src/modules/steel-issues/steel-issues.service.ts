@@ -359,9 +359,14 @@ export class SteelIssuesService {
     type: 'STEEL_ISSUE_TO_PHOI' | 'CUT_BUNDLE_TO_KCS',
     entityId: bigint,
     params: Record<string, unknown>,
+    dedupeKey?: string,
   ): Promise<void> {
     try {
-      await this.notifications.emit(type, { entityId: entityId.toString(), params });
+      await this.notifications.emit(type, {
+        entityId: entityId.toString(),
+        params,
+        ...(dedupeKey ? { dedupeKey } : {}),
+      });
     } catch (error) {
       this.logger.error(
         `Failed to create ${type} notification (entity ${entityId}): ${(error as Error).message}`,
@@ -381,6 +386,9 @@ export class SteelIssuesService {
         params: {
           piCode: issue.productionInvoice.code,
           materialCode: issue.material.code,
+          // 05/12 (E04): tên vật tư + đơn vị (sắt cây = 'cây').
+          materialName: issue.material.name,
+          unitLabel: 'cây',
           barCount: issue.barCount,
           receivedBarCount,
           receiverName: userName(issue.receivedBy) ?? 'Phôi',
@@ -396,6 +404,47 @@ export class SteelIssuesService {
 
   private async resolveSteelIssueToPhoi(entityId: bigint): Promise<void> {
     try {
+      // 05/12 (E04): đợt xuất theo phiếu XK gộp 1 tin cho mỗi lệnh của phiếu (khoá phiếu + lệnh): chỉ đóng khi MỌI đợt của
+      // lệnh đó trong phiếu đã được nhận. QA 05/12 (V2): vẫn đóng thêm theo đợt xuất bên dưới, để tin cũ (trước bản này, gắn
+      // theo đợt) cũng tự đóng.
+      let slipLine: { slipId: bigint } | null = null;
+      let piId: bigint | null = null;
+      try {
+        slipLine = await this.prisma.issueSlipLine.findFirst({
+          where: { steelIssueId: entityId },
+          select: { slipId: true },
+        });
+        if (slipLine) {
+          piId =
+            (
+              await this.prisma.steelIssue.findUnique({
+                where: { id: entityId },
+                select: { productionInvoiceId: true },
+              })
+            )?.productionInvoiceId ?? null;
+        }
+      } catch {
+        // Không tra được phiếu thì đóng theo cách cũ (theo đợt xuất).
+      }
+      if (slipLine && piId != null) {
+        const siblings = await this.prisma.issueSlipLine.findMany({
+          where: { slipId: slipLine.slipId, steelIssueId: { not: null } },
+          select: { steelIssueId: true },
+        });
+        const waiting = await this.prisma.steelIssue.count({
+          where: {
+            id: { in: siblings.map((l) => l.steelIssueId!) },
+            productionInvoiceId: piId,
+            status: SteelIssueStatus.ISSUED,
+          },
+        });
+        if (waiting === 0) {
+          await this.notifications.resolveByDedupeKey(
+            'STEEL_ISSUE_TO_PHOI',
+            `STEEL_ISSUE_TO_PHOI:${slipLine.slipId}:${piId}`,
+          );
+        }
+      }
       await this.notifications.resolve({
         entityType: 'STEEL_ISSUE',
         entityId: entityId.toString(),
@@ -637,9 +686,54 @@ export class SteelIssuesService {
     await this.notifySteelIssue('STEEL_ISSUE_TO_PHOI', created.id, {
       piCode: created.productionInvoice.code,
       materialCode: created.material.code,
+      materialName: created.material.name,
+      unitLabel: 'cây',
       barCount: created.barCount,
     });
     this.publishRealtime(created.id, 'CREATED', issuedById, created.productionInvoiceId);
+  }
+
+  /**
+   * 05/12 (E04): một phiếu xuất (XK) có nhiều loại sắt -> 1 tin cho cả phiếu (trước đây mỗi loại 1 tin).
+   * dedupeKey theo id phiếu; `lines` liệt kê từng loại để tin ghi "Phiếu XK-…: Sắt hộp 6zem 2 cây, Sắt phi 6 2 cây".
+   */
+  async afterCreateForSlip(
+    created: SteelIssueRow[],
+    issuedById: string,
+    slip: { id: bigint; code: string },
+  ): Promise<void> {
+    if (created.length === 0) return;
+    // QA 05/12 (V1): phiếu gồm sắt của nhiều lệnh -> mỗi lệnh 1 tin (khoá phiếu + lệnh), không trộn sắt của lệnh khác vào tin.
+    const byPi = new Map<string, SteelIssueRow[]>();
+    for (const c of created) {
+      const key = c.productionInvoiceId.toString();
+      byPi.set(key, [...(byPi.get(key) ?? []), c]);
+    }
+    for (const [piId, rows] of byPi) {
+      const first = rows[0];
+      await this.notifySteelIssue(
+        'STEEL_ISSUE_TO_PHOI',
+        first.id,
+        {
+          piCode: first.productionInvoice.code,
+          materialCode: first.material.code,
+          materialName: first.material.name,
+          unitLabel: 'cây',
+          barCount: rows.reduce((sum, c) => sum + c.barCount, 0),
+          slipCode: slip.code,
+          lines: rows.map((c) => ({
+            materialName: c.material.name,
+            materialCode: c.material.code,
+            qty: c.barCount,
+            unitLabel: 'cây',
+          })),
+        },
+        `STEEL_ISSUE_TO_PHOI:${slip.id}:${piId}`,
+      );
+    }
+    for (const c of created) {
+      this.publishRealtime(c.id, 'CREATED', issuedById, c.productionInvoiceId);
+    }
   }
 
   /**

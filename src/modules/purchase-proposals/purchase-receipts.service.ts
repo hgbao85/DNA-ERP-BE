@@ -437,7 +437,10 @@ export class PurchaseReceiptsService {
         actorId: userId,
         params: {
           materialCode: first.item.material.code,
+          // 05/12 (E04): tên vật tư + đơn vị hiển thị (sắt cây = 'cây').
+          materialName: first.item.material.name,
           unit: first.item.material.unit,
+          unitLabel: first.item.stockLengthMm != null ? 'cây' : first.item.material.unit,
           deliveredQty: dto.deliveredQty,
           reason: dto.reason.trim(),
           orderCode: order
@@ -478,7 +481,10 @@ export class PurchaseReceiptsService {
         actorId: userId,
         params: {
           materialCode: first.item.material.code,
+          // 05/12 (E04): tên vật tư + đơn vị hiển thị (sắt cây = 'cây').
+          materialName: first.item.material.name,
           unit: first.item.material.unit,
+          unitLabel: first.item.stockLengthMm != null ? 'cây' : first.item.material.unit,
           receivedQty,
           overQty,
           reason,
