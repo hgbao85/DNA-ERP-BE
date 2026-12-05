@@ -6,6 +6,31 @@ import { NotificationsService } from '../notifications/notifications.service';
 const logger = new Logger('PurchaseProposalNotify');
 
 /**
+ * 05/12 (E04): đơn vị hiển thị của vật tư trong lệnh - dòng mua có chiều dài cây (sắt cây) thì 'cây', còn lại đơn vị của vật tư
+ * (cùng luật supplier-orders.service). Lỗi đọc thì dùng đơn vị của vật tư.
+ */
+export async function purchaseUnitLabel(
+  prisma: PrismaServiceType,
+  productionInvoiceId: bigint,
+  materialId: bigint,
+  unit: string | null | undefined,
+): Promise<string | undefined> {
+  try {
+    const bar = await prisma.purchaseProposalItem.findFirst({
+      where: {
+        materialId,
+        stockLengthMm: { not: null },
+        proposal: { productionInvoiceId },
+      },
+      select: { id: true },
+    });
+    return bar ? 'cây' : (unit ?? undefined);
+  } catch {
+    return unit ?? undefined;
+  }
+}
+
+/**
  * Best-effort NGOÀI transaction (cùng lý do đã ghi ở SkusService.notifySku()/
  * ProductionInvoicesService.notifyPi() - mục 14/15.2/16.2 changelog 2026-09-25/26: catch bên trong
  * 1 Prisma interactive transaction không cứu được transaction đó) - gọi SAU KHI 1 trong 3 nguồn
@@ -88,10 +113,16 @@ export async function notifyPurchaseDemandDropped(
       }),
       prisma.material.findUnique({
         where: { id: input.materialId },
-        select: { code: true, unit: true, buyerId: true },
+        select: { code: true, name: true, unit: true, buyerId: true },
       }),
     ]);
     if (!pi || !material) return;
+    const unitLabel = await purchaseUnitLabel(
+      prisma,
+      input.productionInvoiceId,
+      input.materialId,
+      material.unit,
+    );
     await notifications.emit('PURCHASE_DEMAND_DROPPED', {
       entityId: input.productionInvoiceId.toString(),
       actorId: actorUserId ?? undefined,
@@ -99,7 +130,9 @@ export async function notifyPurchaseDemandDropped(
       params: {
         piCode: pi.code,
         materialCode: material.code,
+        materialName: material.name,
         unit: material.unit ?? undefined,
+        unitLabel,
         neededQty: input.neededQty,
         signedQty: input.signedQty,
         buyerIds: material.buyerId ? [material.buyerId] : [],

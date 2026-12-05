@@ -849,12 +849,19 @@ export class WeavingIssuesService {
         issue.pieceId,
         issue.weavingPointId,
       );
+      // 05/12 (E05/E08): mã PI của lệnh (tin đổi sang số LSX) + kho nhận thành phẩm của lệnh (chỉ thủ kho kho đó nhận).
+      const item = await this.prisma.productionInvoiceItem.findUnique({
+        where: { id: issue.productionOrder.productionInvoiceItemId },
+        select: { warehouseCode: true, productionInvoice: { select: { code: true } } },
+      });
       await this.notifications.emit('WEAVING_ISSUE_TO_POINT', {
         entityId,
         actorId: issue.issuedById,
         dedupeKey: `WEAVING_ISSUE_TO_POINT:${entityId}`,
         params: {
           poNumber: issue.productionOrder.poNumber,
+          ...(item?.productionInvoice?.code ? { piCode: item.productionInvoice.code } : {}),
+          ...(item?.warehouseCode ? { warehouseCode: item.warehouseCode } : {}),
           pieceName: issue.piece.name,
           weavingPointName: issue.weavingPoint.fullName?.trim() || issue.weavingPoint.code,
           outstandingQty,

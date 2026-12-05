@@ -782,7 +782,7 @@ export class StageHandoverService {
       const materialId = parseBigIntId(dto.materialId);
       const material = await this.prisma.material.findUnique({
         where: { id: materialId },
-        select: { code: true },
+        select: { code: true, name: true },
       });
       if (!material) throw new NotFoundException(`Không tìm thấy vật tư ${dto.materialId}`);
       data = {
@@ -793,7 +793,8 @@ export class StageHandoverService {
         reason,
         createdById: userId,
       };
-      target = `sắt ${material.code}`;
+      // 05/12 (E05): tên hiển thị (tên vật tư), không mã thô.
+      target = `sắt ${material.name}`;
       unit = 'mm';
     } else {
       if (!dto.productionOrderId || !dto.pieceId) {
@@ -829,7 +830,8 @@ export class StageHandoverService {
         reason,
         createdById: userId,
       };
-      target = `${piece?.name ?? `mảnh ${pieceId}`} (SKU ${order.mfgProduct.factoryCode})`;
+      // 05/12 (E05): bỏ ngoặc lồng ngoặc - tên mảnh, SKU mã.
+      target = `${piece?.name ?? `mảnh ${pieceId}`}, SKU ${order.mfgProduct.factoryCode}`;
       unit = 'mảnh';
     }
     // StageHandoverOverride nằm trong AUDITED_MODELS - create() tự ghi nhật ký (ai, lúc nào, số, lý do).

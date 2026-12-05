@@ -334,8 +334,10 @@ export class MaterialYieldRecipeIssuesService {
         params: {
           piCode: issue.productionInvoice.code,
           materialCode: issue.recipe.inputMaterial.code,
+          materialName: issue.recipe.inputMaterial.name,
           qty: issue.issuedQty.toNumber(),
           unit: issue.recipe.inputMaterial.unit,
+          unitLabel: issue.recipe.inputMaterial.unit,
         },
       });
     } catch (error) {

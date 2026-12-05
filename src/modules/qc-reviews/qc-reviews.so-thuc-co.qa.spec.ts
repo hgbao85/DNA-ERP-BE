@@ -178,6 +178,8 @@ function build() {
     my: {
       id: 900n,
       productionInvoiceId: 900n,
+      recipeId: 5n,
+      recipe: { outputMaterial: { name: 'Chân nhôm' } },
       step: 'UON',
       qty: 50,
       status: 'AWAITING_QC',
@@ -484,19 +486,33 @@ describe('UB7 qc-reviews: KCS ghi Thực có / thiếu (QA)', () => {
       expect(todo).not.toContain('Làm lại');
     });
 
-    it('AC30: 2 cỡ - 355 (lỗi 8, bỏ 5) và 441 (lỗi 2, bỏ 0): "Bỏ" chỉ nêu 355; "Làm lại" gộp 3 đoạn 355 và 2 đoạn 441', async () => {
+    it('AC30: 2 cỡ - 355 (lỗi 8, bỏ 5) và 441 (lỗi 2, bỏ 0): mỗi cỡ MỘT tin QC_FAILED riêng, dedupeKey riêng, câu "làm lại" đúng số của cỡ đó', async () => {
       const c = build();
       await c.service.reviewStepBundle(
         '2',
         { defectReasonId: '9', segments: [seg('31', 8, 0, 5), seg('30', 2, 0, 0)] },
         'kcs-1',
       );
-      const p = emitted(c, 'QC_FAILED')!;
-      expect(p.failedQty).toBe(10);
-      const todo = String(p.todo);
-      expect(todo).toContain('Bỏ 5 đoạn 355mm');
-      expect(todo).not.toContain('441mm: cắt lại');
-      expect(todo).toContain('Làm lại 3 đoạn 355mm, 2 đoạn 441mm');
+      const failed = (c.notif.emit.mock.calls as unknown as Emit[]).filter(
+        (x) => x[0] === 'QC_FAILED',
+      ) as unknown as [string, { dedupeKey?: string; params: Record<string, unknown> }][];
+      expect(failed).toHaveLength(2);
+      const keys = failed.map((x) => x[1].dedupeKey);
+      expect(new Set(keys).size).toBe(2);
+      expect(keys.every((k) => /^QC_FAILED:.+seg(30|31)/.test(k ?? ''))).toBe(true);
+
+      const k355 = failed.find((x) => x[1].dedupeKey?.includes('seg31'))![1];
+      expect(k355.params.failedQty).toBe(8);
+      const todo355 = String(k355.params.todo);
+      expect(todo355).toContain('Bỏ 5 đoạn 355mm');
+      expect(todo355).toContain('Làm lại 3 đoạn 355mm');
+      expect(todo355).not.toContain('441mm');
+
+      const k441 = failed.find((x) => x[1].dedupeKey?.includes('seg30'))![1];
+      expect(k441.params.failedQty).toBe(2);
+      const todo441 = String(k441.params.todo);
+      expect(todo441).toContain('Làm lại 2 đoạn 441mm');
+      expect(todo441).not.toContain('355mm');
     });
   });
 

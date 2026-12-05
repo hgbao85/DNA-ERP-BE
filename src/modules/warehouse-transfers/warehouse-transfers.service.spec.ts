@@ -126,7 +126,7 @@ describe('WarehouseTransfersService', () => {
         materialId: 10n,
         materialName: 'Sat 25',
         unit: 'kg',
-        quantity: { toNumber: () => 30 },
+        quantity: { toNumber: () => 30, valueOf: () => 30 }, // Prisma.Decimal thật có cả valueOf
         note: null,
       },
     ],
@@ -624,6 +624,9 @@ describe('WarehouseTransfersService', () => {
           fromWarehouseName: 'Phoi Son Han',
           itemCount: 1,
           toWarehouseCode: 'vat-tu-tp',
+          // E06 (05/12): câu tin dùng tóm tắt hàng + tên kho đích (không có lệnh -> không có piCode).
+          summary: '30 Sat 25',
+          toWarehouseName: 'Vat tu TP',
         },
       });
     });
@@ -1539,8 +1542,59 @@ describe('WarehouseTransfersService', () => {
       prisma.productionBatch.findMany.mockResolvedValue([
         { productionOrderId: 900n, pieceId: 30n, stage: MfgStage.HAN, reportedQty: 20 },
       ]);
-      prisma.warehouseTransfer.create.mockImplementation(({ data }: { data: unknown }) =>
-        Promise.resolve({ ...transferRow(), ...(data as object) }),
+      // Prisma trả về dòng mảnh dạng MẢNG (include), không phải input `{ create: [...] }`.
+      prisma.warehouseTransfer.create.mockImplementation(
+        ({ data }: { data: { pieceItems: { create: Record<string, unknown>[] } } }) =>
+          Promise.resolve({
+            ...transferRow({ items: [] }), // phiếu mảnh không có dòng vật tư
+            ...data,
+            pieceItems: data.pieceItems.create.map((p) => ({
+              ...p,
+              piece: { name: 'PB mảnh đan' },
+              productionOrder: {
+                productionInvoiceItem: { productionInvoice: { code: 'PI-2026-900' } },
+              },
+            })),
+          }),
+      );
+    });
+
+    it('E06/E27: lập phiếu mảnh -> tin CREATED có piCode + summary "6 PB mảnh đan"; resolve tin REJECTED cũ của cùng lệnh + mảnh', async () => {
+      prisma.$queryRaw.mockResolvedValue([{ qty: { toNumber: () => 10 } }]);
+      prisma.warehouseTransferPieceItem.aggregate.mockResolvedValue({ _sum: { quantity: 0 } });
+      // lần 1: tra mã phiếu cuối ngày (chưa có); lần 2: phiếu mảnh bị từ chối cũ của cùng lệnh + mảnh.
+      prisma.warehouseTransfer.findMany
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([{ id: 41n }]);
+
+      await service.createPieceTransfer(
+        {
+          fromWarehouseId: '1',
+          toWarehouseId: '3',
+          pieceItems: [{ productionOrderId: '900', pieceId: '30', quantity: 6 }],
+        },
+        null,
+        'user-1',
+      );
+
+      expect(prisma.warehouseTransfer.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({ status: 'REJECTED' }) as unknown,
+        }),
+      );
+      expect(notificationsService.resolve).toHaveBeenCalledWith({
+        entityType: 'WAREHOUSE_TRANSFER',
+        entityId: '41',
+        types: ['WAREHOUSE_TRANSFER_REJECTED'],
+      });
+      expect(notificationsService.emit).toHaveBeenCalledWith(
+        'WAREHOUSE_TRANSFER_CREATED',
+        expect.objectContaining({
+          params: expect.objectContaining({
+            piCode: 'PI-2026-900',
+            summary: '6 PB mảnh đan',
+          }) as unknown,
+        }),
       );
     });
 
@@ -1809,6 +1863,8 @@ describe('WarehouseTransfersService', () => {
           itemCount: 1,
           reason: 'thieu hang',
           createdById: 'user-creator',
+          summary: '30 Sat 25',
+          toWarehouseName: 'Vat tu TP',
         },
       });
     });

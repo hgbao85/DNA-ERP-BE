@@ -717,6 +717,34 @@ describe('SystemConfigService', () => {
       });
     });
 
+    // E24 (05/12/2026): đổi ngưỡng hao hụt qua màn Cấu hình chung (PUT /system-config) cũng phải báo như hàm riêng của KHSX.
+    it('E24: update() đổi solverMaxWastePercentage 5 -> 2 -> emit CUTTING_WASTE_DEFAULT_CHANGED kèm số cũ/mới', async () => {
+      prisma.systemConfig.findUnique.mockResolvedValue(seededConfig); // hiện tại 5
+      prisma.systemConfig.update.mockResolvedValue({
+        ...seededConfig,
+        solverMaxWastePercentage: mockDecimal(2),
+      });
+      const update = service.update.bind(service) as (...a: unknown[]) => Promise<unknown>;
+
+      await update({ solverMaxWastePercentage: 2 }, 'user-admin');
+
+      expect(notifications.emit).toHaveBeenCalledWith(
+        'CUTTING_WASTE_DEFAULT_CHANGED',
+        expect.objectContaining({
+          params: expect.objectContaining({ previous: 5, next: 2 }) as unknown,
+        }),
+      );
+    });
+
+    it('E24: update() KHÔNG đổi solverMaxWastePercentage (chỉ sửa tên công ty) -> không emit', async () => {
+      prisma.systemConfig.findUnique.mockResolvedValue(seededConfig);
+      prisma.systemConfig.update.mockResolvedValue({ ...seededConfig, companyName: 'X' });
+
+      await service.update({ companyName: 'X' });
+
+      expect(notifications.emit).not.toHaveBeenCalled();
+    });
+
     it('giá trị KHÔNG đổi -> không ghi DB, không báo (tránh nhiễu audit/thông báo)', async () => {
       prisma.systemConfig.findUnique.mockResolvedValue(seededConfig); // 5
 

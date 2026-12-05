@@ -48,6 +48,7 @@ const SALES_ORDER_CODE_INCLUDE = {
     select: {
       salesOrder: { select: { orderCode: true } },
       productionInvoice: { select: { id: true, code: true } },
+      lsxCode: true,
       deliveryDeadline: true,
       warehouseCode: true,
       // Mốc kế hoạch Khung cơ khí/Phôi/Hàn/Sơn/Đan/Đóng gói (LenhSXPage "Sửa thời hạn") - lấy
@@ -339,6 +340,7 @@ export class ProductionOrdersService {
       salesOrderCode: order.productionInvoiceItem.salesOrder?.orderCode ?? null,
       productionInvoiceId: order.productionInvoiceItem.productionInvoice!.id.toString(),
       piCode: order.productionInvoiceItem.productionInvoice!.code,
+      lsxCode: order.productionInvoiceItem.lsxCode ?? null,
       deliveryDeadline: order.productionInvoiceItem.deliveryDeadline,
       warehouseCode: order.productionInvoiceItem.warehouseCode,
       productionInvoiceItemId: order.productionInvoiceItemId.toString(),
@@ -640,12 +642,54 @@ export class ProductionOrdersService {
         params: {
           piCode: order.piCode ?? `#${order.productionInvoiceId ?? order.id}`,
           poNumber: order.poNumber,
+          // 05/12 (E08): chỉ thủ kho đúng xưởng / đúng kho nhận của lệnh (không báo cả 14-16 người).
+          warehouseCodes: await this.floorNoticeWarehouseCodes(order.productionInvoiceItemId),
         },
       });
     } catch (error) {
       this.logger.error(
         `Không phát được thông báo ${type} (order ${order.id}): ${(error as Error).message}`,
       );
+    }
+  }
+
+  /**
+   * 05/12 (E08): mã kho nhận tin Bắt đầu / Tạm dừng / Tiếp tục / Kết thúc của lệnh = kho Phôi + Hàn của XƯỞNG làm lệnh, kho Sơn
+   * (dùng chung) và kho nhận thành phẩm của lệnh. Xưởng chưa chọn thì lấy mọi kho Phôi / Hàn. Lỗi tra thì trả undefined để tin
+   * rơi về cách chọn người nhận cũ (báo dư còn hơn nuốt tin).
+   */
+  private async floorNoticeWarehouseCodes(
+    productionInvoiceItemId: string,
+  ): Promise<string[] | undefined> {
+    try {
+      const item = await this.prisma.productionInvoiceItem.findUnique({
+        where: { id: BigInt(productionInvoiceItemId) },
+        select: { workshopId: true, warehouseCode: true },
+      });
+      const wh = await this.prisma.warehouse.findMany({
+        where: {
+          deletedAt: null,
+          OR: [
+            { kind: 'SON' },
+            {
+              kind: { in: ['PHOI', 'HAN'] },
+              ...(item?.workshopId != null ? { workshopId: item.workshopId } : {}),
+            },
+          ],
+        },
+        select: { code: true },
+      });
+      return [
+        ...new Set([
+          ...wh.map((w) => w.code),
+          ...(item?.warehouseCode ? [item.warehouseCode] : []),
+        ]),
+      ];
+    } catch (error) {
+      this.logger.error(
+        `Không tính được kho nhận tin xưởng (SKU ${productionInvoiceItemId}): ${(error as Error).message}`,
+      );
+      return undefined;
     }
   }
 

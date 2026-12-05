@@ -4,6 +4,7 @@ import { PrismaServiceType } from '../../prisma/prisma.service';
 import { NotificationsService } from '../../modules/notifications/notifications.service';
 import {
   notifyPurchaseDemandDropped,
+  purchaseUnitLabel,
   resolvePurchaseMaterialNotices,
 } from '../../modules/purchase-proposals/purchase-proposal-notify.util';
 import { effectiveOrderQty } from '../../modules/purchase-proposals/purchase-order-qty.util';
@@ -285,10 +286,16 @@ export async function notifyPurchaseOrderQtyReset(
       }),
       prisma.material.findUnique({
         where: { id: input.materialId },
-        select: { code: true, unit: true, buyerId: true },
+        select: { code: true, name: true, unit: true, buyerId: true },
       }),
     ]);
     if (!pi || !material) return;
+    const unitLabel = await purchaseUnitLabel(
+      prisma,
+      input.productionInvoiceId,
+      input.materialId,
+      material.unit,
+    );
     await notifications.emit('PURCHASE_ORDER_QTY_RESET', {
       entityId: input.productionInvoiceId.toString(),
       actorId: actorUserId ?? undefined,
@@ -296,7 +303,9 @@ export async function notifyPurchaseOrderQtyReset(
       params: {
         piCode: pi.code,
         materialCode: material.code,
+        materialName: material.name,
         unit: material.unit ?? undefined,
+        unitLabel,
         oldOrderQty: input.oldOrderQty,
         newBuyQty: input.newBuyQty,
         slipPrinted: input.slipPrinted,

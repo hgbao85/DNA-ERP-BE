@@ -141,8 +141,10 @@ export class PackagingIssuesService {
         params: {
           piCode,
           materialCode: issue.material.code,
+          materialName: issue.material.name,
           qty: issue.issuedQty.toNumber(),
           unit: issue.material.unit,
+          unitLabel: issue.material.unit,
         },
       });
     } catch (error) {

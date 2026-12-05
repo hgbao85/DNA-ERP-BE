@@ -111,7 +111,7 @@ export class NotificationsService {
     'QC_FAILED',
     'QC_PASSED',
     'SEGMENT_OVERAGE_REPORTED',
-    // WAREHOUSE_TRANSFER_* không có trong set: tham số là `code` (mã phiếu CK), không có piCode.
+    // WAREHOUSE_TRANSFER_*: tham số chính là `code` (mã phiếu CK); 05/12/2026 thêm `piCode` tuỳ chọn (E05) nên 2 loại này vào set bên dưới.
     'TRANSFER_CHECK_DEFECT_FOUND',
     'PI_ITEM_PACKAGING_COMPLETE',
     'PI_ITEM_READY_TO_FINISH',
@@ -134,6 +134,14 @@ export class NotificationsService {
     // 04/12/2026: số mua sắt sai.
     'STEEL_OVER_ISSUED',
     'CUTTING_SOLVE_INTERRUPTED',
+    // 05/12/2026 (E05): các loại còn hiện mã PI / mã PO ở tiêu đề. Chỉ đổi khi `piCode` bắt đầu "PI-" và tra được; nơi phát
+    // đã truyền sẵn số LSX thì giữ nguyên. BOOKING_SHORT không có trường piCode (câu `lines` do nơi phát dựng) nên chỉ có
+    // tác dụng khi nơi phát truyền `piCode`.
+    'STAGE_HANDOVER_OVERRIDE',
+    'WEAVING_ISSUE_TO_POINT',
+    'BOOKING_SHORT',
+    'WAREHOUSE_TRANSFER_CREATED',
+    'WAREHOUSE_TRANSFER_REJECTED',
   ]);
 
   private async withLenhCode<T extends object>(

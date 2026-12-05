@@ -73,7 +73,10 @@ export class BookingAlertsService {
       stillShort.add(b.id);
       const shortLines = b.lines
         .filter((l) => l.shortQty > 0)
-        .map((l) => `${l.factoryCode} (PO ${l.orderCode}) thiếu ${l.shortQty} bộ`);
+        .map(
+          // 05/12 (E05): số LSX thay mã PO (chưa lên lệnh thì giữ mã PO đơn hàng).
+          (l) => `${l.factoryCode} (${l.lenhCode ?? `PO ${l.orderCode}`}) thiếu ${l.shortQty} bộ`,
+        );
       const params: BookingShortNotificationParams = {
         bookingId: b.id,
         bookingNo: b.bookingNo,

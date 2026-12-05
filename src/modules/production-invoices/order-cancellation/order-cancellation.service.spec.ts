@@ -15,6 +15,7 @@ describe('OrderCancellationService - 2 lỗi Cao đợt 1', () => {
       },
       productionOrder: { count: jest.fn().mockResolvedValue(1) },
       purchaseProposalItem: { count: jest.fn().mockResolvedValue(0) },
+      purchaseProposal: { findMany: jest.fn().mockResolvedValue([]) },
       cuttingProposal: { count: jest.fn().mockResolvedValue(1) },
       $transaction: jest.fn((fn: (tx: unknown) => unknown) => fn({})),
       ...overrides,
@@ -131,6 +132,29 @@ describe('OrderCancellationService - 2 lỗi Cao đợt 1', () => {
         'CUTTING_SOLVE_INTERRUPTED',
       ],
     });
+  });
+
+  // E09 (05/12/2026): tin "n vật tư cần mua" / "sắp về" / "đã duyệt" gắn id ĐỀ XUẤT mua (không phải id lệnh) - lệnh huỷ phải đóng.
+  it('E09: huỷ cả lệnh -> đóng PURCHASE_PROPOSAL_CREATED / READY_TO_RECEIVE / APPROVED theo id từng đề xuất mua của lệnh', async () => {
+    const { svc, prisma, notifications } = make();
+    prisma.productionInvoice.findUnique.mockResolvedValue({ status: 'CANCELLED', isMerged: true });
+    prisma.purchaseProposal.findMany.mockResolvedValue([{ id: 501n }, { id: 502n }]);
+    svc.closePurchaseLinesOfCancelledInvoice = jest.fn().mockResolvedValue(0);
+
+    await svc.afterApproved(outcome(), 'u1');
+
+    expect(prisma.purchaseProposal.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { productionInvoiceId: 89n } }),
+    );
+    for (const id of ['501', '502']) {
+      expect(notifications.resolve).toHaveBeenCalledWith(
+        expect.objectContaining({
+          entityType: 'PURCHASE_PROPOSAL',
+          entityId: id,
+          types: expect.arrayContaining(['PURCHASE_PROPOSAL_CREATED']),
+        }),
+      );
+    }
   });
 
   it('huỷ cả lệnh: đóng thông báo lỗi không làm hỏng việc chính', async () => {

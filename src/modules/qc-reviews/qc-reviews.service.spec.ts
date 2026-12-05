@@ -22,6 +22,10 @@ import { QcReviewsService } from './qc-reviews.service';
 jest.mock('../floor/floor-queue-workshop.util', () => ({ queueWorkshopIdOfPi: jest.fn() }));
 import { RealtimeService } from '../../realtime/realtime.service';
 
+/** Tin KCS có thêm tham số hiển thị (E06) + dedupeKey (E07): chỉ so các tham số nghiệp vụ cũ, không so cả object. */
+const hasParams = (params: Record<string, unknown>): unknown =>
+  expect.objectContaining({ params: expect.objectContaining(params) as unknown });
+
 const decimal = (n: number) => ({ toNumber: () => n, toString: () => String(n) });
 
 describe('QcReviewsService', () => {
@@ -78,7 +82,11 @@ describe('QcReviewsService', () => {
     finalizeRecipeOutputIfLastStepComplete: jest.Mock;
   };
   let cloudinaryService: { deleteByUrl: jest.Mock };
-  let notificationsService: { emit: jest.Mock; resolve: jest.Mock };
+  let notificationsService: {
+    emit: jest.Mock;
+    resolve: jest.Mock;
+    resolveByDedupeKey: jest.Mock;
+  };
   let segmentProductionService: { recomputeAfterQc: jest.Mock };
 
   const awaitingIssue = {
@@ -268,6 +276,7 @@ describe('QcReviewsService', () => {
     notificationsService = {
       emit: jest.fn().mockResolvedValue(undefined),
       resolve: jest.fn().mockResolvedValue(undefined),
+      resolveByDedupeKey: jest.fn().mockResolvedValue(undefined),
     };
     materialYieldRecipeProductionService = {
       findOneBundleRowOrThrow: jest.fn(),
@@ -506,7 +515,7 @@ describe('QcReviewsService', () => {
       });
       expect(notificationsService.emit).toHaveBeenCalledWith(
         'QC_PASSED',
-        expect.objectContaining({ params: { piCode: 'PI-2026-900' } }),
+        hasParams({ piCode: 'PI-2026-900' }),
       );
       expect(notificationsService.emit).not.toHaveBeenCalledWith('QC_FAILED', expect.anything());
     });
@@ -525,17 +534,51 @@ describe('QcReviewsService', () => {
 
       expect(notificationsService.emit).toHaveBeenCalledWith(
         'QC_FAILED',
-        expect.objectContaining({
-          params: {
-            piCode: 'PI-2026-900',
-            failedQty: 2,
-            senderRole: 'PHOI_STAFF',
-            detail: 'Cắt Sắt phi 10: 2 đoạn 745mm lỗi',
-            todo: 'Báo công nhân cắt lại 2 đoạn 745mm rồi quét mã máy cắt báo cắt bù; KCS tự chấm đợt mới.',
-          },
+        hasParams({
+          piCode: 'PI-2026-900',
+          failedQty: 2,
+          senderRole: 'PHOI_STAFF',
+          detail: 'Cắt Sắt phi 10: 2 đoạn 745mm lỗi',
+          todo: 'Báo công nhân cắt lại 2 đoạn 745mm rồi quét mã máy cắt báo cắt bù; KCS tự chấm đợt mới.',
         }),
       );
       expect(notificationsService.emit).not.toHaveBeenCalledWith('QC_PASSED', expect.anything());
+    });
+
+    // E07 (05/12): tin QC_FAILED tự đóng khi cùng lệnh + công đoạn + cỡ đoạn được chấm ĐẠT; QC_PASSED gộp theo ngày.
+    it('E07: chấm LỖI đợt cắt - emit QC_FAILED kèm dedupeKey QC_FAILED:<piId>:<công đoạn>:<segmentSpecId>', async () => {
+      prisma.cutPatternSegment.groupBy.mockResolvedValue([
+        { segmentSpecId: 30n, _sum: { qty: 8 } },
+      ]);
+      prisma.qcReview.create.mockResolvedValue({ ...bundleQcReview, failedQty: 2 });
+
+      await service.reviewCutBundle(
+        '1',
+        { defectReasonId: '9', segments: [{ segmentSpecId: '30', failedQty: 2 }] },
+        'user-kcs',
+      );
+
+      const call = (
+        notificationsService.emit.mock.calls as [string, { dedupeKey?: string }][]
+      ).find((c) => c[0] === 'QC_FAILED');
+      expect(call?.[1].dedupeKey).toMatch(/^QC_FAILED:[^:]+:PHOI:seg30(:|$)/);
+    });
+
+    it('E07: chấm ĐẠT đợt cắt - resolveByDedupeKey(QC_FAILED, cùng dạng key) + emit QC_PASSED kèm dedupeKey theo ngày', async () => {
+      prisma.cutPatternSegment.groupBy.mockResolvedValue([
+        { segmentSpecId: 30n, _sum: { qty: 8 } },
+      ]);
+
+      await service.reviewCutBundle('1', { segments: [] }, 'user-kcs');
+
+      expect(notificationsService.resolveByDedupeKey).toHaveBeenCalledWith(
+        'QC_FAILED',
+        expect.stringMatching(/^QC_FAILED:[^:]+:PHOI:seg30(:|$)/),
+      );
+      const passed = (
+        notificationsService.emit.mock.calls as [string, { dedupeKey?: string }][]
+      ).find((c) => c[0] === 'QC_PASSED');
+      expect(passed?.[1].dedupeKey).toMatch(/^QC_PASSED:[^:]+:[A-Z_]+:\d{4}-\d{2}-\d{2}$/);
     });
 
     // ---- P1 (18/11/2026): thiếu / bỏ / notes
@@ -618,12 +661,13 @@ describe('QcReviewsService', () => {
           'user-kcs',
         );
 
-        expect(notificationsService.emit).toHaveBeenCalledWith('QC_PASSED', {
-          params: {
+        expect(notificationsService.emit).toHaveBeenCalledWith(
+          'QC_PASSED',
+          hasParams({
             piCode: 'PI-2026-900',
             note: 'KCS ghi thiếu 3 đoạn so với số báo (đã trừ, không tính lỗi, không cần làm bù).',
-          },
-        });
+          }),
+        );
         expect(notificationsService.emit).not.toHaveBeenCalledWith('QC_FAILED', expect.anything());
       });
 
@@ -1035,7 +1079,7 @@ describe('QcReviewsService', () => {
       });
       expect(notificationsService.emit).toHaveBeenCalledWith(
         'QC_PASSED',
-        expect.objectContaining({ params: { piCode: 'PI-2026-700' } }),
+        hasParams({ piCode: 'PI-2026-700' }),
       );
     });
 
@@ -1044,10 +1088,28 @@ describe('QcReviewsService', () => {
 
       expect(notificationsService.emit).toHaveBeenCalledWith(
         'QC_FAILED',
-        expect.objectContaining({
-          params: { piCode: 'PI-2026-700', failedQty: 5, senderRole: 'HAN_STAFF' },
-        }),
+        hasParams({ piCode: 'PI-2026-700', failedQty: 5, senderRole: 'HAN_STAFF' }),
       );
+    });
+
+    it('E07: lô HAN chấm LỖI -> QC_FAILED kèm dedupeKey theo mảnh; chấm ĐẠT -> resolveByDedupeKey cùng key + QC_PASSED dedupeKey theo ngày', async () => {
+      await service.reviewProductionBatch('700', { defectReasonId: '9', failedQty: 5 }, 'user-kcs');
+      const failed = (
+        notificationsService.emit.mock.calls as [string, { dedupeKey?: string }][]
+      ).find((c) => c[0] === 'QC_FAILED');
+      expect(failed?.[1].dedupeKey).toMatch(/^QC_FAILED:[^:]+:HAN:piece40$/);
+
+      notificationsService.emit.mockClear();
+      await service.reviewProductionBatch('700', { failedQty: 0 }, 'user-kcs');
+
+      expect(notificationsService.resolveByDedupeKey).toHaveBeenCalledWith(
+        'QC_FAILED',
+        failed?.[1].dedupeKey,
+      );
+      const passed = (
+        notificationsService.emit.mock.calls as [string, { dedupeKey?: string }][]
+      ).find((c) => c[0] === 'QC_PASSED');
+      expect(passed?.[1].dedupeKey).toMatch(/^QC_PASSED:[^:]+:HAN:\d{4}-\d{2}-\d{2}$/);
     });
 
     it('duyệt có lỗi, stage SON - emit QC_FAILED cho Sơn', async () => {
@@ -1060,9 +1122,7 @@ describe('QcReviewsService', () => {
 
       expect(notificationsService.emit).toHaveBeenCalledWith(
         'QC_FAILED',
-        expect.objectContaining({
-          params: { piCode: 'PI-2026-700', failedQty: 3, senderRole: 'SON_STAFF' },
-        }),
+        hasParams({ piCode: 'PI-2026-700', failedQty: 3, senderRole: 'SON_STAFF' }),
       );
     });
 
@@ -1081,11 +1141,11 @@ describe('QcReviewsService', () => {
       expect(queueWorkshopIdOfPi).toHaveBeenCalledWith(prisma, 'SON', 30n);
       expect(notificationsService.emit).toHaveBeenCalledWith(
         'QC_FAILED',
-        expect.objectContaining({ params: { ...failedParams, workshopId: '1' } }),
+        hasParams({ ...failedParams, workshopId: '1' }),
       );
       expect(notificationsService.emit).toHaveBeenCalledWith(
         'QC_PASSED',
-        expect.objectContaining({ params: { piCode: 'PI-2026-700', workshopId: '1' } }),
+        hasParams({ piCode: 'PI-2026-700', workshopId: '1' }),
       );
       expect(paintReminder.refreshForOrder).not.toHaveBeenCalled();
     });
@@ -1102,7 +1162,7 @@ describe('QcReviewsService', () => {
       expect(result.id).toBe('501');
       expect(notificationsService.emit).toHaveBeenCalledWith(
         'QC_PASSED',
-        expect.objectContaining({ params: { piCode: 'PI-2026-700' } }),
+        hasParams({ piCode: 'PI-2026-700' }),
       );
     });
 
@@ -1112,7 +1172,7 @@ describe('QcReviewsService', () => {
       expect(queueWorkshopIdOfPi).not.toHaveBeenCalled();
       expect(notificationsService.emit).toHaveBeenCalledWith(
         'QC_PASSED',
-        expect.objectContaining({ params: { piCode: 'PI-2026-700' } }),
+        hasParams({ piCode: 'PI-2026-700' }),
       );
       expect(paintReminder.refreshForOrder).toHaveBeenCalledWith('1');
     });
@@ -1329,13 +1389,14 @@ describe('QcReviewsService', () => {
 
       await service.reviewProductionBatch('700', { failedQty: 0, shortQty: 4 }, 'user-kcs');
 
-      expect(notificationsService.emit).toHaveBeenCalledWith('QC_PASSED', {
-        params: {
+      expect(notificationsService.emit).toHaveBeenCalledWith(
+        'QC_PASSED',
+        hasParams({
           piCode: 'PI-2026-700',
           workshopId: '1',
           note: 'KCS ghi thiếu 4 mảnh so với số báo (đã trừ, không tính lỗi, không cần làm bù).',
-        },
-      });
+        }),
+      );
     });
 
     it('lô HAN có lỗi + thiếu: QC_FAILED KHÔNG có todo (câu mặc định), detail có câu thiếu', async () => {
@@ -1345,15 +1406,16 @@ describe('QcReviewsService', () => {
         'user-kcs',
       );
 
-      expect(notificationsService.emit).toHaveBeenCalledWith('QC_FAILED', {
-        params: {
+      expect(notificationsService.emit).toHaveBeenCalledWith(
+        'QC_FAILED',
+        hasParams({
           piCode: 'PI-2026-700',
           failedQty: 3,
           senderRole: 'HAN_STAFF',
           detail:
             '3 lỗi, KCS ghi thiếu 2 mảnh so với số báo (đã trừ, không tính lỗi, không cần làm bù).',
-        },
-      });
+        }),
+      );
     });
 
     it('lô HAN vẫn refreshForOrder sau commit khi có thiếu', async () => {
@@ -1461,6 +1523,9 @@ describe('QcReviewsService', () => {
     const awaitingMaterialYieldBundle = {
       id: 850n,
       productionInvoiceId: 900n,
+      recipeId: 5n,
+      step: 'UON',
+      recipe: { outputMaterial: { name: 'Chân nhôm' } },
       qty: 10,
       status: 'AWAITING_QC',
     };
@@ -1570,15 +1635,16 @@ describe('QcReviewsService', () => {
         productionBatchesService.autoFinalizePieceOutputIfLastStepComplete.mock
           .invocationCallOrder[0],
       );
-      expect(notificationsService.emit).toHaveBeenCalledWith('QC_FAILED', {
-        params: {
+      expect(notificationsService.emit).toHaveBeenCalledWith(
+        'QC_FAILED',
+        hasParams({
           piCode: 'PI-2026-800',
           failedQty: 1,
           senderRole: 'PHOI_STAFF',
           detail:
             '1 lỗi, KCS ghi thiếu 3 mảnh so với số báo (đã trừ, không tính lỗi, không cần làm bù).',
-        },
-      });
+        }),
+      );
     });
 
     it('reviewPieceStep: thiếu + lỗi > số đã gửi (10) -> 400', async () => {
@@ -1597,6 +1663,9 @@ describe('QcReviewsService', () => {
         materialYieldRecipeProductionService.findOneBundleRowOrThrow.mockResolvedValue({
           id: 850n,
           productionInvoiceId: 900n,
+          recipeId: 5n,
+          step: 'UON',
+          recipe: { outputMaterial: { name: 'Chân nhôm' } },
           qty: 10,
           status: 'AWAITING_QC',
         });
@@ -1618,12 +1687,13 @@ describe('QcReviewsService', () => {
             data: expect.objectContaining({ failedQty: 0, shortQty: 2 }),
           }),
         );
-        expect(notificationsService.emit).toHaveBeenCalledWith('QC_PASSED', {
-          params: {
+        expect(notificationsService.emit).toHaveBeenCalledWith(
+          'QC_PASSED',
+          hasParams({
             piCode: 'PI-2026-900',
             note: 'KCS ghi thiếu 2 cái so với số báo (đã trừ, không tính lỗi, không cần làm bù).',
-          },
-        });
+          }),
+        );
       });
 
       it('lỗi 1 + thiếu 3: finalize nhận 4', async () => {
@@ -1716,6 +1786,9 @@ describe('QcReviewsService', () => {
           materialYieldRecipeProductionService.findOneBundleRowOrThrow.mockResolvedValue({
             id: 850n,
             productionInvoiceId: 900n,
+            recipeId: 5n,
+            step: 'UON',
+            recipe: { outputMaterial: { name: 'Chân nhôm' } },
             qty: 10,
             status: 'AWAITING_QC',
           });
@@ -1741,18 +1814,20 @@ describe('QcReviewsService', () => {
       it('có lỗi - emit QC_FAILED với mã PI thật, failedQty, senderRole PHOI_STAFF', async () => {
         await c.run(2);
 
-        expect(notificationsService.emit).toHaveBeenCalledWith('QC_FAILED', {
-          params: { piCode: c.piCode, failedQty: 2, senderRole: 'PHOI_STAFF', ...c.extraParams },
-        });
+        expect(notificationsService.emit).toHaveBeenCalledWith(
+          'QC_FAILED',
+          hasParams({ piCode: c.piCode, failedQty: 2, senderRole: 'PHOI_STAFF', ...c.extraParams }),
+        );
         expect(notificationsService.emit).not.toHaveBeenCalledWith('QC_PASSED', expect.anything());
       });
 
       it('0 lỗi - emit QC_PASSED với mã PI thật', async () => {
         await c.run(0);
 
-        expect(notificationsService.emit).toHaveBeenCalledWith('QC_PASSED', {
-          params: { piCode: c.piCode },
-        });
+        expect(notificationsService.emit).toHaveBeenCalledWith(
+          'QC_PASSED',
+          hasParams({ piCode: c.piCode }),
+        );
         expect(notificationsService.emit).not.toHaveBeenCalledWith('QC_FAILED', expect.anything());
       });
 
@@ -1830,7 +1905,15 @@ describe('QcReviewsService', () => {
       status: 'AWAITING_QC',
       material: { code: 'SAT-30', name: 'Sắt hộp', spec: '25x50' },
     };
-    const myBundleRow = { id: 850n, productionInvoiceId: 900n, qty: 10, status: 'AWAITING_QC' };
+    const myBundleRow = {
+      id: 850n,
+      productionInvoiceId: 900n,
+      recipeId: 5n,
+      step: 'UON',
+      recipe: { outputMaterial: { name: 'Chân nhôm' } },
+      qty: 10,
+      status: 'AWAITING_QC',
+    };
 
     beforeEach(() => {
       prisma.defectReason.findUnique.mockResolvedValue(null);
@@ -1896,7 +1979,15 @@ describe('QcReviewsService', () => {
       status: 'AWAITING_QC',
       material: { code: 'SAT-30', name: 'Sắt hộp', spec: '25x50' },
     };
-    const myBundleRow = { id: 850n, productionInvoiceId: 900n, qty: 10, status: 'AWAITING_QC' };
+    const myBundleRow = {
+      id: 850n,
+      productionInvoiceId: 900n,
+      recipeId: 5n,
+      step: 'UON',
+      recipe: { outputMaterial: { name: 'Chân nhôm' } },
+      qty: 10,
+      status: 'AWAITING_QC',
+    };
 
     beforeEach(() => {
       prisma.cutBundle.findUnique.mockResolvedValue(cutBundleRow);

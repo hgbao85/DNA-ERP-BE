@@ -13,6 +13,7 @@ import {
   Prisma,
   PrismaClient,
   ProdItemStageType,
+  ProductionInvoiceStatus,
   ProductionOrderFloorStage,
   PurchaseProposalStatus,
   StockLedgerRefType,
@@ -55,6 +56,7 @@ import { UpdateApprovalFileDto } from './dto/update-approval-file.dto';
 import { UpdateOrderQtyDto } from './dto/update-order-qty.dto';
 import { effectiveOrderQty, receiptQtyForPool } from './purchase-order-qty.util';
 import { supplierOrderCode } from './supplier-order-code.util';
+import { vnDayKey, vnDayStart } from '../../common/utils/floor-stats.util';
 import { loadLenhDisplayCodes } from '../../common/utils/lenh-code.util';
 
 /// Kho ảo cố định (protected-warehouse-codes.constant.ts) - nguồn của bút toán "nhập hàng mua
@@ -278,15 +280,22 @@ export class PurchaseProposalsService {
       materialCode?: string;
       qty?: number;
       unit?: string;
+      /** 05/12 (E04): tên vật tư + đơn vị hiển thị (sắt cây = 'cây'), tin dùng thay mã / đơn vị cấu hình. */
+      materialName?: string;
+      unitLabel?: string;
+      /** 05/12 (E03): số dòng của lệnh đã nhận trong ngày (tin "hàng về kho" gộp theo lệnh + ngày). */
+      linesToday?: number;
       warehouseCode?: string;
       warehouseCodes?: string[];
     },
     actorUserId?: string,
+    dedupeKey?: string,
   ): Promise<void> {
     try {
       await this.notifications.emit(type, {
         entityId: proposalId.toString(),
         actorId: actorUserId,
+        ...(dedupeKey ? { dedupeKey } : {}),
         // N-3 (báo cáo 07/10): mỗi người mua duyệt phần vật tư của mình đều phát 1 thông báo y hệt cho QLSX -> gộp
         // theo đề xuất (cùng cơ chế dedupe của PURCHASE_PROPOSAL_CREATED); message không nêu số vật tư vì số này
         // chỉ là phần của người duyệt sau cùng, không phải tổng.
@@ -1079,6 +1088,27 @@ export class PurchaseProposalsService {
   ): Promise<void> {
     const { proposal, item } = line;
     const piCode = await this.resolvePiCodeFor(proposal.id);
+    // 05/12 (E03): gộp "hàng về kho" theo lệnh + ngày VN; `linesToday` = số dòng của lệnh đã nhận trong ngày.
+    const piId = proposal.productionInvoiceId;
+    let linesToday = 1;
+    if (piId != null) {
+      try {
+        const dayStart = vnDayStart(vnDayKey(new Date()));
+        const rows = await this.prisma.purchaseReceiptLog.findMany({
+          where: {
+            receivedAt: { gte: dayStart ?? new Date(0) },
+            item: { proposal: { productionInvoiceId: piId } },
+          },
+          select: { itemId: true },
+          distinct: ['itemId'],
+        });
+        linesToday = Math.max(1, rows.length);
+      } catch (error) {
+        this.logger.error(
+          `Không đếm được dòng đã nhận trong ngày (PI ${piId}): ${(error as Error).message}`,
+        );
+      }
+    }
     await this.notifyPurchaseProposal(
       'PURCHASE_PROPOSAL_ITEM_RECEIVED',
       proposal.id,
@@ -1086,11 +1116,16 @@ export class PurchaseProposalsService {
         piCode,
         count: 1,
         materialCode: item.material.code,
+        materialName: item.material.name,
         qty,
         unit: item.material.unit,
+        // Sắt cây (có chiều dài cây) tính theo cây - cùng luật supplier-orders.service.
+        unitLabel: item.stockLengthMm != null ? 'cây' : item.material.unit,
+        linesToday,
         warehouseCode: line.warehouseCode,
       },
       userId,
+      piId != null ? `PURCHASE_PROPOSAL_ITEM_RECEIVED:${piId}:${vnDayKey(new Date())}` : undefined,
     );
     if (saved.status === PurchaseProposalStatus.PURCHASED) {
       await this.notifyIfFullyPurchased(proposal.id, userId);
@@ -1121,6 +1156,26 @@ export class PurchaseProposalsService {
       refreshed.productionInvoiceId,
       (refreshed.items ?? []).map((i) => i.materialId),
     );
+    // 05/12 (E09): không báo "đủ hàng" khi lệnh đã huỷ hoặc thực tế chưa nhận gì (đóng phần thiếu trên lệnh huỷ).
+    try {
+      if (refreshed.productionInvoiceId != null) {
+        const pi = await this.prisma.productionInvoice.findUnique({
+          where: { id: refreshed.productionInvoiceId },
+          select: { status: true },
+        });
+        if (pi?.status === ProductionInvoiceStatus.CANCELLED) return;
+      }
+      const received = await this.prisma.purchaseProposalItem.aggregate({
+        where: { proposalId },
+        _sum: { receivedQty: true },
+      });
+      if (Number(received._sum.receivedQty ?? 0) <= 0) return;
+    } catch (error) {
+      // Không kiểm được thì báo như cũ (báo dư còn hơn nuốt tin "đủ hàng").
+      this.logger.error(
+        `Không kiểm được lệnh huỷ / số đã nhận (đề xuất ${proposalId}): ${(error as Error).message}`,
+      );
+    }
     await this.notifyPurchaseProposal(
       'PURCHASE_PROPOSAL_PURCHASED',
       proposalId,

@@ -31,6 +31,8 @@ export class ProductionOrderResponseDto {
   /// Mã PI cha (ProductionInvoice.code, vd "PI-2026-003") - để phân biệt PO (đơn hàng) và PI
   /// (lệnh sản xuất nội bộ), vì 1 PO có thể ứng nhiều PI/SKU (xem PI gộp isMerged).
   @Expose() @ApiProperty() piCode!: string;
+  /// 05/12: số LSX của dòng SKU (ProductionInvoiceItem.lsxCode) - FE hiện thay mã PI. null khi chưa có.
+  @Expose() @ApiPropertyOptional({ nullable: true }) lsxCode?: string | null;
   @Expose() @ApiPropertyOptional({ nullable: true }) deliveryDeadline!: Date | null;
   /// Kho thành phẩm QLSX chọn làm điểm cuối trước khi gửi Sếp duyệt (ProductionInvoiceItem.
   /// warehouseCode) - warehouseScope cụ thể (vd 'thanh-pham-2'), KHÔNG phải cả gia đình. null nếu

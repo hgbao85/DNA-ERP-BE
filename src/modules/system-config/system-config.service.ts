@@ -113,28 +113,12 @@ export class SystemConfigService {
       data: { solverMaxWastePercentage: dto.solverMaxWastePercentage },
     });
 
-    // Best-effort: lỗi thông báo không được làm hỏng việc đổi đã ghi (đã có AuditLog làm căn cứ).
-    try {
-      const actor = await this.prisma.user.findUnique({
-        where: { id: actorUserId },
-        select: { firstName: true, lastName: true, username: true },
-      });
-      const actorName = actor
-        ? `${actor.lastName} ${actor.firstName}`.trim() || actor.username
-        : 'KHSX';
-      await this.notifications.emit('CUTTING_WASTE_DEFAULT_CHANGED', {
-        entityId: 'system-config',
-        actorId: actorUserId,
-        params: {
-          actorName,
-          previous,
-          next: dto.solverMaxWastePercentage,
-          reason: dto.reason,
-        },
-      });
-    } catch (error) {
-      this.logger.error(`Failed to notify waste-default change: ${(error as Error).message}`);
-    }
+    await this.notifyWasteDefaultChanged(
+      previous,
+      dto.solverMaxWastePercentage,
+      actorUserId,
+      dto.reason,
+    );
 
     return new CuttingDefaultsResponseDto({
       solverMaxWastePercentage: updated.solverMaxWastePercentage.toNumber(),
@@ -143,6 +127,38 @@ export class SystemConfigService {
       previous,
       updatedAt: updated.updatedAt,
     });
+  }
+
+  /**
+   * Báo Sếp + QLSX khi ngưỡng hao hụt mặc định đổi. Dùng chung cho đường riêng của KHSX (updateMaxWastePercentage) và PUT cấu hình
+   * chung của Admin (update) - trước 05/12 (E24) đường Admin đổi mà không ai được báo. Best-effort: lỗi thông báo không được làm hỏng
+   * việc đổi đã ghi (đã có AuditLog làm căn cứ).
+   */
+  private async notifyWasteDefaultChanged(
+    previous: number,
+    next: number,
+    actorUserId: string | undefined,
+    reason?: string,
+    fallbackActorName = 'KHSX',
+  ): Promise<void> {
+    try {
+      const actor = actorUserId
+        ? await this.prisma.user.findUnique({
+            where: { id: actorUserId },
+            select: { firstName: true, lastName: true, username: true },
+          })
+        : null;
+      const actorName = actor
+        ? `${actor.lastName} ${actor.firstName}`.trim() || actor.username
+        : fallbackActorName;
+      await this.notifications.emit('CUTTING_WASTE_DEFAULT_CHANGED', {
+        entityId: 'system-config',
+        actorId: actorUserId,
+        params: { actorName, previous, next, reason },
+      });
+    } catch (error) {
+      this.logger.error(`Failed to notify waste-default change: ${(error as Error).message}`);
+    }
   }
 
   /** Tham số lập kế hoạch cho MỌI người đăng nhập (route không gắn RequirePermissions) - thể tích cont, tiền tố số LSX. */
@@ -228,7 +244,7 @@ export class SystemConfigService {
     });
   }
 
-  async update(dto: UpdateSystemConfigDto): Promise<SystemConfigResponseDto> {
+  async update(dto: UpdateSystemConfigDto, actorUserId?: string): Promise<SystemConfigResponseDto> {
     const existing = await this.prisma.systemConfig.findUnique({ where: { id: SINGLETON_ID } });
     if (!existing) {
       throw new NotFoundException('Cấu hình hệ thống chưa được khởi tạo');
@@ -315,6 +331,20 @@ export class SystemConfigService {
       if (volumeChanged) await this.recomputeContainerLoads(tx, row.containerVolumeM3.toNumber());
       return row;
     });
+    // 05/12 (E24): Admin đổi "Hao hụt tối đa" ở cấu hình chung cũng phải báo Sếp + QLSX như đường riêng của KHSX.
+    const wasteBefore = existing.solverMaxWastePercentage.toNumber();
+    if (
+      dto.solverMaxWastePercentage !== undefined &&
+      dto.solverMaxWastePercentage !== wasteBefore
+    ) {
+      await this.notifyWasteDefaultChanged(
+        wasteBefore,
+        dto.solverMaxWastePercentage,
+        actorUserId,
+        undefined,
+        'Admin',
+      );
+    }
     // Có hiệu lực ngay trên instance này (instance khác chậm nhất 30 giây - xem NetworkAccessService).
     if (dto.floorAllowedIps !== undefined) this.network.invalidate();
 

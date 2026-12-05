@@ -1003,6 +1003,8 @@ export class SkusService {
     );
     if (justCompleted) {
       await this.recordHistory(pf.id, 'sku.sent_for_boss_approval');
+      // 05/12 (E02): KHSX duyệt lại xong 2 nhánh = đã xử lý việc "Sếp từ chối" -> đóng tin cũ.
+      await this.resolveSkuNotifications(pf.id, ['SKU_REJECTED_BY_BOSS']);
       await this.notifySku('SKU_SENT_TO_BOSS', pf.id, this.skuParams(updated), actorUserId);
     }
     return this.toResponseDtoWithQuota(updated);
@@ -1061,7 +1063,8 @@ export class SkusService {
     });
 
     await this.recordHistory(pf.id, 'sku.boss_approved');
-    await this.resolveSkuNotifications(pf.id, ['SKU_SENT_TO_BOSS']);
+    // 05/12 (E02): thêm SKU_REJECTED_BY_BOSS (tin RESULT/WARNING, phải truyền types tường minh).
+    await this.resolveSkuNotifications(pf.id, ['SKU_SENT_TO_BOSS', 'SKU_REJECTED_BY_BOSS']);
     await this.notifySku('SKU_APPROVED', pf.id, this.skuParams(updated), actorUserId);
     return this.toResponseDtoWithQuota(updated);
   }
@@ -1102,8 +1105,16 @@ export class SkusService {
           `Phiếu kế hoạch ${pf.id} đã được xử lý bởi 1 yêu cầu khác trong lúc Sếp từ chối - không ghi đè`,
         );
       }
-      await tx.planFormManhReview.deleteMany({ where: { planFormId: pf.id } });
-      await tx.planFormDetailReview.deleteMany({ where: { planFormId: pf.id } });
+      // 05/12 (E01): KHÔNG xoá review (xoá làm số đỏ Spec +1 và số đỏ KHSX = 0). Chỉ đặt lại quyết định
+      // về null (KHSX duyệt lại cả 2 nhánh); giữ enteredBy/enteredAt vì số liệu định mức không mất.
+      await tx.planFormManhReview.updateMany({
+        where: { planFormId: pf.id },
+        data: { status: null, reason: null, reviewedAt: null },
+      });
+      await tx.planFormDetailReview.updateMany({
+        where: { planFormId: pf.id },
+        data: { status: null, reason: null, reviewedAt: null },
+      });
       return tx.planForm.findUniqueOrThrow({ where: { id: pf.id }, include: PLAN_FORM_INCLUDE });
     });
     await this.recordHistory(pf.id, 'sku.boss_rejected', reason);

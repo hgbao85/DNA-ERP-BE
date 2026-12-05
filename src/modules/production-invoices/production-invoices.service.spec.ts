@@ -5150,6 +5150,9 @@ describe('ProductionInvoicesService', () => {
             pieceName: 'Thân trên',
             defectCount: 2,
             reason: 'Móp góc',
+            // E06 (05/12): tin ghi rõ số lỗi + tên mảnh.
+            defectQty: 2,
+            itemLabel: 'Thân trên',
           },
         });
       });
