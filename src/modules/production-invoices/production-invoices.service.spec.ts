@@ -132,6 +132,7 @@ describe('ProductionInvoicesService', () => {
     attachToInvoice: jest.Mock;
     findPreSolvedForInvoice: jest.Mock;
     assertReadyForApproval: jest.Mock;
+    assertPreSolvedStockStillAvailable: jest.Mock;
     releaseForInvoice: jest.Mock;
     approve: jest.Mock;
     registerInterruptedSolveFollowUp: jest.Mock;
@@ -344,6 +345,7 @@ describe('ProductionInvoicesService', () => {
       assertReadyForApproval: jest
         .fn()
         .mockResolvedValue({ revisionByItemId: new Map<bigint, bigint>() }),
+      assertPreSolvedStockStillAvailable: jest.fn().mockResolvedValue(undefined),
       releaseForInvoice: jest.fn().mockResolvedValue(undefined),
       approve: jest.fn().mockResolvedValue({ id: '1000' }),
     };
@@ -1866,6 +1868,45 @@ describe('ProductionInvoicesService', () => {
   });
 
   describe('sendItemToBoss', () => {
+    it('Tính cắt nháp câu 4 (07/12/2026): phương án nháp còn DRAFT mà tồn đã đổi -> chặn, KHÔNG chuyển WAITING_BOSS; kiểm theo xưởng QLSX chọn', async () => {
+      prisma.productionInvoice.findUnique.mockResolvedValue(pi());
+      prisma.productionInvoiceItem.findUnique.mockResolvedValue(
+        piItem({ prodApprovalStatus: 'WAITING_QLSX' }),
+      );
+      cuttingProposalsService.findPreSolvedForInvoice.mockResolvedValue({
+        id: 70n,
+        status: 'DRAFT',
+      });
+      cuttingProposalsService.assertPreSolvedStockStillAvailable.mockRejectedValueOnce(
+        new ConflictException('Tồn kho đã thay đổi từ lúc tính cắt nháp'),
+      );
+
+      await expect(
+        service.sendItemToBoss('7', '20', 'thanh-pham-2', 'Kho Thành phẩm 2', '3', 'user-qlsx'),
+      ).rejects.toThrow(/Tồn kho đã thay đổi/);
+      expect(cuttingProposalsService.assertPreSolvedStockStillAvailable).toHaveBeenCalledWith(
+        70n,
+        7n,
+        3n,
+      );
+      expect(prisma.productionInvoiceItem.updateMany).not.toHaveBeenCalled();
+    });
+
+    it('Tính cắt nháp: phương án nháp đã APPROVED (hoặc không có) -> không kiểm tồn', async () => {
+      prisma.productionInvoice.findUnique.mockResolvedValue(pi());
+      prisma.productionInvoiceItem.findUnique.mockResolvedValue(
+        piItem({ prodApprovalStatus: 'WAITING_QLSX' }),
+      );
+      cuttingProposalsService.findPreSolvedForInvoice.mockResolvedValue({
+        id: 70n,
+        status: 'APPROVED',
+      });
+      await service
+        .sendItemToBoss('7', '20', 'thanh-pham-2', 'Kho Thành phẩm 2', '3', 'user-qlsx')
+        .catch(() => undefined);
+      expect(cuttingProposalsService.assertPreSolvedStockStillAvailable).not.toHaveBeenCalled();
+    });
+
     it('rejects when the item is not WAITING_QLSX', async () => {
       prisma.productionInvoice.findUnique.mockResolvedValue(pi());
       prisma.productionInvoiceItem.findUnique.mockResolvedValue(

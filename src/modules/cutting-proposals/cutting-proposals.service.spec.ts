@@ -1,4 +1,10 @@
-import { BadRequestException, ConflictException, Logger, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  ForbiddenException,
+  Logger,
+  NotFoundException,
+} from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { createHash } from 'crypto';
 import { PrismaServiceType } from '../../prisma/prisma.service';
@@ -56,12 +62,15 @@ describe('CuttingProposalsService', () => {
     pieceBom: { findMany: jest.Mock };
     bomPiece: { findMany: jest.Mock };
     material: { findMany: jest.Mock };
-    productionInvoiceItem: { findMany: jest.Mock; count: jest.Mock };
+    productionInvoiceItem: { findMany: jest.Mock; count: jest.Mock; findFirst: jest.Mock };
     bomRevision: { findMany: jest.Mock };
     warehouse: { findUniqueOrThrow: jest.Mock; findMany: jest.Mock };
     // Xưởng + tồn kho Phôi (13/11/2026): luật số cỡ theo xưởng và chiều dài đang có tồn.
     workshop: { findUnique: jest.Mock };
-    stockQuant: { findMany: jest.Mock };
+    stockQuant: { findMany: jest.Mock; findFirst: jest.Mock };
+    // Tính cắt nháp câu 4 (07/12/2026): cổng tồn đoạn trước khi duyệt.
+    segmentReservationLog: { findMany: jest.Mock };
+    segmentSpec: { findMany: jest.Mock };
     stockReservation: { findMany: jest.Mock };
     warehouseTransferReservation: { findMany: jest.Mock };
     $queryRaw: jest.Mock;
@@ -261,6 +270,8 @@ describe('CuttingProposalsService', () => {
       productionInvoiceItem: {
         findMany: jest.fn().mockResolvedValue([]),
         count: jest.fn().mockResolvedValue(2),
+        // Xưởng của PI (WorkshopWarehouseResolver.workshopIdOfPi) - mặc định chưa có xưởng.
+        findFirst: jest.fn().mockResolvedValue(null),
       },
       bomRevision: { findMany: jest.fn().mockResolvedValue([]) },
       warehouse: {
@@ -272,7 +283,12 @@ describe('CuttingProposalsService', () => {
         findMany: jest.fn().mockResolvedValue([]),
       },
       workshop: { findUnique: jest.fn().mockResolvedValue(null) },
-      stockQuant: { findMany: jest.fn().mockResolvedValue([]) },
+      stockQuant: {
+        findMany: jest.fn().mockResolvedValue([]),
+        findFirst: jest.fn().mockResolvedValue(null),
+      },
+      segmentReservationLog: { findMany: jest.fn().mockResolvedValue([]) },
+      segmentSpec: { findMany: jest.fn().mockResolvedValue([]) },
       stockReservation: { findMany: jest.fn().mockResolvedValue([]) },
       warehouseTransferReservation: { findMany: jest.fn().mockResolvedValue([]) },
       // Phân nhánh theo câu SQL - xem ghi chú ở stockQty/lockedProposalStatus phía trên.
@@ -5563,6 +5579,83 @@ describe('CuttingProposalsService', () => {
         expect(revisionByItemId.get(20n)).toBe(5n);
       });
 
+      describe('Tính cắt nháp câu 4 (07/12/2026): tồn đổi từ lúc tính thì chặn trước khi ghi APPROVED', () => {
+        // Dòng SAT-200: 10 cây, kiểu cắt dùng 4 cây lẻ 4000 mm + 6 cây chiều dài mua 6000 mm.
+        const line = {
+          id: 300n,
+          materialId: 200n,
+          feasible: true,
+          totalBars: 10,
+          bestStockLengthMm: 6000,
+        };
+        const setup = () => {
+          currentUnchanged();
+          prisma.productionInvoiceItem.findMany.mockResolvedValue([
+            { id: 20n, quantity: 10, productionInvoiceId: 50n },
+          ]);
+          prisma.cuttingProposal.findUnique.mockResolvedValue(
+            proposalRow({ productionInvoiceId: 50n, lines: [line] }),
+          );
+          prisma.cuttingProposalPattern.findMany.mockResolvedValue([
+            { lineId: 300n, stockLengthMm: 4000, barCount: 4 },
+            { lineId: 300n, stockLengthMm: 6000, barCount: 6 },
+          ]);
+          prisma.material.findMany.mockImplementation(
+            ({ where }: { where: { warehouseId?: null } }) =>
+              Promise.resolve(
+                // assertReadyForApproval hỏi vật tư CHƯA có kho -> []; cổng tồn hỏi kho của vật tư.
+                where.warehouseId === null
+                  ? []
+                  : [
+                      {
+                        id: 200n,
+                        code: 'SAT-200',
+                        warehouse: { id: 800n, code: 'phoi-pa', kind: 'PHOI', workshopId: 1n },
+                      },
+                    ],
+              ),
+          );
+        };
+
+        it('cây lẻ còn đủ (chưa bị lệnh khác giữ) -> cho duyệt', async () => {
+          setup();
+          prisma.stockQuant.findFirst.mockResolvedValue({ qty: mockDecimal(4) });
+          await expect(service.assertReadyForApproval(70n, 50n)).resolves.toBeDefined();
+          // Chỉ đọc cây lẻ 4000 mm, không đọc cây chiều dài mua.
+          expect(prisma.stockQuant.findFirst).toHaveBeenCalledTimes(1);
+          expect(prisma.stockQuant.findFirst).toHaveBeenCalledWith(
+            expect.objectContaining({
+              where: expect.objectContaining({ warehouseId: 800n, stockLengthMm: 4000 }) as unknown,
+            }),
+          );
+        });
+
+        it('cây lẻ đã bị lệnh khác giữ / xuất bớt -> 409 báo từ chối để KHSX tính lại, chưa ghi gì', async () => {
+          setup();
+          prisma.stockQuant.findFirst.mockResolvedValue({ qty: mockDecimal(4) });
+          stockReservationsService.getAvailableQty.mockResolvedValueOnce(1);
+          await expect(service.assertReadyForApproval(70n, 50n)).rejects.toThrow(
+            /Tồn kho đã thay đổi.*SAT-200 cây lẻ 4000 mm: nháp dùng 4 cây.*còn 1 cây.*KHSX tính lại/,
+          );
+          expect(prisma.cuttingProposal.update).not.toHaveBeenCalled();
+        });
+
+        it('không còn cây lẻ nào trong kho -> 409', async () => {
+          setup();
+          prisma.stockQuant.findFirst.mockResolvedValue(null);
+          await expect(service.assertReadyForApproval(70n, 50n)).rejects.toThrow(ConflictException);
+        });
+
+        it('phương án chỉ dùng cây chiều dài mua -> không chặn dù kho trống (thiếu thì mua thêm)', async () => {
+          setup();
+          prisma.cuttingProposalPattern.findMany.mockResolvedValue([
+            { lineId: 300n, stockLengthMm: 6000, barCount: 10 },
+          ]);
+          await expect(service.assertReadyForApproval(70n, 50n)).resolves.toBeDefined();
+          expect(prisma.stockQuant.findFirst).not.toHaveBeenCalled();
+        });
+      });
+
       it('CHẶN khi vật tư của phương án chưa được gán Kho - trước khi ghi APPROVED', async () => {
         currentUnchanged();
         prisma.productionInvoiceItem.findMany.mockResolvedValue([
@@ -5976,13 +6069,54 @@ describe('CuttingProposalsService', () => {
       };
       const q = () => service as unknown as QueueParts;
 
-      it('đủ SOLVER_MAX_QUEUED (mặc định 3) lượt chờ thì từ chối 429 trước khi tạo dòng DB', async () => {
+      it('Tính cắt nháp (07/12/2026, câu 12): lượt nháp KHÔNG bị giới hạn SOLVER_MAX_QUEUED - đã đủ 3 lượt chờ vẫn nhận xếp hàng', async () => {
         queueState().runningSolves.set('1', new AbortController());
         for (const id of ['2', '3', '4']) queueState().queuedSolveIds.add(id);
+        // Dừng ở bước đọc SKU (đã qua chỗ kiểm hàng đợi cũ) - chỉ cần thấy không còn 429.
+        prisma.productionInvoiceItem.findMany.mockResolvedValue([]);
         await expect(
           service.requestForBatch({ productionInvoiceItemIds: ['10'] }, 'u1'),
-        ).rejects.toMatchObject({ status: 429 });
+        ).rejects.toThrow(NotFoundException);
+        expect(prisma.$transaction).toHaveBeenCalled();
+      });
+
+      it('Tính cắt nháp: thủ kho Phôi tính cho xưởng khác (hoặc không chọn xưởng) -> 403, chưa đụng DB', async () => {
+        const phoi = { phoiWorkshopId: '3' };
+        await expect(
+          service.requestForBatch(
+            { productionInvoiceItemIds: ['10'], workshopId: '4' },
+            'u1',
+            phoi,
+          ),
+        ).rejects.toThrow(ForbiddenException);
+        await expect(
+          service.requestForBatch({ productionInvoiceItemIds: ['10'] }, 'u1', phoi),
+        ).rejects.toThrow(ForbiddenException);
         expect(prisma.$transaction).not.toHaveBeenCalled();
+      });
+
+      it('Tính cắt nháp: thủ kho Phôi chỉ xoá / huỷ lượt của xưởng kho mình', async () => {
+        const phoi = { phoiWorkshopId: '3' };
+        prisma.cuttingProposal.findUnique.mockResolvedValue({
+          id: 80n,
+          status: CuttingProposalStatus.DRAFT,
+          requestedAt: new Date(),
+          productionOrderId: null,
+          productionInvoiceId: null,
+          solverOptions: { workshopId: '4' },
+        });
+        await expect(service.discardBatchSolve('80', phoi)).rejects.toThrow(ForbiddenException);
+        prisma.cuttingProposal.findUnique.mockResolvedValue({
+          id: 80n,
+          status: CuttingProposalStatus.CALCULATING,
+          productionOrderId: null,
+          productionInvoiceId: null,
+          solverOptions: null,
+        });
+        await expect(service.cancelBatchSolve('80', 'u1', phoi)).rejects.toThrow(
+          ForbiddenException,
+        );
+        expect(prisma.cuttingProposal.updateMany).not.toHaveBeenCalled();
       });
 
       it('còn chỗ thì giữ chỗ; nhả chỗ rồi giữ lại được', () => {

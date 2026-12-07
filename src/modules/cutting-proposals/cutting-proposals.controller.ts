@@ -9,6 +9,8 @@ import {
   Param,
   Post,
   Query,
+  Req,
+  UseGuards,
 } from '@nestjs/common';
 import {
   BatchStockLengthsQueryDto,
@@ -20,11 +22,14 @@ import { PERMISSION_MODULES } from '../../common/constants/permission-modules.co
 import { PaginationQueryDto } from '../../common/dto/pagination-query.dto';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { RequirePermissions } from '../../common/decorators/require-permissions.decorator';
-import { RequireRole } from '../../common/decorators/require-role.decorator';
-import { BUSINESS_ROLES } from '../../common/constants/roles.constant';
 import { parseBigIntId } from '../../common/utils/parse-bigint-id.util';
 import { CuttingProposalsService } from './cutting-proposals.service';
 import { RequestCuttingBatchDto } from './dto/request-cutting-batch.dto';
+import {
+  CuttingDraftAccess,
+  CuttingDraftAccessGuard,
+  type CuttingDraftRequest,
+} from './cutting-draft-access.guard';
 
 const VIEW = { module: PERMISSION_MODULES.CUTTING_PROPOSAL, action: PermissionAction.VIEW };
 const CREATE = { module: PERMISSION_MODULES.CUTTING_PROPOSAL, action: PermissionAction.CREATE };
@@ -102,7 +107,8 @@ export class CuttingProposalsController {
    * phản ánh đúng các PO Sales vừa tạo.
    */
   @Get('cutting-batch-suggestions')
-  @RequirePermissions(VIEW)
+  @UseGuards(CuttingDraftAccessGuard)
+  @CuttingDraftAccess('VIEW')
   getBatchSuggestions(@Query() query: BatchStockLengthsQueryDto) {
     return this.cuttingProposalsService.getBatchSuggestions(
       query.stockLengthsByMaterial,
@@ -112,7 +118,8 @@ export class CuttingProposalsController {
 
   /** Bảng chọn của KHSX: MỌI SKU chưa duyệt + tổ hợp hệ thống đề xuất (để FE tick sẵn). */
   @Get('cutting-batch-candidates')
-  @RequirePermissions(VIEW)
+  @UseGuards(CuttingDraftAccessGuard)
+  @CuttingDraftAccess('VIEW')
   getBatchCandidates(@Query() query: BatchStockLengthsQueryDto) {
     return this.cuttingProposalsService.getBatchCandidates(
       query.stockLengthsByMaterial,
@@ -126,7 +133,8 @@ export class CuttingProposalsController {
    * thể dài, không nhét vừa query string một cách an toàn.
    */
   @Post('cutting-batch-preview')
-  @RequirePermissions(VIEW)
+  @UseGuards(CuttingDraftAccessGuard)
+  @CuttingDraftAccess('VIEW')
   previewBatch(@Body() dto: PreviewCuttingBatchDto) {
     return this.cuttingProposalsService.previewBatch(dto);
   }
@@ -136,7 +144,8 @@ export class CuttingProposalsController {
    * trong luật gộp / đặt cây riêng / đơn gấp). CHỈ ĐỌC dù là POST (danh sách id dài).
    */
   @Post('cutting-batch-fix-options')
-  @RequirePermissions(VIEW)
+  @UseGuards(CuttingDraftAccessGuard)
+  @CuttingDraftAccess('VIEW')
   getBatchFixOptions(@Body() dto: PreviewCuttingBatchDto) {
     return this.cuttingProposalsService.getBatchFixOptions(dto);
   }
@@ -147,15 +156,22 @@ export class CuttingProposalsController {
    * duyệt - KHSX tạo lệnh sản xuất từ đó qua POST /production-invoices/merge | items/:id/claim-solo.
    */
   @Post('cutting-batch-solve')
-  @RequirePermissions(CREATE)
-  @RequireRole(BUSINESS_ROLES.PRODUCTION_PLANNER)
-  requestBatch(@Body() dto: RequestCuttingBatchDto, @CurrentUser('id') userId: string) {
-    return this.cuttingProposalsService.requestForBatch(dto, userId);
+  @UseGuards(CuttingDraftAccessGuard)
+  @CuttingDraftAccess('CREATE')
+  requestBatch(
+    @Body() dto: RequestCuttingBatchDto,
+    @CurrentUser('id') userId: string,
+    @Req() req: CuttingDraftRequest,
+  ) {
+    return this.cuttingProposalsService.requestForBatch(dto, userId, {
+      phoiWorkshopId: req.cuttingDraftScope?.phoiWorkshopId ?? null,
+    });
   }
 
   /** Tiến độ + kết quả các lượt tính trước-PI chưa được dùng (KHSX xem ở "Tối ưu cắt sắt"). */
   @Get('cutting-batch-solves')
-  @RequirePermissions(VIEW)
+  @UseGuards(CuttingDraftAccessGuard)
+  @CuttingDraftAccess('VIEW')
   getBatchSolves() {
     return this.cuttingProposalsService.getBatchSolves();
   }
@@ -163,10 +179,12 @@ export class CuttingProposalsController {
   /** Xoá 1 đợt tính trước-PI chưa dùng khỏi "Kết quả đã tính" (xem discardBatchSolve). */
   @Delete('cutting-batch-solves/:id')
   @HttpCode(HttpStatus.NO_CONTENT)
-  @RequirePermissions(CREATE)
-  @RequireRole(BUSINESS_ROLES.PRODUCTION_PLANNER)
-  discardBatchSolve(@Param('id') id: string) {
-    return this.cuttingProposalsService.discardBatchSolve(id);
+  @UseGuards(CuttingDraftAccessGuard)
+  @CuttingDraftAccess('CREATE')
+  discardBatchSolve(@Param('id') id: string, @Req() req: CuttingDraftRequest) {
+    return this.cuttingProposalsService.discardBatchSolve(id, {
+      phoiWorkshopId: req.cuttingDraftScope?.phoiWorkshopId ?? null,
+    });
   }
 
   /**
@@ -175,10 +193,16 @@ export class CuttingProposalsController {
    */
   @Post('cutting-batch-solves/:id/cancel')
   @HttpCode(HttpStatus.NO_CONTENT)
-  @RequirePermissions(CREATE)
-  @RequireRole(BUSINESS_ROLES.PRODUCTION_PLANNER)
-  cancelBatchSolve(@Param('id') id: string, @CurrentUser('id') userId: string) {
-    return this.cuttingProposalsService.cancelBatchSolve(id, userId);
+  @UseGuards(CuttingDraftAccessGuard)
+  @CuttingDraftAccess('CREATE')
+  cancelBatchSolve(
+    @Param('id') id: string,
+    @CurrentUser('id') userId: string,
+    @Req() req: CuttingDraftRequest,
+  ) {
+    return this.cuttingProposalsService.cancelBatchSolve(id, userId, {
+      phoiWorkshopId: req.cuttingDraftScope?.phoiWorkshopId ?? null,
+    });
   }
 
   @Get('cutting-proposals/:id')

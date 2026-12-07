@@ -1824,6 +1824,9 @@ export class ProductionInvoicesService implements OnModuleInit {
       [item.id],
       this.resolveWorkshopParamForBoss(pi.items, workshopId),
     );
+    // Tính cắt nháp câu 4 (anh Nhân 07/12/2026): tồn đổi từ lúc tính nháp (cây lẻ / đoạn tồn bị lệnh khác lấy) thì chặn ngay lúc
+    // QLSX gửi Sếp - kiểm theo đúng xưởng QLSX vừa chọn (kho Phôi của xưởng đó).
+    await this.assertPreSolvedStockForSend(pi.id, workshop.id);
 
     const data = {
       prodApprovalStatus: ProdApprovalStatus.WAITING_BOSS,
@@ -2239,6 +2242,17 @@ export class ProductionInvoicesService implements OnModuleInit {
    * Chọn "chung 1 kho" (không cho chọn riêng từng SKU) vì đã gộp/cùng phiếu thì gần như luôn cùng
    * đích đến; ca hiếm cần kho khác nhau vẫn dùng được route lẻ :itemId/send-to-boss như cũ.
    */
+  /** Cổng tồn của phương án tính trước (nếu có, còn DRAFT) khi QLSX gửi Sếp - xem CuttingProposalsService.assertPreSolvedStockStillAvailable. */
+  private async assertPreSolvedStockForSend(piId: bigint, workshopId: bigint): Promise<void> {
+    const preSolved = await this.cuttingProposalsService.findPreSolvedForInvoice(piId);
+    if (preSolved?.status !== CuttingProposalStatus.DRAFT) return;
+    await this.cuttingProposalsService.assertPreSolvedStockStillAvailable(
+      preSolved.id,
+      piId,
+      workshopId,
+    );
+  }
+
   async sendBatchToBoss(
     piId: string,
     warehouseCode: string,
@@ -2264,6 +2278,9 @@ export class ProductionInvoicesService implements OnModuleInit {
       targets.map((it) => it.id),
       this.resolveWorkshopParamForBoss(pi.items, workshopId),
     );
+    // Tính cắt nháp câu 4 (anh Nhân 07/12/2026): tồn đổi từ lúc tính nháp (cây lẻ / đoạn tồn bị lệnh khác lấy) thì chặn ngay lúc
+    // QLSX gửi Sếp - kiểm theo đúng xưởng QLSX vừa chọn (kho Phôi của xưởng đó).
+    await this.assertPreSolvedStockForSend(pi.id, workshop.id);
 
     const qlsxAt = new Date();
     // Cả lượt hoặc không gì cả: SKU nào đã đổi xưởng / đổi trạng thái từ lúc đọc thì huỷ hết (409), không ghi đè.
