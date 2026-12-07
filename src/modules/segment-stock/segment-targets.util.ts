@@ -46,6 +46,25 @@ export interface SegmentTargetsResult {
 
 const nonNeg = (n: number): number => (Number.isFinite(n) && n > 0 ? n : 0);
 
+/**
+ * Thứ tự ưu tiên công đoạn khi 2 mã cùng số công đoạn tranh đoạn đã cắt (anh Nhân 07/12/2026: "xem cây sắt đó có công đoạn gia công
+ * nào, thứ tự ưu tiên Khoan → Dập → Uốn"). Khoan = DUC_LO. Công đoạn khác xếp sau, theo thứ tự PROCESS_STEPS.
+ */
+const STEP_PRIORITY: readonly SegmentSubStep[] = ['DUC_LO', 'DAP', 'UON'];
+const stepRank = (t: SegmentSubStep): number => {
+  const i = STEP_PRIORITY.indexOf(t);
+  return i >= 0 ? i : STEP_PRIORITY.length + SEGMENT_SUB_STEPS.indexOf(t);
+};
+/** So 2 bộ công đoạn cùng độ dài theo hạng: bộ có công đoạn ưu tiên hơn đứng trước. */
+const compareByStepPriority = (a: SegmentSubStep[], b: SegmentSubStep[]): number => {
+  const ra = a.map(stepRank).sort((x, y) => x - y);
+  const rb = b.map(stepRank).sort((x, y) => x - y);
+  for (let i = 0; i < Math.min(ra.length, rb.length); i++) {
+    if (ra[i] !== rb[i]) return ra[i] - rb[i];
+  }
+  return ra.length - rb.length;
+};
+
 export function computeSegmentTargets(input: SegmentTargetsInput): SegmentTargetsResult {
   // 0. Kẹp về >= 0, gộp mã trùng. Mã số cần 0 (vd chỉ SKU đã huỷ dùng) vẫn giữ: đoạn đã qua công đoạn của mã đó thành DƯ đúng mã,
   //    không bị coi là đoạn dở rồi trừ khỏi kho (review IT 26/11 mục 3.1).
@@ -62,18 +81,14 @@ export function computeSegmentTargets(input: SegmentTargetsInput): SegmentTarget
     needByCode.set(v.segmentSteps, (needByCode.get(v.segmentSteps) ?? 0) + need);
   }
 
-  // 1. Mã có công đoạn: nhiều công đoạn trước, cùng số công đoạn thì segmentSteps tăng dần.
+  // 1. Mã có công đoạn: nhiều công đoạn trước; cùng số công đoạn thì theo ưu tiên Khoan → Dập → Uốn (07/12/2026).
   const stepVariants = [...needByCode.entries()]
     .filter(([code]) => code !== TRON_SEGMENT_STEPS)
     .map(([code, need]) => ({ segmentSteps: code, steps: parseSegmentSteps(code), need }))
     .sort((a, b) =>
       a.steps.length !== b.steps.length
         ? b.steps.length - a.steps.length
-        : a.segmentSteps < b.segmentSteps
-          ? -1
-          : a.segmentSteps > b.segmentSteps
-            ? 1
-            : 0,
+        : compareByStepPriority(a.steps, b.steps),
     );
   const needTron = needByCode.get(TRON_SEGMENT_STEPS) ?? 0;
 
