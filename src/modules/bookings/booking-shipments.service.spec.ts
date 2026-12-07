@@ -30,7 +30,8 @@ describe('BookingShipmentsService - kho thành phẩm xuất hàng theo booking 
   });
 
   let prisma: {
-    booking: { findUnique: jest.Mock; update: jest.Mock };
+    booking: { findUnique: jest.Mock; update: jest.Mock; findMany: jest.Mock };
+    user: { findMany: jest.Mock };
     bookingLine: { update: jest.Mock };
     salesOrderItem: { findMany: jest.Mock };
     packagingRecord: { groupBy: jest.Mock };
@@ -51,7 +52,9 @@ describe('BookingShipmentsService - kho thành phẩm xuất hàng theo booking 
           Promise.resolve(where.shipKey ? null : booking()),
         ),
         update: jest.fn(),
+        findMany: jest.fn().mockResolvedValue([]),
       },
+      user: { findMany: jest.fn().mockResolvedValue([]) },
       bookingLine: { update: jest.fn() },
       salesOrderItem: { findMany: jest.fn().mockResolvedValue([{ salesOrderId: 70n }]) },
       packagingRecord: {
@@ -102,6 +105,67 @@ describe('BookingShipmentsService - kho thành phẩm xuất hàng theo booking 
     ]);
     expect(await service.listToShip(null)).toHaveLength(2);
     expect(bookings.findAll).toHaveBeenCalledWith({ status: BookingStatus.CONFIRMED });
+  });
+
+  describe('V15: liệt kê phiếu booking đã xuất', () => {
+    const shippedRow = (over: Record<string, unknown> = {}) => ({
+      id: 7n,
+      bookingNo: 'BK-7',
+      warehouseCode: 'thanh-pham',
+      shipSlipCode: 'XK-261109-007',
+      shipSlipUrls: ['https://x/a.jpg'],
+      shippedAt: new Date('2026-12-05T03:00:00Z'),
+      shippedById: 'u1',
+      customer: { name: 'MEIYING' },
+      lines: [{ shippedQty: 30 }, { shippedQty: 12 }],
+      ...over,
+    });
+
+    it('chỉ SHIPPED có số phiếu, scope kho lọc theo warehouseCode, sắp shippedAt giảm dần, limit mặc định 20', async () => {
+      prisma.booking.findMany.mockResolvedValue([shippedRow()]);
+      prisma.user.findMany.mockResolvedValue([{ id: 'u1', firstName: 'An', lastName: 'Nguyen' }]);
+
+      const result = await service.listShipped('thanh-pham');
+
+      expect(prisma.booking.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: {
+            status: BookingStatus.SHIPPED,
+            shipSlipCode: { not: null },
+            warehouseCode: 'thanh-pham',
+          },
+          orderBy: { shippedAt: 'desc' },
+          take: 20,
+        }),
+      );
+      expect(result).toEqual([
+        {
+          id: '7',
+          bookingNo: 'BK-7',
+          customerName: 'MEIYING',
+          warehouseCode: 'thanh-pham',
+          shipSlipCode: 'XK-261109-007',
+          shipSlipUrls: ['https://x/a.jpg'],
+          shippedAt: '2026-12-05T03:00:00.000Z',
+          shippedByName: 'Nguyen An',
+          totalQty: 42,
+        },
+      ]);
+    });
+
+    it('scope null: không lọc kho; limit truyền vào được dùng; người xuất không còn thì shippedByName null', async () => {
+      prisma.booking.findMany.mockResolvedValue([shippedRow()]);
+
+      const result = await service.listShipped(null, 5);
+
+      expect(prisma.booking.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { status: BookingStatus.SHIPPED, shipSlipCode: { not: null } },
+          take: 5,
+        }),
+      );
+      expect(result[0].shippedByName).toBeNull();
+    });
   });
 
   it('xác nhận xuất: cộng đã xuất dòng booking + dòng đơn, dùng số phiếu XK, booking SHIPPED, báo Sales + đóng việc chờ kho', async () => {

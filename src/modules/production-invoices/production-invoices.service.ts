@@ -1030,17 +1030,22 @@ export class ProductionInvoicesService implements OnModuleInit {
     solver.solverMachine ??= proposal.usedMachine ?? undefined;
     const overrideEvidence = await this.buildOverrideEvidence([itemId], solver, proposal.id);
     const proposalWorkshopId = await this.resolveProposalWorkshopId(proposal.solverOptions);
-    const item = await this.prisma.productionInvoiceItem.findUnique({ where: { id: bigId } });
+    const item = await this.prisma.productionInvoiceItem.findUnique({
+      where: { id: bigId },
+      include: { mfgProduct: { select: { factoryCode: true } } },
+    });
     if (!item) {
       throw new NotFoundException(`Không tìm thấy SKU ${itemId}`);
     }
     if (item.productionInvoiceId !== null) {
       throw new ConflictException(
-        `SKU ${itemId} đã được gom vào phiếu sản xuất rồi - không tạo mới đè lên`,
+        `SKU ${item.mfgProduct.factoryCode} đã được gom vào phiếu sản xuất rồi - không tạo mới đè lên`,
       );
     }
     if (item.cancelledAt != null) {
-      throw new ConflictException(`SKU ${itemId} đã huỷ - không lên lệnh được`);
+      throw new ConflictException(
+        `SKU ${item.mfgProduct.factoryCode} đã huỷ - không lên lệnh được`,
+      );
     }
 
     const createdId = await this.prisma.$transaction(async (tx) => {
@@ -1085,7 +1090,7 @@ export class ProductionInvoicesService implements OnModuleInit {
       });
       if (claimed !== 1) {
         throw new ConflictException(
-          `SKU ${itemId} vừa được gom vào lệnh sản xuất khác - tải lại danh sách`,
+          `SKU ${item.mfgProduct.factoryCode} vừa được gom vào lệnh sản xuất khác - tải lại danh sách`,
         );
       }
       await this.cuttingProposalsService.attachToInvoice(tx, proposal.id, created.id);
@@ -1774,7 +1779,7 @@ export class ProductionInvoicesService implements OnModuleInit {
     });
     if (count === 0) {
       throw new ConflictException(
-        `SKU ${item.id} đã được xử lý bởi 1 yêu cầu khác trong lúc gửi QLSX - không ghi đè`,
+        `SKU ${item.mfgProduct.factoryCode} đã được xử lý bởi 1 yêu cầu khác trong lúc gửi QLSX - không ghi đè`,
       );
     }
     // Đã tự lưu mốc -> đọc lại để phản hồi có đủ mốc mới.
@@ -2396,7 +2401,7 @@ export class ProductionInvoicesService implements OnModuleInit {
     });
     if (count === 0) {
       throw new ConflictException(
-        `SKU ${item.id} đã được xử lý bởi 1 yêu cầu khác trong lúc Sếp duyệt - không ghi đè`,
+        `SKU ${item.mfgProduct.factoryCode} đã được xử lý bởi 1 yêu cầu khác trong lúc Sếp duyệt - không ghi đè`,
       );
     }
     const updated = { ...item, ...data };
@@ -2659,7 +2664,7 @@ export class ProductionInvoicesService implements OnModuleInit {
     const item = await this.findItemOrThrow(pi.id, itemId);
     if (item.prodApprovalStatus !== ProdApprovalStatus.APPROVED) {
       throw new ConflictException(
-        `SKU ${item.id} đang ở trạng thái ${item.prodApprovalStatus ?? 'chưa gửi'} - chỉ SKU đã APPROVED mới cần tạo lại lệnh sản xuất`,
+        `SKU ${item.mfgProduct.factoryCode} đang ở trạng thái ${item.prodApprovalStatus ?? 'chưa gửi'} - chỉ SKU đã APPROVED mới cần tạo lại lệnh sản xuất`,
       );
     }
     const existingOrder = await this.prisma.productionOrder.findUnique({
@@ -2764,7 +2769,7 @@ export class ProductionInvoicesService implements OnModuleInit {
       });
       if (count === 0) {
         throw new ConflictException(
-          `SKU ${item.id} đã được xử lý bởi 1 yêu cầu khác trong lúc QLSX từ chối - không ghi đè`,
+          `SKU ${item.mfgProduct.factoryCode} đã được xử lý bởi 1 yêu cầu khác trong lúc QLSX từ chối - không ghi đè`,
         );
       }
       const remaining = await tx.productionInvoiceItem.count({
@@ -2935,7 +2940,7 @@ export class ProductionInvoicesService implements OnModuleInit {
       });
       if (count === 0) {
         throw new ConflictException(
-          `SKU ${item.id} đã được xử lý bởi 1 yêu cầu khác trong lúc Sếp từ chối - không ghi đè`,
+          `SKU ${item.mfgProduct.factoryCode} đã được xử lý bởi 1 yêu cầu khác trong lúc Sếp từ chối - không ghi đè`,
         );
       }
       const remaining = await tx.productionInvoiceItem.count({
@@ -3249,7 +3254,10 @@ export class ProductionInvoicesService implements OnModuleInit {
   ): Promise<TransferCheckPieceResponseDto[]> {
     const pi = await this.findOneOrThrow(piId);
     const item = await this.findItemOrThrow(pi.id, itemId);
-    const productionOrder = await this.findProductionOrderOrThrow(item.id, itemId);
+    const productionOrder = await this.findProductionOrderOrThrow(
+      item.id,
+      item.mfgProduct.factoryCode,
+    );
 
     const [bomPieces, results, receiptSums, transferSums, wovenInSums] = await Promise.all([
       this.prisma.bomPiece.findMany({
@@ -3437,7 +3445,10 @@ export class ProductionInvoicesService implements OnModuleInit {
     const pi = await this.findOneOrThrow(piId);
     const item = await this.findItemOrThrow(pi.id, itemId);
     await this.assertFgKeeper(actor, item, 'ghi chuyền kiểm');
-    const productionOrder = await this.findProductionOrderOrThrow(item.id, itemId);
+    const productionOrder = await this.findProductionOrderOrThrow(
+      item.id,
+      item.mfgProduct.factoryCode,
+    );
     // Lỗi 6 (nghiệp vụ báo 28/11): kiểm SKU đã huỷ TRƯỚC - lệnh huỷ hết thì không còn SKU nào "Bắt đầu", trước báo nhầm câu đó.
     await assertItemNotCancelled(this.prisma, item.id, 'ghi nhận chuyền kiểm');
     await assertPiHasActiveFloor(this.prisma, pi.id, 'ghi nhận chuyền kiểm');
@@ -3452,8 +3463,12 @@ export class ProductionInvoicesService implements OnModuleInit {
       },
     });
     if (!bomPiece) {
+      const piece = await this.prisma.piece.findUnique({
+        where: { id: pieceBigId },
+        select: { name: true },
+      });
       throw new NotFoundException(
-        `Mảnh ${dto.pieceId} không thuộc định mức (BOM) của SKU ${itemId}`,
+        `Mảnh ${piece?.name ?? 'này'} không thuộc định mức (BOM) của SKU ${item.mfgProduct.factoryCode}`,
       );
     }
 
@@ -3653,7 +3668,10 @@ export class ProductionInvoicesService implements OnModuleInit {
   async getPackaging(piId: string, itemId: string): Promise<PackagingResponseDto> {
     const pi = await this.findOneOrThrow(piId);
     const item = await this.findItemOrThrow(pi.id, itemId);
-    const productionOrder = await this.findProductionOrderOrThrow(item.id, itemId);
+    const productionOrder = await this.findProductionOrderOrThrow(
+      item.id,
+      item.mfgProduct.factoryCode,
+    );
     const packedQty = await this.sumPacked(item.id);
     return new PackagingResponseDto({
       totalQty: productionOrder.quantity,
@@ -3759,7 +3777,10 @@ export class ProductionInvoicesService implements OnModuleInit {
     const { piId, itemId, actorUserId } = params;
     const pi = await this.findOneOrThrow(piId);
     const item = await this.findItemOrThrow(pi.id, itemId);
-    const productionOrder = await this.findProductionOrderOrThrow(item.id, itemId);
+    const productionOrder = await this.findProductionOrderOrThrow(
+      item.id,
+      item.mfgProduct.factoryCode,
+    );
     // Lỗi 6 (nghiệp vụ báo 28/11): kiểm SKU đã huỷ TRƯỚC - lệnh huỷ hết thì không còn SKU nào "Bắt đầu", trước báo nhầm câu đó.
     await assertItemNotCancelled(this.prisma, item.id, 'ghi nhận đóng gói');
     await assertPiHasActiveFloor(this.prisma, pi.id, 'ghi nhận đóng gói');
@@ -3770,7 +3791,7 @@ export class ProductionInvoicesService implements OnModuleInit {
       const soFar = await this.sumPacked(item.id, tx);
       if (soFar + params.boxesPacked > productionOrder.quantity) {
         throw new BadRequestException(
-          `Số thùng đóng (${params.boxesPacked}) vượt quá số còn có thể đóng cho SKU ${itemId} ` +
+          `Số thùng đóng (${params.boxesPacked}) vượt quá số còn có thể đóng cho SKU ${item.mfgProduct.factoryCode} ` +
             `(tổng ${productionOrder.quantity}, đã đóng ${soFar}, còn ${productionOrder.quantity - soFar})`,
         );
       }
@@ -3840,13 +3861,13 @@ export class ProductionInvoicesService implements OnModuleInit {
     return result._sum.boxesPacked ?? 0;
   }
 
-  private async findProductionOrderOrThrow(itemBigId: bigint, itemId: string) {
+  private async findProductionOrderOrThrow(itemBigId: bigint, skuLabel: string) {
     const productionOrder = await this.prisma.productionOrder.findUnique({
       where: { productionInvoiceItemId: itemBigId },
     });
     if (!productionOrder) {
       throw new ConflictException(
-        `SKU ${itemId} chưa có lệnh xưởng (chưa được Sếp duyệt) - chưa có mảnh nào để kiểm`,
+        `SKU ${skuLabel} chưa có lệnh xưởng (chưa được Sếp duyệt) - chưa có mảnh nào để kiểm`,
       );
     }
     return productionOrder;
@@ -3903,7 +3924,7 @@ export class ProductionInvoicesService implements OnModuleInit {
   private assertNoApprovalOrRejected(item: PIItemWithRefs): void {
     if (item.prodApprovalStatus && item.prodApprovalStatus !== ProdApprovalStatus.REJECTED) {
       throw new ConflictException(
-        `SKU ${item.id} đang ở trạng thái ${item.prodApprovalStatus}, không thể gửi lại QLSX`,
+        `SKU ${item.mfgProduct.factoryCode} đang ở trạng thái ${item.prodApprovalStatus}, không thể gửi lại QLSX`,
       );
     }
   }
@@ -3926,7 +3947,7 @@ export class ProductionInvoicesService implements OnModuleInit {
   private assertItemStatus(item: PIItemWithRefs, expected: ProdApprovalStatus): void {
     if (item.prodApprovalStatus !== expected) {
       throw new ConflictException(
-        `SKU ${item.id} phải ở trạng thái ${expected} (đang là ${item.prodApprovalStatus ?? 'chưa gửi'})`,
+        `SKU ${item.mfgProduct.factoryCode} phải ở trạng thái ${expected} (đang là ${item.prodApprovalStatus ?? 'chưa gửi'})`,
       );
     }
   }

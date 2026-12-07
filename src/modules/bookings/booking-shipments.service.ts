@@ -21,6 +21,7 @@ import { assertShipMatchesContainers } from '../vi-tri-kho/booking-ship-guard';
 import { BookingsService } from './bookings.service';
 import { BookingResponseDto } from './dto/booking-response.dto';
 import { ShipBookingDto } from './dto/ship-booking.dto';
+import { ShippedBookingDto } from './dto/shipped-booking.dto';
 
 const SHIP_SLIP_KIND = 'XK';
 const VN_OFFSET_MS = 7 * 60 * 60 * 1000;
@@ -60,6 +61,55 @@ export class BookingShipmentsService {
   async listToShip(scope: string | null): Promise<BookingResponseDto[]> {
     const rows = await this.bookings.findAll({ status: BookingStatus.CONFIRMED });
     return scope ? rows.filter((b) => b.warehouseCode === scope) : rows;
+  }
+
+  /**
+   * V15 (đợt 2 E2E 05/12): phiếu booking đã xuất gần đây - cho "Phiếu đã xuất gần đây". Thủ kho chỉ thấy booking của kho mình
+   * (scope null = mọi kho); chỉ booking SHIPPED có số phiếu, mới xuất trước. `totalQty` = tổng số bộ THỰC XUẤT của các dòng.
+   */
+  async listShipped(scope: string | null, limit = 20): Promise<ShippedBookingDto[]> {
+    const rows = await this.prisma.booking.findMany({
+      where: {
+        status: BookingStatus.SHIPPED,
+        shipSlipCode: { not: null },
+        ...(scope ? { warehouseCode: scope } : {}),
+      },
+      orderBy: { shippedAt: 'desc' },
+      take: limit,
+      select: {
+        id: true,
+        bookingNo: true,
+        warehouseCode: true,
+        shipSlipCode: true,
+        shipSlipUrls: true,
+        shippedAt: true,
+        shippedById: true,
+        customer: { select: { name: true } },
+        lines: { select: { shippedQty: true } },
+      },
+    });
+    const userIds = [...new Set(rows.map((r) => r.shippedById).filter((x): x is string => !!x))];
+    const users =
+      userIds.length > 0
+        ? await this.prisma.user.findMany({
+            where: { id: { in: userIds } },
+            select: { id: true, firstName: true, lastName: true, username: true },
+          })
+        : [];
+    const nameById = new Map(
+      users.map((u) => [u.id, `${u.lastName} ${u.firstName}`.trim() || u.username]),
+    );
+    return rows.map((r) => ({
+      id: r.id.toString(),
+      bookingNo: r.bookingNo,
+      customerName: r.customer.name,
+      warehouseCode: r.warehouseCode,
+      shipSlipCode: r.shipSlipCode ?? '',
+      shipSlipUrls: r.shipSlipUrls,
+      shippedAt: (r.shippedAt ?? new Date(0)).toISOString(),
+      shippedByName: r.shippedById ? (nameById.get(r.shippedById) ?? null) : null,
+      totalQty: r.lines.reduce((s, l) => s + l.shippedQty, 0),
+    }));
   }
 
   /** Giữ số phiếu XK để in trước khi xác nhận (in lại giữ số cũ). Cùng bộ đếm XK với phiếu xuất vật tư. */

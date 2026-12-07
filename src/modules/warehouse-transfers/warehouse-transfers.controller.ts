@@ -119,6 +119,8 @@ export class WarehouseTransfersController {
     @Query('productionOrderIds') productionOrderIds?: string,
     /** Đợt 7: 'TO_PAINT' = chặng Hàn Phước An -> Sơn Phú An; bỏ trống = chuyển ra kho Phụ kiện/Thành phẩm. */
     @Query('leg') leg?: string,
+    /** V13: thủ kho chỉ thấy mảnh kho mình đang giữ; Admin / Giám đốc (null) thấy như cũ. */
+    @CurrentUser('warehouseScope') warehouseScope?: string | null,
   ) {
     if (!productionOrderIds) {
       throw new BadRequestException(
@@ -133,6 +135,7 @@ export class WarehouseTransfersController {
       ids,
       undefined,
       leg === 'TO_PAINT' ? 'TO_PAINT' : 'OUT',
+      warehouseScope ?? null,
     );
   }
 

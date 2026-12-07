@@ -1406,6 +1406,13 @@ export class PurchaseProposalsService {
       .filter((d): d is Date => d !== null)
       .sort((a, b) => a.getTime() - b.getTime())[0];
     if (earliest) dto.deadline = earliest;
+    // V22: đề xuất PURCHASED từ trước khi util ghi purchasedAt mức đề xuất -> "Hoàn tất lúc" lấy mốc dòng hoàn tất cuối.
+    if (!dto.purchasedAt && row.status === PurchaseProposalStatus.PURCHASED) {
+      const itemTimes = row.items
+        .map((i) => i.purchasedAt?.getTime())
+        .filter((t): t is number => typeof t === 'number');
+      if (itemTimes.length > 0) dto.purchasedAt = new Date(Math.max(...itemTimes));
+    }
     return dto;
   }
 

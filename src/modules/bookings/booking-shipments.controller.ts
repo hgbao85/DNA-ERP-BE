@@ -8,8 +8,9 @@ import {
   HttpStatus,
   Param,
   Post,
+  Query,
 } from '@nestjs/common';
-import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
+import { ApiBearerAuth, ApiOkResponse, ApiTags } from '@nestjs/swagger';
 import { PermissionAction } from '../../generated/prisma/client';
 import { PERMISSION_MODULES } from '../../common/constants/permission-modules.constant';
 import { BUSINESS_ROLES, DEFAULT_ROLES } from '../../common/constants/roles.constant';
@@ -18,6 +19,7 @@ import { RequirePermissions } from '../../common/decorators/require-permissions.
 import { RequireRole } from '../../common/decorators/require-role.decorator';
 import { BookingShipmentsService } from './booking-shipments.service';
 import { ReserveShipSlipCodeDto, ShipBookingDto } from './dto/ship-booking.dto';
+import { ShippedBookingDto, ShippedBookingQueryDto } from './dto/shipped-booking.dto';
 import { RequireAssignedWarehouse } from '../../common/decorators/require-assigned-warehouse.decorator';
 
 const VIEW = { module: PERMISSION_MODULES.SALES_ORDER, action: PermissionAction.VIEW };
@@ -35,6 +37,17 @@ export class BookingShipmentsController {
   @RequirePermissions(VIEW)
   list(@CurrentUser('warehouseScope') scope: string | null) {
     return this.shipments.listToShip(scope);
+  }
+
+  /** Phiếu booking đã xuất gần đây (V15). Đặt trước các route có tham số. */
+  @Get('shipped')
+  @RequirePermissions(VIEW)
+  @ApiOkResponse({ type: [ShippedBookingDto] })
+  listShipped(
+    @Query() query: ShippedBookingQueryDto,
+    @CurrentUser('warehouseScope') scope: string | null,
+  ) {
+    return this.shipments.listShipped(scope, query.limit ?? 20);
   }
 
   /** Giữ số phiếu XK để in trước khi xác nhận xuất. */

@@ -745,7 +745,9 @@ describe('SalesOrdersService', () => {
       arrangeCreate();
       prisma.bomOption.findMany.mockResolvedValue([option('WIRE', 60n), option('WIRE', 61n)]);
 
-      await expect(service.create(createDto())).rejects.toThrow(/bắt buộc chọn màu dây/);
+      await expect(service.create(createDto())).rejects.toThrow(
+        /^SKU SKU-01: bắt buộc chọn màu dây/,
+      );
       expect(prisma.salesOrder.create).not.toHaveBeenCalled();
     });
 
@@ -763,7 +765,7 @@ describe('SalesOrdersService', () => {
       arrangeCreate();
 
       await expect(service.create(createDto({ wireMaterialId: '60' }))).rejects.toThrow(
-        /không có lựa chọn màu dây/,
+        /^SKU SKU-01 không có lựa chọn màu dây/,
       );
     });
 

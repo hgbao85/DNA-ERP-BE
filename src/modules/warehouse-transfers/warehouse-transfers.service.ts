@@ -632,7 +632,7 @@ export class WarehouseTransfersService {
       const labelOf = (orderId: string, pieceId: string) => {
         const p = planByKey.get(`${orderId}:${pieceId}`);
         return p
-          ? `${p.poNumber} · ${p.pieceCode} ${p.pieceName}`
+          ? `${p.salesOrderCode ?? p.poNumber} · ${p.pieceCode} ${p.pieceName}`
           : `Lệnh ${orderId} · mảnh ${pieceId}`;
       };
       for (const item of dto.pieceItems) {
@@ -748,6 +748,9 @@ export class WarehouseTransfersService {
     /** 'OUT' (mặc định): chuyển ra kho Phụ kiện/Thành phẩm sau công đoạn cuối. 'TO_PAINT' (Đợt 7): mảnh cần sơn của xưởng không có
      *  kho Sơn (Phước An) - hàn xong (HAN QC_DONE) chuyển sang kho Sơn Phú An. */
     leg: 'OUT' | 'TO_PAINT' = 'OUT',
+    /** V13 (đợt 2 E2E 05/12): mã kho của người xem. Có giá trị -> "Có thể chuyển" cắt theo tồn mảnh thật của kho đó (trừ phiếu
+     *  chuyển mảnh chờ nhận từ kho đó) và bỏ dòng kho đó không giữ mảnh. null (Admin / Giám đốc) = giữ nguyên hành vi cũ. */
+    warehouseScope: string | null = null,
   ): Promise<PieceTransferPlanItemResponseDto[]> {
     if (productionOrderIds.length === 0) {
       throw new BadRequestException('Phải truyền ít nhất 1 productionOrderId');
@@ -812,6 +815,42 @@ export class WarehouseTransfersService {
       transferredByKey.set(key, (transferredByKey.get(key) ?? 0) + t.quantity);
     }
 
+    // V13: tồn mảnh còn chuyển được của kho người xem = tồn stock_quant - mảnh nằm trong phiếu chuyển mảnh PENDING từ kho đó.
+    let scopedLeft: Map<string, number> | null = null;
+    /** Mảnh kho người xem đang giữ (còn chuyển được > 0) lúc bắt đầu - dòng mảnh khác bị bỏ. */
+    const scopedHeld = new Set<string>();
+    if (warehouseScope) {
+      const scopedWarehouse = await client.warehouse.findUnique({
+        where: { code: warehouseScope },
+      });
+      // Mã kho của tài khoản không còn -> không có mảnh nào thuộc kho đó (không làm vỡ màn bằng lỗi 400).
+      if (!scopedWarehouse) return [];
+      const planPieceIds = [...new Set(bomPieces.map((bp) => bp.pieceId))];
+      const [quants, pendingFromHere] = await Promise.all([
+        client.stockQuant.findMany({
+          where: { warehouseId: scopedWarehouse.id, pieceId: { in: planPieceIds } },
+          select: { pieceId: true, qty: true },
+        }),
+        client.warehouseTransferPieceItem.findMany({
+          where: {
+            pieceId: { in: planPieceIds },
+            transfer: { status: TransferStatus.PENDING, fromWarehouseId: scopedWarehouse.id },
+          },
+          select: { pieceId: true, quantity: true },
+        }),
+      ]);
+      scopedLeft = new Map();
+      for (const q of quants) {
+        const key = String(q.pieceId);
+        scopedLeft.set(key, (scopedLeft.get(key) ?? 0) + q.qty.toNumber());
+      }
+      for (const p of pendingFromHere) {
+        const key = String(p.pieceId);
+        scopedLeft.set(key, (scopedLeft.get(key) ?? 0) - p.quantity);
+      }
+      for (const [key, left] of scopedLeft) if (Math.floor(left) > 0) scopedHeld.add(key);
+    }
+
     const items: PieceTransferPlanItemResponseDto[] = [];
     for (const order of orders) {
       // Huỷ lệnh theo SKU (23/11/2026): mảnh của SKU đã huỷ giữ nguyên ở kho công đoạn (nghiệp vụ câu 6/7) - không đề xuất chuyển;
@@ -839,7 +878,16 @@ export class WarehouseTransfersService {
                 : MfgStage.HAN;
         const readyQty = batchQtyByKey.get(`${order.id}:${bp.pieceId}:${finalStage}`) ?? 0;
         const transferredQty = transferredByKey.get(`${order.id}:${bp.pieceId}`) ?? 0;
-        const suggestedQty = Math.max(0, readyQty - transferredQty);
+        let suggestedQty = Math.max(0, readyQty - transferredQty);
+        if (scopedLeft) {
+          const pieceKey = bp.pieceId.toString();
+          // Thủ kho chỉ thấy dòng kho mình đang giữ mảnh.
+          if (!scopedHeld.has(pieceKey)) continue;
+          // Tồn mảnh không theo lệnh -> chia lần lượt cho các lệnh trong plan, không cộng trùng 1 tồn cho nhiều dòng.
+          const heldHere = Math.max(0, Math.floor(scopedLeft.get(pieceKey) ?? 0));
+          suggestedQty = Math.min(suggestedQty, heldHere);
+          scopedLeft.set(pieceKey, heldHere - suggestedQty);
+        }
 
         items.push(
           new PieceTransferPlanItemResponseDto({

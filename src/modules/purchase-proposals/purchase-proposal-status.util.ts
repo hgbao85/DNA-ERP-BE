@@ -18,7 +18,7 @@ import { PurchaseProposalStatus } from '../../generated/prisma/client';
 export async function recomputeProposalStatus(tx: PrismaTx, proposalId: bigint): Promise<void> {
   const items = await tx.purchaseProposalItem.findMany({
     where: { proposalId },
-    select: { status: true },
+    select: { status: true, purchasedAt: true },
   });
   const statuses = items.map((i) => i.status);
   if (statuses.length === 0) return;
@@ -50,5 +50,24 @@ export async function recomputeProposalStatus(tx: PrismaTx, proposalId: bigint):
             ? PurchaseProposalStatus.QUOTING
             : PurchaseProposalStatus.NEW;
 
-  await tx.purchaseProposal.update({ where: { id: proposalId }, data: { status: rollup } });
+  const updated = await tx.purchaseProposal.update({
+    where: { id: proposalId },
+    data: { status: rollup },
+  });
+
+  // V22 (đợt 2 E2E 05/12): "Hoàn tất lúc" ở Lịch sử đã mua đọc purchasedAt MỨC ĐỀ XUẤT, trước đây không ai ghi nên luôn "—".
+  // Đề xuất thành PURCHASED lần đầu (purchasedAt đang null) -> ghi mốc dòng hoàn tất cuối (không có thì lúc này). Rời PURCHASED
+  // (vd thêm dòng mới vào đề xuất) -> bỏ mốc cũ, tránh hiện "Hoàn tất lúc" của lần trước. Chỉ đụng khi đọc được giá trị hiện tại
+  // từ kết quả update (Prisma luôn trả cả dòng) - không đọc thêm bảng. Việc khác không đọc purchasedAt mức đề xuất (đã grep 07/12).
+  if (rollup === PurchaseProposalStatus.PURCHASED) {
+    if (updated?.purchasedAt === null) {
+      const itemTimes = items
+        .map((i) => i.purchasedAt?.getTime())
+        .filter((t): t is number => typeof t === 'number');
+      const purchasedAt = itemTimes.length > 0 ? new Date(Math.max(...itemTimes)) : new Date();
+      await tx.purchaseProposal.update({ where: { id: proposalId }, data: { purchasedAt } });
+    }
+  } else if (updated?.purchasedAt) {
+    await tx.purchaseProposal.update({ where: { id: proposalId }, data: { purchasedAt: null } });
+  }
 }

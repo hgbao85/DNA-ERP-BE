@@ -418,6 +418,7 @@ export class ProductionOrdersService {
             wireMaterialId: true,
             cushionMaterialId: true,
             stages: { select: { stageType: true, deadline: true } },
+            productionInvoice: { select: { cuttingRecheckRequired: true } },
           },
         },
       },
@@ -433,14 +434,83 @@ export class ProductionOrdersService {
     const daysEarly = phoiStart ? diffDays(vnDayKey(now), phoiStart) : null;
     const warn =
       order.floorStage === 'PENDING' && daysEarly !== null && daysEarly >= FLOOR_START_EARLY_DAYS;
+    // V18 (07/12): cảnh báo thêm khi lệnh PENDING, kể cả không warn - chỉ nhắc, không chặn bắt đầu.
+    const pending = order.floorStage === 'PENDING' && item != null;
+    const cuttingRecheckRequired =
+      pending && item.productionInvoice?.cuttingRecheckRequired === true;
+    const pendingPurchase =
+      pending && item.productionInvoiceId != null
+        ? await this.pendingPurchaseOf(item.productionInvoiceId)
+        : [];
     if (!warn || !item || item.productionInvoiceId == null) {
-      return { phoiStart, daysEarly, warn, steel: [], heldForEarlier: [] };
+      return {
+        phoiStart,
+        daysEarly,
+        warn,
+        steel: [],
+        heldForEarlier: [],
+        cuttingRecheckRequired,
+        pendingPurchase,
+      };
     }
     const { steel, heldForEarlier } = await this.steelHoldsForEarlyStart(
       { ...item, productionInvoiceId: item.productionInvoiceId },
       phoiStart!,
     );
-    return { phoiStart, daysEarly, warn, steel, heldForEarlier };
+    return {
+      phoiStart,
+      daysEarly,
+      warn,
+      steel,
+      heldForEarlier,
+      cuttingRecheckRequired,
+      pendingPurchase,
+    };
+  }
+
+  /** V18: dòng mua của lệnh còn chờ về (số đặt hiệu lực − đã nhận > 0), gộp theo (vật tư, chiều dài), sắp theo tên. */
+  private async pendingPurchaseOf(piId: bigint): Promise<FloorStartCheckDto['pendingPurchase']> {
+    const lines = await this.prisma.purchaseProposalItem.findMany({
+      where: {
+        sharedPool: false,
+        status: { in: ['NEW', 'QUOTING', 'SUBMITTED', 'PURCHASING'] },
+        proposal: { productionInvoiceId: piId },
+      },
+      select: {
+        materialId: true,
+        buyQty: true,
+        orderQty: true,
+        receivedQty: true,
+        stockLengthMm: true,
+        material: { select: { name: true, unit: true } },
+      },
+    });
+    const num = (v: { toNumber(): number } | number | null | undefined) =>
+      v == null ? 0 : typeof v === 'number' ? v : v.toNumber();
+    const groups = new Map<string, FloorStartCheckDto['pendingPurchase'][number]>();
+    for (const l of lines) {
+      const qty =
+        effectiveOrderQty(num(l.buyQty), l.orderQty == null ? null : num(l.orderQty)) -
+        num(l.receivedQty);
+      if (qty <= 0) continue;
+      const len = l.stockLengthMm != null && l.stockLengthMm > 0 ? l.stockLengthMm : null;
+      const key = `${l.materialId}|${len ?? ''}`;
+      const cur = groups.get(key) ?? {
+        materialName: l.material?.name ?? '',
+        unit: len != null ? 'cây' : (l.material?.unit ?? ''),
+        stockLengthMm: len,
+        waitingQty: 0,
+      };
+      cur.waitingQty += qty;
+      groups.set(key, cur);
+    }
+    return [...groups.values()]
+      .map((g) => ({ ...g, waitingQty: Math.round(g.waitingQty * 1e4) / 1e4 }))
+      .sort(
+        (a, b) =>
+          a.materialName.localeCompare(b.materialName, 'vi') ||
+          (a.stockLengthMm ?? 0) - (b.stockLengthMm ?? 0),
+      );
   }
 
   /** Phần sắt cây của hộp nhắc (chỉ đọc giữ chỗ + dòng mua; không đụng stock-reservations / steel-issues). */

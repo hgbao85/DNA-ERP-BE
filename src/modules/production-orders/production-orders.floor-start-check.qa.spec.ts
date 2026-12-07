@@ -174,7 +174,15 @@ describe('ProductionOrdersService.floorStartCheck (QA lỗi C, AC38-AC40)', () =
   it('AC40: kết quả chỉ có phoiStart / daysEarly / warn / steel / heldForEarlier - không có dữ liệu chốt, pat', async () => {
     const r = await check('2026-12-11');
     expect(Object.keys(r).sort()).toEqual(
-      ['daysEarly', 'heldForEarlier', 'phoiStart', 'steel', 'warn'].sort(),
+      [
+        'cuttingRecheckRequired',
+        'daysEarly',
+        'heldForEarlier',
+        'pendingPurchase',
+        'phoiStart',
+        'steel',
+        'warn',
+      ].sort(),
     );
   });
 });

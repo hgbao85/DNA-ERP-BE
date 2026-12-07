@@ -33,6 +33,15 @@ export class FloorStartCheckEarlierDto {
   phoiStart!: string;
 }
 
+export class FloorStartCheckPendingPurchaseDto {
+  materialName!: string;
+  /** Sắt cây (stockLengthMm > 0) = "cây"; vật tư khác = đơn vị của vật tư. */
+  unit!: string;
+  stockLengthMm!: number | null;
+  /** Số còn chờ về = số đặt hiệu lực − đã nhận. */
+  waitingQty!: number;
+}
+
 export class FloorStartCheckDto {
   /** PHOI_START kế hoạch của SKU (YYYY-MM-DD, ngày VN) hoặc null. */
   phoiStart!: string | null;
@@ -43,4 +52,8 @@ export class FloorStartCheckDto {
   /** Chỉ sắt cây (R15); chốt, pat không có ở đây. Rỗng khi warn = false. */
   steel!: FloorStartCheckSteelDto[];
   heldForEarlier!: FloorStartCheckEarlierDto[];
+  /** KHSX chưa bấm "Đã kiểm" phương án cắt sau khi đổi xưởng; false khi lệnh không PENDING. Chỉ cảnh báo, không chặn. */
+  cuttingRecheckRequired!: boolean;
+  /** Dòng mua của lệnh còn chờ về, gộp theo (vật tư, chiều dài), sắp theo tên; rỗng khi lệnh không PENDING. */
+  pendingPurchase!: FloorStartCheckPendingPurchaseDto[];
 }

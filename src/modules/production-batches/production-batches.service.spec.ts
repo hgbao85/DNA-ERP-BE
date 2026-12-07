@@ -2462,6 +2462,62 @@ describe('ProductionBatchesService', () => {
       );
     });
 
+    // V17 (07/12): câu lỗi gọi mảnh bằng tên, không lộ id số.
+    it('V17: câu lỗi gọi mảnh bằng tên mảnh, không lộ id số', async () => {
+      prisma.pieceMaterialYield.findMany.mockResolvedValue([]);
+      await expect(service.recordPieceStepBatch('1', dto, 'user-phoi', 'PHOI')).rejects.toThrow(
+        /^Mảnh Mảnh tựa không có định mức/,
+      );
+
+      prisma.pieceMaterialYield.findMany.mockResolvedValue([yieldRow]);
+      materialYieldIssuesService.sumReceived.mockResolvedValue(0);
+      await expect(service.recordPieceStepBatch('1', dto, 'user-phoi', 'PHOI')).rejects.toThrow(
+        /^Mảnh Mảnh tựa dùng vật tư thành phẩm chưa được xác nhận nhận/,
+      );
+
+      materialYieldIssuesService.sumReceived.mockResolvedValue(5);
+      prisma.pieceMaterialYield.findMany.mockResolvedValue([{ ...yieldRow, processSteps: [] }]);
+      await expect(service.recordPieceStepBatch('1', dto, 'user-phoi', 'PHOI')).rejects.toThrow(
+        /^Mảnh Mảnh tựa chưa khai công đoạn/,
+      );
+
+      prisma.pieceMaterialYield.findMany.mockResolvedValue([
+        { ...yieldRow, processSteps: ['CAT'] },
+      ]);
+      await expect(
+        service.recordPieceStepBatch('1', { ...dto, step: 'DUC_LO' as const }, 'user-phoi', 'PHOI'),
+      ).rejects.toThrow(/^Mảnh Mảnh tựa không có công đoạn/);
+    });
+
+    it('V17: assertPieceInBom / assertMaterialYieldReceived nêu tên mảnh', async () => {
+      const svc = service as unknown as {
+        assertPieceInBom: (b: bigint, p: bigint, s: MfgStage) => Promise<void>;
+        assertMaterialYieldReceived: (
+          b: bigint,
+          p: bigint,
+          o: bigint,
+          s: MfgStage,
+        ) => Promise<void>;
+      };
+      prisma.bomPiece.findUnique.mockResolvedValueOnce(null);
+      await expect(svc.assertPieceInBom(5n, 40n, MfgStage.PHOI)).rejects.toThrow(
+        /^Mảnh Mảnh tựa không thuộc định mức/,
+      );
+
+      prisma.bomPiece.findUnique.mockResolvedValueOnce({ needsHan: true, needsSon: false });
+      await expect(svc.assertPieceInBom(5n, 40n, MfgStage.HAN)).resolves.toBeUndefined();
+      prisma.bomPiece.findUnique.mockResolvedValueOnce({ needsHan: false, needsSon: false });
+      await expect(svc.assertPieceInBom(5n, 40n, MfgStage.HAN)).rejects.toThrow(
+        /^Mảnh Mảnh tựa không cần qua công đoạn/,
+      );
+
+      prisma.pieceMaterialYield.findMany.mockResolvedValue([yieldRow]);
+      materialYieldIssuesService.sumReceived.mockResolvedValue(0);
+      await expect(svc.assertMaterialYieldReceived(5n, 40n, 1n, MfgStage.PHOI)).rejects.toThrow(
+        /^Mảnh Mảnh tựa dùng vật tư thành phẩm chưa được xác nhận nhận/,
+      );
+    });
+
     it("step 'DAP' không nằm trong processSteps đã khai (['CAT','UON']) - BadRequest", async () => {
       prisma.pieceMaterialYield.findMany.mockResolvedValue([yieldRow]);
 
