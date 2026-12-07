@@ -82,6 +82,12 @@ import {
   parseMaxSizesPerBarByWorkshop,
 } from './steel-stock-lengths.util';
 import { barsByStockLength } from './pattern-stock-length.util';
+import {
+  PARTIAL_QUANTITIES_KEY,
+  isQuantityStale,
+  parseWantedQuantities,
+  partialQuantitiesOf,
+} from './partial-quantity.util';
 import { computeSteelNetRequirement, type SteelNetRequirement } from './steel-net-requirement.util';
 import {
   bundleSpecMissingMessage,
@@ -887,6 +893,7 @@ export class CuttingProposalsService implements OnApplicationBootstrap {
     if (dto.solverTimeLimitSecondsOverride != null) {
       options.solverTimeLimitSecondsOverride = dto.solverTimeLimitSecondsOverride;
     }
+    const wantedQty = parseWantedQuantities(dto.quantities, itemIds);
     // Xưởng của lượt tính (13/11/2026): KHSX chọn TRƯỚC khi bấm Tính, lệnh tạo ra mang sẵn xưởng
     // này; cũng quyết định luật
     // "tối đa N cỡ đoạn/cây". Thiếu = vẫn tính được như cũ (FE cũ lúc deploy lệch) - chỉ kiểm khi
@@ -932,6 +939,7 @@ export class CuttingProposalsService implements OnApplicationBootstrap {
           prodApprovalStatus: true,
           materialDeadline: true,
           cancelledAt: true,
+          salesOrderItemId: true,
           stages: { select: { stageType: true, deadline: true } },
           mfgProduct: { select: { factoryCode: true } },
           salesOrder: { select: { orderCode: true } },
@@ -949,6 +957,20 @@ export class CuttingProposalsService implements OnApplicationBootstrap {
           `SKU đã huỷ (dòng đơn bị Sales huỷ hoặc dòng của lệnh đã huỷ), không lên lệnh được: ${cancelled.join(', ')}`,
         );
       }
+      // Tính cắt nháp đợt 4: số bộ chọn phải ≤ số bộ của dòng; ít hơn thì ghi partialQuantities (tách dòng lúc tạo lệnh).
+      const partial: Record<string, number> = {};
+      for (const it of items) {
+        const want = wantedQty.get(it.id);
+        if (want === undefined) continue;
+        if (want > it.quantity) {
+          throw new BadRequestException(
+            `${skuLabel(it.mfgProduct.factoryCode, it.salesOrder?.orderCode)}: chọn ${want} bộ nhưng dòng chỉ còn ${it.quantity} bộ`,
+          );
+        }
+        if (want < it.quantity) partial[it.id.toString()] = want;
+      }
+      if (Object.keys(partial).length > 0) options[PARTIAL_QUANTITIES_KEY] = partial;
+      await this.assertNoPendingSiblingPart(tx, items);
       // LUẬT GỘP (2026-10-24, quản lý: "chỉ được gom các lệnh cách nhau khoảng 3 ngày đổ lại", "sẽ kiểm soát lúc lên kế hoạch") -
       // chặn ngay lúc KHSX bấm Tính, trước khi tốn một lượt giải. Xem merge-rules.util.
       const mergeCfg = await tx.systemConfig.findUniqueOrThrow({
@@ -1098,7 +1120,7 @@ export class CuttingProposalsService implements OnApplicationBootstrap {
               productionInvoiceItemId: it.id,
               mfgProductId: it.mfgProductId,
               bomRevisionId: activeByProduct.get(it.mfgProductId)!,
-              quantity: it.quantity,
+              quantity: wantedQty.get(it.id) ?? it.quantity,
             })),
           },
         },
@@ -1561,14 +1583,20 @@ export class CuttingProposalsService implements OnApplicationBootstrap {
     const snapshot = proposal.items;
     const { currentById, activeByProduct } =
       preloaded ?? (await this.loadReadinessContext(snapshot));
+    // Tính cắt nháp đợt 4: SKU làm ít hơn số bộ chỉ hỏng khi dòng còn ít hơn phần đã tính. Sau khi tạo lệnh dòng đã tách đúng
+    // bằng phần đã tính nên kiểm khớp đúng vẫn đúng.
+    const partial = partialQuantitiesOf(proposal.solverOptions);
     for (const snap of snapshot) {
       const cur = currentById.get(snap.productionInvoiceItemId);
       if (!cur) return 'Có SKU đã bị xoá kể từ lúc tính - tính lại.';
       if ((cur.productionInvoiceId ?? null) !== expectedInvoiceId) {
         return 'Có SKU đã được gom vào lệnh sản xuất khác kể từ lúc tính - tính lại.';
       }
-      if (cur.quantity !== snap.quantity) {
-        return `Số lượng của 1 SKU đã đổi từ ${snap.quantity} thành ${cur.quantity} kể từ lúc tính - tính lại.`;
+      const isPartial = partial.has(snap.productionInvoiceItemId.toString());
+      if (isQuantityStale(cur.quantity, snap.quantity, isPartial)) {
+        return isPartial
+          ? `Số lượng của 1 SKU đã giảm còn ${cur.quantity}, ít hơn ${snap.quantity} bộ đã chọn tính - tính lại.`
+          : `Số lượng của 1 SKU đã đổi từ ${snap.quantity} thành ${cur.quantity} kể từ lúc tính - tính lại.`;
       }
       if (activeByProduct.get(snap.mfgProductId) !== snap.bomRevisionId) {
         return 'Định mức của 1 SKU đã đổi kể từ lúc tính - số cây không còn đúng, tính lại.';
@@ -1683,6 +1711,127 @@ export class CuttingProposalsService implements OnApplicationBootstrap {
     }));
   }
 
+  /**
+   * Tính cắt nháp đợt 4 (anh Nhân 07/12/2026): "1 SKU chỉ ở 1 nháp chờ duyệt". Dòng đơn đã tách (làm ít hơn số bộ) thì phần
+   * còn lại chỉ được tính / lên lệnh khi phần trước KHÔNG còn nằm ở lệnh chờ duyệt (đã duyệt, bị từ chối trả về, hoặc đã huỷ).
+   * `ignoreInvoiceId`: lệnh đang tạo (các dòng vừa chuyển vào) - không tính là "phần khác".
+   */
+  private async assertNoPendingSiblingPart(
+    tx: PrismaTx,
+    items: {
+      id: bigint;
+      salesOrderItemId: bigint | null;
+      mfgProduct: { factoryCode: string };
+      salesOrder: { orderCode: string } | null;
+    }[],
+    ignoreInvoiceId: bigint | null = null,
+  ): Promise<void> {
+    const soiIds = [
+      ...new Set(items.flatMap((i) => (i.salesOrderItemId != null ? [i.salesOrderItemId] : []))),
+    ];
+    if (soiIds.length === 0) return;
+    const pending = await tx.productionInvoiceItem.findMany({
+      where: {
+        salesOrderItemId: { in: soiIds },
+        id: { notIn: items.map((i) => i.id) },
+        cancelledAt: null,
+        productionOrder: { is: null },
+        productionInvoiceId:
+          ignoreInvoiceId != null ? { not: null, notIn: [ignoreInvoiceId] } : { not: null },
+      },
+      select: {
+        salesOrderItemId: true,
+        quantity: true,
+        lsxCode: true,
+        productionInvoice: { select: { code: true } },
+      },
+      orderBy: { id: 'asc' },
+    });
+    if (pending.length === 0) return;
+    const first = pending[0];
+    const owner = items.find((i) => i.salesOrderItemId === first.salesOrderItemId)!;
+    const lenh = first.lsxCode ?? first.productionInvoice?.code ?? 'chưa có số';
+    throw new ConflictException(
+      `${skuLabel(owner.mfgProduct.factoryCode, owner.salesOrder?.orderCode)}: phần ${first.quantity} bộ trước của dòng đơn này đang ở lệnh ${lenh} chờ duyệt - duyệt (hoặc từ chối) lệnh đó xong mới tính phần còn lại`,
+    );
+  }
+
+  /**
+   * Tính cắt nháp đợt 4: lúc tạo lệnh từ phương án làm ÍT HƠN số bộ, dòng gốc (đã chuyển vào lệnh) giữ đúng số bộ đã tính,
+   * phần còn lại thành 1 dòng MỚI chưa gom (cùng dòng đơn, dây/nệm, hạn, mốc kế hoạch) - hiện lại ở danh sách chờ lên lệnh.
+   * Chạy trong CÙNG transaction tạo lệnh (gọi từ attachToInvoice). Cách cấp dòng mới giống "Huỷ lệnh theo SKU"
+   * (order-cancellation: dòng thay thế mang cùng salesOrderItemId) - mọi chỗ gom theo dòng đơn đã chịu được nhiều dòng.
+   */
+  private async splitPartialItems(
+    tx: PrismaTx,
+    cuttingProposalId: bigint,
+    invoiceId: bigint,
+  ): Promise<void> {
+    const proposal = await tx.cuttingProposal.findUnique({
+      where: { id: cuttingProposalId },
+      select: {
+        solverOptions: true,
+        items: { select: { productionInvoiceItemId: true, quantity: true } },
+      },
+    });
+    if (!proposal) return;
+    const partial = partialQuantitiesOf(proposal.solverOptions);
+    const rows = await tx.productionInvoiceItem.findMany({
+      where: { id: { in: proposal.items.map((i) => i.productionInvoiceItemId) } },
+      include: {
+        stages: { select: { stageType: true, deadline: true } },
+        mfgProduct: { select: { factoryCode: true } },
+        salesOrder: { select: { orderCode: true } },
+      },
+    });
+    await this.assertNoPendingSiblingPart(tx, rows, invoiceId);
+    if (partial.size === 0) return;
+    const byId = new Map(rows.map((r) => [r.id, r]));
+    for (const snap of proposal.items) {
+      if (!partial.has(snap.productionInvoiceItemId.toString())) continue;
+      const row = byId.get(snap.productionInvoiceItemId);
+      if (!row) continue;
+      const rest = row.quantity - snap.quantity;
+      if (rest < 0) {
+        throw new ConflictException(
+          `${skuLabel(row.mfgProduct.factoryCode, row.salesOrder?.orderCode)}: dòng chỉ còn ${row.quantity} bộ, ít hơn ${snap.quantity} bộ đã tính - tính lại`,
+        );
+      }
+      if (rest === 0) continue;
+      // Có điều kiện theo số bộ vừa đọc: Sales sửa số chen giữa thì báo xung đột thay vì tách sai.
+      const { count } = await tx.productionInvoiceItem.updateMany({
+        where: { id: row.id, quantity: row.quantity, productionInvoiceId: invoiceId },
+        data: { quantity: snap.quantity },
+      });
+      if (count !== 1) {
+        throw new ConflictException(
+          `${skuLabel(row.mfgProduct.factoryCode, row.salesOrder?.orderCode)}: số bộ của dòng vừa đổi - tải lại rồi thử lại`,
+        );
+      }
+      await tx.productionInvoiceItem.create({
+        data: {
+          productionInvoiceId: null,
+          salesOrderId: row.salesOrderId,
+          salesOrderItemId: row.salesOrderItemId,
+          mfgProductId: row.mfgProductId,
+          productVariantId: row.productVariantId,
+          wireMaterialId: row.wireMaterialId,
+          cushionMaterialId: row.cushionMaterialId,
+          quantity: rest,
+          materialDeadline: row.materialDeadline,
+          finishedMaterialDeadline: row.finishedMaterialDeadline,
+          deliveryDeadline: row.deliveryDeadline,
+          stages:
+            row.stages.length > 0
+              ? {
+                  create: row.stages.map((s) => ({ stageType: s.stageType, deadline: s.deadline })),
+                }
+              : undefined,
+        },
+      });
+    }
+  }
+
   /** Gắn phương án tính-trước vào PI vừa tạo (trong CÙNG transaction tạo PI). updateMany có điều
    *  kiện + so count: 2 request tạo PI cùng lúc từ 1 phương án thì chỉ 1 thắng. */
   async attachToInvoice(tx: PrismaTx, cuttingProposalId: bigint, invoiceId: bigint): Promise<void> {
@@ -1700,6 +1849,7 @@ export class CuttingProposalsService implements OnApplicationBootstrap {
         `Phương án ${cuttingProposalId} vừa được dùng cho lệnh sản xuất khác hoặc không còn DRAFT`,
       );
     }
+    await this.splitPartialItems(tx, cuttingProposalId, invoiceId);
     // Các lượt tính khác (chưa gắn PI) của CÙNG các SKU này thành vô nghĩa - SKU đã nằm trong PI. Đánh
     // SUPERSEDED để không còn hiện ở tab "Kết quả đã tính" với lý do "SKU đã được gom".
     const items = await tx.cuttingProposalItem.findMany({

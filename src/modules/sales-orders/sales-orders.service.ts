@@ -812,10 +812,31 @@ export class SalesOrdersService {
     }
     if (qtyChanged) {
       // L6 16/11: dòng sản xuất chưa gom đi theo số mới (khi gom, KHSX lấy quantity từ đây).
-      await tx.productionInvoiceItem.updateMany({
-        where: { salesOrderItemId: item.id, productionInvoiceId: null },
-        data: { quantity: dto.totalQty },
+      // Tính cắt nháp đợt 4 (07/12/2026): dòng đơn có thể đang chia NHIỀU phần chưa gom (phần trước bị từ chối trả về, phần
+      // còn lại) - ghi số mới vào mọi phần là nhân đôi số bộ. Khi đó chỉ cộng/trừ phần chênh vào phần sau cùng.
+      const open = await tx.productionInvoiceItem.findMany({
+        where: { salesOrderItemId: item.id, productionInvoiceId: null, cancelledAt: null },
+        select: { id: true, quantity: true },
+        orderBy: { id: 'asc' },
       });
+      if (open.length > 1) {
+        const last = open[open.length - 1];
+        const next = last.quantity + (dto.totalQty! - item.totalQty);
+        if (next < 1) {
+          throw new ConflictException(
+            `Dòng ${item.mfgProduct.factoryCode} đang chia ${open.length} phần chờ lên lệnh - giảm ${item.totalQty - dto.totalQty!} bộ thì phần sau cùng (${last.quantity} bộ) không đủ trừ, nhờ KHSX xử lý`,
+          );
+        }
+        await tx.productionInvoiceItem.update({
+          where: { id: last.id },
+          data: { quantity: next },
+        });
+      } else {
+        await tx.productionInvoiceItem.updateMany({
+          where: { salesOrderItemId: item.id, productionInvoiceId: null },
+          data: { quantity: dto.totalQty },
+        });
+      }
       // KHSX vừa gom dòng này trong lúc Sales sửa -> huỷ cả lần sửa, không để đơn và lệnh lệch số.
       const pinned = await tx.productionInvoiceItem.findFirst({
         where: { salesOrderItemId: item.id, productionInvoiceId: { not: null }, cancelledAt: null },

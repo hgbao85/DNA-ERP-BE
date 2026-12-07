@@ -62,7 +62,13 @@ describe('CuttingProposalsService', () => {
     pieceBom: { findMany: jest.Mock };
     bomPiece: { findMany: jest.Mock };
     material: { findMany: jest.Mock };
-    productionInvoiceItem: { findMany: jest.Mock; count: jest.Mock; findFirst: jest.Mock };
+    productionInvoiceItem: {
+      findMany: jest.Mock;
+      count: jest.Mock;
+      findFirst: jest.Mock;
+      updateMany: jest.Mock;
+      create: jest.Mock;
+    };
     bomRevision: { findMany: jest.Mock };
     warehouse: { findUniqueOrThrow: jest.Mock; findMany: jest.Mock };
     // Xưởng + tồn kho Phôi (13/11/2026): luật số cỡ theo xưởng và chiều dài đang có tồn.
@@ -272,6 +278,9 @@ describe('CuttingProposalsService', () => {
         count: jest.fn().mockResolvedValue(2),
         // Xưởng của PI (WorkshopWarehouseResolver.workshopIdOfPi) - mặc định chưa có xưởng.
         findFirst: jest.fn().mockResolvedValue(null),
+        // Tính cắt nháp đợt 4: tách dòng lúc tạo lệnh từ phương án làm ít hơn số bộ.
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+        create: jest.fn(),
       },
       bomRevision: { findMany: jest.fn().mockResolvedValue([]) },
       warehouse: {
@@ -5329,6 +5338,86 @@ describe('CuttingProposalsService', () => {
 
         await expect(service.requestForBatch(dto, 'user-khsx')).rejects.toThrow(NotFoundException);
       });
+
+      describe('Tính cắt nháp đợt 4: làm ít hơn số bộ', () => {
+        it('số bộ chọn ít hơn -> ảnh chụp mang đúng số chọn + ghi partialQuantities', async () => {
+          await service.requestForBatch(
+            { ...dto, quantities: [{ productionInvoiceItemId: '20', quantity: 6 }] },
+            'user-khsx',
+          );
+          expect(prisma.cuttingProposal.create).toHaveBeenCalledWith(
+            expect.objectContaining({
+              data: expect.objectContaining({
+                solverOptions: { solverMaxWastePctOverride: 5, partialQuantities: { '20': 6 } },
+                items: { create: [expect.objectContaining({ quantity: 6 })] },
+              }) as unknown,
+            }),
+          );
+        });
+
+        it('số bộ chọn bằng số của dòng = làm đủ, không ghi partialQuantities', async () => {
+          await service.requestForBatch(
+            { ...dto, quantities: [{ productionInvoiceItemId: '20', quantity: 10 }] },
+            'user-khsx',
+          );
+          const data = (prisma.cuttingProposal.create.mock.calls as unknown[][])[0][0] as {
+            data: { solverOptions: Record<string, unknown> };
+          };
+          expect(data.data.solverOptions).toEqual({ solverMaxWastePctOverride: 5 });
+        });
+
+        it('số bộ chọn vượt số của dòng -> 400, không tạo lượt', async () => {
+          await expect(
+            service.requestForBatch(
+              { ...dto, quantities: [{ productionInvoiceItemId: '20', quantity: 11 }] },
+              'user-khsx',
+            ),
+          ).rejects.toThrow(/chọn 11 bộ nhưng dòng chỉ còn 10/);
+          expect(prisma.cuttingProposal.create).not.toHaveBeenCalled();
+        });
+
+        it('"1 SKU chỉ ở 1 nháp chờ duyệt": phần trước của cùng dòng đơn còn ở lệnh chờ duyệt -> 409', async () => {
+          prisma.productionInvoiceItem.findMany
+            .mockResolvedValueOnce([
+              {
+                id: 21n,
+                mfgProductId: 2n,
+                quantity: 4,
+                productionInvoiceId: null,
+                prodApprovalStatus: null,
+                materialDeadline: null,
+                salesOrderItemId: 300n,
+                stages: [],
+                mfgProduct: { factoryCode: 'GHE-J55' },
+                salesOrder: { orderCode: 'PO-31' },
+              },
+            ])
+            .mockResolvedValueOnce([
+              {
+                salesOrderItemId: 300n,
+                quantity: 6,
+                lsxCode: 'THUD-310',
+                productionInvoice: { code: 'PI-9' },
+              },
+            ]);
+
+          await expect(
+            service.requestForBatch({ productionInvoiceItemIds: ['21'] }, 'user-khsx'),
+          ).rejects.toThrow(/phần 6 bộ trước của dòng đơn này đang ở lệnh THUD-310 chờ duyệt/);
+          expect(prisma.productionInvoiceItem.findMany).toHaveBeenLastCalledWith(
+            expect.objectContaining({
+              where: {
+                salesOrderItemId: { in: [300n] },
+                id: { notIn: [21n] },
+                cancelledAt: null,
+                productionOrder: { is: null },
+                productionInvoiceId: { not: null },
+              },
+            }),
+          );
+          expect(prisma.cuttingProposal.create).not.toHaveBeenCalled();
+        });
+      });
     });
 
     describe('getProposalLineWaste - hao hụt THẬT từng loại sắt của phương án (bằng chứng đặc cách)', () => {
@@ -5458,6 +5547,32 @@ describe('CuttingProposalsService', () => {
         await expect(service.assertReadyForInvoice('70', [20n])).rejects.toThrow(/Số lượng/);
       });
 
+      it('Tính cắt nháp đợt 4: phương án làm ít hơn số bộ - dòng còn nhiều hơn / bằng phần đã tính vẫn dùng được', async () => {
+        prisma.cuttingProposal.findUnique.mockResolvedValue(
+          proposalRow({ solverOptions: { partialQuantities: { '20': 10 } } }),
+        );
+        prisma.productionInvoiceItem.findMany.mockResolvedValue([
+          { id: 20n, quantity: 25, productionInvoiceId: null },
+        ]);
+
+        await expect(service.assertReadyForInvoice('70', [20n])).resolves.toMatchObject({
+          id: 70n,
+        });
+      });
+
+      it('Tính cắt nháp đợt 4: phương án làm ít hơn số bộ - dòng giảm dưới phần đã tính -> lỗi thời', async () => {
+        prisma.cuttingProposal.findUnique.mockResolvedValue(
+          proposalRow({ solverOptions: { partialQuantities: { '20': 10 } } }),
+        );
+        prisma.productionInvoiceItem.findMany.mockResolvedValue([
+          { id: 20n, quantity: 8, productionInvoiceId: null },
+        ]);
+
+        await expect(service.assertReadyForInvoice('70', [20n])).rejects.toThrow(
+          /đã giảm còn 8, ít hơn 10 bộ đã chọn tính/,
+        );
+      });
+
       it('CHẶN khi ĐỊNH MỨC ACTIVE của SKU đã đổi sang revision khác (lỗi thời)', async () => {
         prisma.cuttingProposal.findUnique.mockResolvedValue(proposalRow());
         prisma.bomRevision.findMany.mockResolvedValue([{ id: 6n, mfgProductId: 2n }]);
@@ -5543,6 +5658,115 @@ describe('CuttingProposalsService', () => {
         await expect(service.attachToInvoice(prisma as never, 70n, 51n)).rejects.toThrow(
           ConflictException,
         );
+      });
+
+      describe('Tính cắt nháp đợt 4: tách dòng lúc tạo lệnh', () => {
+        const row = (over: Record<string, unknown> = {}) => ({
+          id: 20n,
+          quantity: 25,
+          productionInvoiceId: 50n,
+          salesOrderId: 31n,
+          salesOrderItemId: 300n,
+          mfgProductId: 2n,
+          productVariantId: null,
+          wireMaterialId: 7n,
+          cushionMaterialId: null,
+          materialDeadline: new Date('2026-12-20'),
+          finishedMaterialDeadline: null,
+          deliveryDeadline: new Date('2026-12-30'),
+          stages: [{ stageType: 'DAN', deadline: new Date('2026-12-24') }],
+          mfgProduct: { factoryCode: 'GHE-J55' },
+          salesOrder: { orderCode: 'PO-31' },
+          ...over,
+        });
+        const proposal = (partial: Record<string, number> | undefined, qty = 10) => ({
+          solverOptions: partial ? { partialQuantities: partial } : {},
+          items: [{ productionInvoiceItemId: 20n, quantity: qty }],
+        });
+
+        it('dòng gốc còn đúng số đã tính; phần còn lại thành dòng MỚI chưa gom, cùng dòng đơn/dây/hạn/mốc', async () => {
+          prisma.cuttingProposal.findUnique.mockResolvedValueOnce(proposal({ '20': 10 }));
+          prisma.productionInvoiceItem.findMany
+            .mockResolvedValueOnce([row()]) // dòng của phương án
+            .mockResolvedValueOnce([]); // không có phần khác đang chờ duyệt
+
+          await service.attachToInvoice(prisma as never, 70n, 50n);
+
+          expect(prisma.productionInvoiceItem.updateMany).toHaveBeenCalledWith({
+            where: { id: 20n, quantity: 25, productionInvoiceId: 50n },
+            data: { quantity: 10 },
+          });
+          expect(prisma.productionInvoiceItem.create).toHaveBeenCalledWith({
+            data: {
+              productionInvoiceId: null,
+              salesOrderId: 31n,
+              salesOrderItemId: 300n,
+              mfgProductId: 2n,
+              productVariantId: null,
+              wireMaterialId: 7n,
+              cushionMaterialId: null,
+              quantity: 15,
+              materialDeadline: new Date('2026-12-20'),
+              finishedMaterialDeadline: null,
+              deliveryDeadline: new Date('2026-12-30'),
+              stages: { create: [{ stageType: 'DAN', deadline: new Date('2026-12-24') }] },
+            },
+          });
+        });
+
+        it('làm đủ (không partialQuantities) hoặc dòng đã bằng phần tính -> không tách', async () => {
+          prisma.cuttingProposal.findUnique.mockResolvedValueOnce(proposal(undefined));
+          prisma.productionInvoiceItem.findMany
+            .mockResolvedValueOnce([row({ quantity: 10 })])
+            .mockResolvedValueOnce([]);
+          await service.attachToInvoice(prisma as never, 70n, 50n);
+
+          prisma.cuttingProposal.findUnique.mockResolvedValueOnce(proposal({ '20': 10 }));
+          prisma.productionInvoiceItem.findMany
+            .mockResolvedValueOnce([row({ quantity: 10 })])
+            .mockResolvedValueOnce([]);
+          await service.attachToInvoice(prisma as never, 70n, 50n);
+
+          expect(prisma.productionInvoiceItem.create).not.toHaveBeenCalled();
+        });
+
+        it('Sales sửa số chen giữa (updateMany có điều kiện count 0) -> 409', async () => {
+          prisma.cuttingProposal.findUnique.mockResolvedValueOnce(proposal({ '20': 10 }));
+          prisma.productionInvoiceItem.findMany
+            .mockResolvedValueOnce([row()])
+            .mockResolvedValueOnce([]);
+          prisma.productionInvoiceItem.updateMany.mockResolvedValueOnce({ count: 0 });
+
+          await expect(service.attachToInvoice(prisma as never, 70n, 50n)).rejects.toThrow(
+            /số bộ của dòng vừa đổi/,
+          );
+          expect(prisma.productionInvoiceItem.create).not.toHaveBeenCalled();
+        });
+
+        it('phần khác của cùng dòng đơn vừa vào lệnh khác chờ duyệt (lách cổng lúc tính) -> 409, bỏ qua lệnh đang tạo', async () => {
+          prisma.cuttingProposal.findUnique.mockResolvedValueOnce(proposal({ '20': 10 }));
+          prisma.productionInvoiceItem.findMany
+            .mockResolvedValueOnce([row()])
+            .mockResolvedValueOnce([
+              {
+                salesOrderItemId: 300n,
+                quantity: 5,
+                lsxCode: null,
+                productionInvoice: { code: 'PI-8' },
+              },
+            ]);
+
+          await expect(service.attachToInvoice(prisma as never, 70n, 50n)).rejects.toThrow(
+            /lệnh PI-8 chờ duyệt/,
+          );
+          expect(prisma.productionInvoiceItem.findMany).toHaveBeenLastCalledWith(
+            expect.objectContaining({
+              where: expect.objectContaining({
+                productionInvoiceId: { not: null, notIn: [50n] },
+              }) as unknown,
+            }),
+          );
+        });
       });
 
       it('gỡ phương án khỏi PI: SUPERSEDED + productionInvoiceId=null (để xoá PI không vướng FK)', async () => {

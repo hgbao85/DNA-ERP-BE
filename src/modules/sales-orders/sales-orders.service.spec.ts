@@ -38,6 +38,7 @@ describe('SalesOrdersService', () => {
       findMany: jest.Mock;
       create: jest.Mock;
       createMany: jest.Mock;
+      update: jest.Mock;
       updateMany: jest.Mock;
       count: jest.Mock;
       deleteMany: jest.Mock;
@@ -123,6 +124,7 @@ describe('SalesOrdersService', () => {
         findMany: jest.fn().mockResolvedValue([]),
         create: jest.fn(),
         createMany: jest.fn(),
+        update: jest.fn(),
         updateMany: jest.fn(),
         // Medium fix "chặn xoá đơn đã gộp PI" (remove()) - mặc định chưa gộp PI nào (0).
         count: jest.fn().mockResolvedValue(0),
@@ -1376,6 +1378,45 @@ describe('SalesOrdersService', () => {
         where: { salesOrderItemId: 5n, productionInvoiceId: null },
         data: { quantity: 20 },
       });
+    });
+
+    it('Tính cắt nháp đợt 4: dòng đơn đang chia 2 phần chờ lên lệnh -> chỉ cộng phần chênh vào phần sau cùng (không nhân đôi)', async () => {
+      prisma.salesOrder.findUnique.mockResolvedValue(orderWithItems());
+      prisma.salesOrderItem.findUnique.mockResolvedValue(linkedItem);
+      prisma.productionInvoiceItem.findFirst.mockResolvedValue(null);
+      prisma.productionInvoiceItem.findMany.mockResolvedValueOnce([
+        { id: 30n, quantity: 6 },
+        { id: 31n, quantity: 4 },
+      ]);
+      prisma.salesOrderItem.update.mockResolvedValue({ ...linkedItem, totalQty: 13 });
+
+      await service.updateItem('10', '5', { totalQty: 13 });
+      expect(prisma.productionInvoiceItem.findMany).toHaveBeenCalledWith({
+        where: { salesOrderItemId: 5n, productionInvoiceId: null, cancelledAt: null },
+        select: { id: true, quantity: true },
+        orderBy: { id: 'asc' },
+      });
+      expect(prisma.productionInvoiceItem.update).toHaveBeenCalledWith({
+        where: { id: 31n },
+        data: { quantity: 7 },
+      });
+      expect(prisma.productionInvoiceItem.updateMany).not.toHaveBeenCalledWith(
+        expect.objectContaining({ data: { quantity: 13 } }),
+      );
+    });
+
+    it('Tính cắt nháp đợt 4: giảm quá phần sau cùng của dòng đang chia nhiều phần -> 409, không ghi', async () => {
+      prisma.salesOrder.findUnique.mockResolvedValue(orderWithItems());
+      prisma.salesOrderItem.findUnique.mockResolvedValue(linkedItem);
+      prisma.productionInvoiceItem.findFirst.mockResolvedValue(null);
+      prisma.productionInvoiceItem.findMany.mockResolvedValueOnce([
+        { id: 30n, quantity: 6 },
+        { id: 31n, quantity: 4 },
+      ]);
+      prisma.salesOrderItem.update.mockResolvedValue({ ...linkedItem, totalQty: 5 });
+
+      await expect(service.updateItem('10', '5', { totalQty: 5 })).rejects.toThrow(/chia 2 phần/);
+      expect(prisma.productionInvoiceItem.update).not.toHaveBeenCalled();
     });
 
     it('L6 16/11: KHSX gom dòng này đúng lúc Sales sửa số (đọc lại thấy đã gom) -> 409', async () => {
