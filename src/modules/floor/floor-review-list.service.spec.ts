@@ -889,6 +889,79 @@ describe('FloorReviewService.listOpen', () => {
       expect(yieldNeedMock).toHaveBeenCalledWith(prisma, [45n]);
     });
 
+    describe('lỗi C - nhóm tồn chung của xưởng (PI null)', () => {
+      const poolRow = (id: number, qty: number, reportAt: string, over = {}) =>
+        yieldRow(id, qty, reportAt, {
+          productionInvoiceId: null,
+          productionInvoice: null,
+          warehouseId: 70n,
+          warehouse: { id: 70n, workshopId: 1n, workshop: { name: 'Phú An' } },
+          ...over,
+        });
+
+      it('gom theo (kho, công thức, công đoạn): trả productionInvoiceId null + warehouseId + xưởng, không chặn LENH_DUNG, không tra số cần theo PI', async () => {
+        prisma.productionInvoice.findMany.mockResolvedValue([]); // không PI nào đang chạy
+        prisma.materialYieldStepBatch.findMany.mockResolvedValue([
+          poolRow(1, 20, '2026-10-13T02:00:00Z'),
+          poolRow(2, 5, '2026-10-13T01:00:00Z'),
+          // Kho khác cùng công thức + công đoạn -> nhóm riêng.
+          poolRow(3, 7, '2026-10-13T03:00:00Z', {
+            warehouseId: 71n,
+            warehouse: { id: 71n, workshopId: 2n, workshop: { name: 'Phước An' } },
+          }),
+        ]);
+
+        const r = await service.listOpen('PHOI', undefined, 'kcs-1', false);
+
+        expect(r.materialYieldGroups).toHaveLength(2);
+        const pa = r.materialYieldGroups.find((g) => g.warehouseId === '70')!;
+        expect(pa).toEqual(
+          expect.objectContaining({
+            productionInvoiceId: null,
+            pi: null,
+            warehouseId: '70',
+            workshop: { workshopId: '1', name: 'Phú An' },
+            recipeId: '3',
+            qty: 25,
+            waitingSince: at('2026-10-13T01:00:00Z'),
+            piActive: true,
+            blockedReason: null,
+          }),
+        );
+        expect(pa.progress).toEqual({ required: 0, done: 0, over: 0, maxNow: 0 });
+        expect(yieldNeedMock).not.toHaveBeenCalledWith(prisma, [null]);
+      });
+
+      it('QLSX gắn xưởng 1 chỉ thấy nhóm tồn chung của xưởng mình (không như dòng không PI "ai cũng thấy")', async () => {
+        getScope.mockResolvedValue({
+          workshopId: 1n,
+          workshopName: 'Xưởng 1',
+          visibleWorkshopIds: [1n],
+        });
+        prisma.materialYieldStepBatch.findMany.mockResolvedValue([
+          poolRow(1, 20, '2026-10-13T02:00:00Z'),
+          poolRow(3, 7, '2026-10-13T03:00:00Z', {
+            warehouseId: 71n,
+            warehouse: { id: 71n, workshopId: 2n, workshop: { name: 'Phước An' } },
+          }),
+        ]);
+
+        const r = await service.listOpen('PHOI', undefined, 'qlsx-1');
+
+        expect(r.materialYieldGroups.map((g) => g.warehouseId)).toEqual(['70']);
+      });
+
+      it('nhóm theo lệnh vẫn trả warehouseId null / workshop null', async () => {
+        prisma.materialYieldStepBatch.findMany.mockResolvedValue([
+          yieldRow(1, 10, '2026-10-13T02:00:00Z'),
+        ]);
+        const r = await service.listOpen('PHOI');
+        expect(r.materialYieldGroups[0]).toEqual(
+          expect.objectContaining({ productionInvoiceId: '45', warehouseId: null, workshop: null }),
+        );
+      });
+    });
+
     it('chân nhôm: tra số cần lỗi -> danh sách vẫn trả về, progress 0; PI dừng -> LENH_DUNG', async () => {
       prisma.productionInvoice.findMany.mockResolvedValue([]);
       prisma.materialYieldStepBatch.findMany.mockResolvedValue([

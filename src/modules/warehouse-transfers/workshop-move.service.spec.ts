@@ -168,6 +168,14 @@ describe('WorkshopMoveService', () => {
     });
   });
 
+  it('lỗi C: dòng mua tồn chung (sharedPool) không bị chuyển kho theo lệnh - truy vấn loại sharedPool', async () => {
+    await service.afterWorkshopChanged(prisma as never, 500n, 20n, 'qlsx');
+    const args = (
+      prisma.purchaseProposalItem.findMany.mock.calls[0] as [{ where: Record<string, unknown> }]
+    )[0];
+    expect(args.where).toMatchObject({ sharedPool: false });
+  });
+
   it('afterWorkshopChanged: kho cũ có cả Sắt lẫn Vật tư khác -> 1 thông báo cho kho đó, đếm đủ dòng 2 nhóm (tổng duyệt 11/11)', async () => {
     prisma.purchaseProposalItem.findMany.mockResolvedValue([]);
     const plan = (part: 'STEEL' | 'OTHER', lines: number, recheckPending: boolean) => ({

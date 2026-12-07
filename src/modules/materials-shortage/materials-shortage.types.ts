@@ -43,7 +43,19 @@ export interface MaterialsShortageRow {
   shortQty: number;
   timeline: MaterialsShortageTimelinePoint[];
   lenhs: MaterialsShortageLenh[];
+  /**
+   * Lỗi C phần 1 (spec 6.8): 'LENH' = dòng cũ theo lệnh (khoá không có kho); 'TON_CHUNG_RA' = chốt / pat tồn chung theo
+   * xưởng (đơn vị định mức); 'TON_CHUNG_VAO' = sắt phi / la tấm là nguyên liệu công thức đã bật, theo xưởng (gộp cả nhu cầu
+   * theo lệnh của nguyên liệu đó ở xưởng, AC24).
+   */
+  pool: MaterialsShortagePool;
+  /** Tên xưởng của dòng tồn chung; null với dòng 'LENH'. */
+  warehouseName: string | null;
+  /** Dòng 'TON_CHUNG_RA' có tồn < 0 → FE tô đỏ "Tồn chung âm — kho đếm lại". */
+  negativeStock: boolean;
 }
+
+export type MaterialsShortagePool = 'LENH' | 'TON_CHUNG_RA' | 'TON_CHUNG_VAO';
 
 export interface MaterialsShortageResponse {
   today: string;

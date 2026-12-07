@@ -24,6 +24,13 @@ import {
   materialYieldNeedKey,
 } from '../material-yield-recipes/material-yield-need.util';
 
+import { postSharedPoolConsume } from './shared-pool-consume.util';
+
+// Lỗi C: Hàn / Sơn báo mảnh gọi trừ tồn chung CÙNG transaction - thân hàm có spec riêng (shared-pool-consume.util.spec.ts).
+jest.mock('./shared-pool-consume.util', () => ({
+  postSharedPoolConsume: jest.fn().mockResolvedValue(0),
+}));
+
 describe('ProductionBatchesService', () => {
   let service: ProductionBatchesService;
   let prisma: {
@@ -1053,6 +1060,50 @@ describe('ProductionBatchesService', () => {
       expect(stockLedgerService.postEntry).not.toHaveBeenCalled();
     });
 
+    it('lỗi C: sau khi ghi sổ lần báo gọi trừ tồn chung trong CÙNG transaction (tx = prisma của test) với lần báo, công đoạn, mảnh, số mảnh', async () => {
+      prisma.productionBatch.findFirst.mockResolvedValue(null);
+      prisma.productionBatch.create.mockResolvedValue({
+        ...batchRow,
+        status: 'OPEN',
+        reportedQty: 5,
+      });
+      (postSharedPoolConsume as jest.Mock).mockClear();
+      prisma.floorReport.create.mockResolvedValue({
+        id: 900n,
+        createdAt: new Date('2026-12-08T03:00:00Z'),
+      });
+
+      await service.recordProductionBatch('1', recordDto, 'user-han', null);
+
+      expect(postSharedPoolConsume).toHaveBeenCalledTimes(1);
+      expect(postSharedPoolConsume).toHaveBeenCalledWith(prisma, {
+        floorReportId: 900n,
+        productionInvoiceId: expect.any(BigInt) as unknown,
+        stage: MfgStage.HAN,
+        lines: [{ pieceId: 40n, qty: 5 }],
+        reportedAt: new Date('2026-12-08T03:00:00Z'),
+      });
+      expect(prisma.floorReport.create.mock.invocationCallOrder[0]).toBeLessThan(
+        (postSharedPoolConsume as jest.Mock).mock.invocationCallOrder[0],
+      );
+    });
+
+    it('lỗi C: trừ tồn chung ném lỗi -> cả lần báo rollback (lỗi nổi lên, không nuốt)', async () => {
+      prisma.productionBatch.findFirst.mockResolvedValue(null);
+      prisma.productionBatch.create.mockResolvedValue({
+        ...batchRow,
+        status: 'OPEN',
+        reportedQty: 5,
+      });
+      (postSharedPoolConsume as jest.Mock).mockRejectedValueOnce(
+        new BadRequestException('Xưởng của lệnh chưa có kho Phôi - báo Admin tạo kho trước'),
+      );
+
+      await expect(service.recordProductionBatch('1', recordDto, 'user-han', null)).rejects.toThrow(
+        /chưa có kho Phôi/,
+      );
+    });
+
     it('2026-10-29: "Lưu đợt" trên web phát realtime PROGRESS (Bảng mốc tính phần chưa gửi KCS); báo QR tại máy thì không phát trùng', async () => {
       prisma.productionBatch.findFirst.mockResolvedValue(null);
       prisma.productionBatch.create.mockResolvedValue({
@@ -1743,6 +1794,14 @@ describe('ProductionBatchesService', () => {
         where: { bomRevisionId: order.bomRevisionId, needsSon: true },
         include: { piece: true },
       });
+    });
+
+    it('lỗi C: kế hoạch Phôi chỉ lấy công thức THEO LỆNH (sharedPoolSince null) - công thức đã bật tồn chung bỏ qua', async () => {
+      await service.getBatchPlan('1', MfgStage.PHOI);
+
+      expect(prisma.materialYieldRecipe.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({ where: { isActive: true, sharedPoolSince: null } }),
+      );
     });
 
     it('lọc bomPiece theo needsHan=false khi stage=PHOI ("vật tư thành phẩm")', async () => {

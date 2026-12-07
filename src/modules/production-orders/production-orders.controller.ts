@@ -42,6 +42,14 @@ export class ProductionOrdersController {
     return this.productionOrdersService.findOne(id);
   }
 
+  /** Lỗi C phần 1 - hộp nhắc trước khi "Bắt đầu" sớm (chỉ đọc, cùng quyền floor-start). */
+  @Get(':id/floor-start-check')
+  @RequirePermissions(UPDATE)
+  @RequireRole(BUSINESS_ROLES.PRODUCTION_MANAGER)
+  floorStartCheck(@Param('id') id: string, @CurrentUser('id') userId: string) {
+    return this.productionOrdersService.floorStartCheck(id, undefined, userId);
+  }
+
   /** QLSX bấm "Bắt đầu" (PENDING) hoặc "Tiếp tục" (PAUSED) ở "Bảng thống kê" -> ACTIVE, xem
    *  ProductionOrdersService.startFloor(). */
   @Post(':id/floor-start')

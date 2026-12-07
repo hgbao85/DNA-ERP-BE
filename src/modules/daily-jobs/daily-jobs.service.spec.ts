@@ -164,6 +164,9 @@ const shortRow = (over: Partial<MaterialsShortageRow> = {}): MaterialsShortageRo
   overdueOrdered: 0,
   timeline: [],
   lenhs: [],
+  pool: 'LENH',
+  warehouseName: null,
+  negativeStock: false,
   ...over,
 });
 const shortageOf = (rows: MaterialsShortageRow[]): MaterialsShortageResponse => ({

@@ -12,7 +12,8 @@ import type { StaleItem, StaleStage } from './floor-stale.util';
  * Các đợt công nhân đã báo mà KCS chưa chấm (P1 "KCS tự chuyển", 18/11/2026) - MỘT nguồn dùng chung cho:
  * số đỏ menu KCS (GET /me/work-queue), summary của QLSX (GET /floor/summary) và tin nhắc chờ lâu (KCS_BATCH_STALE).
  *
- * 5 loại đợt x 2 trạng thái:
+ * 5 loại đợt x 2 trạng thái (đợt chân nhôm / chốt / pat gồm cả đợt TỒN CHUNG của xưởng - lỗi C 07/12/2026: không gắn PI, gom theo
+ * (kho tồn chung, công thức, công đoạn), `directWorkshopId` = xưởng của kho; không bao giờ bị chặn LENH_DUNG):
  * - OPEN: công nhân đã báo, KCS chưa bấm Chấm (cắt đang CUTTING; nhóm công đoạn phụ chưa gom; lô mảnh OPEN; pat / chân nhôm
  *   chưa gom). Nhóm công đoạn gom theo (PI, sắt, công đoạn, SKU, người); pat gom theo (lệnh, mảnh, công đoạn); chân nhôm gom
  *   theo (PI, công thức, công đoạn).
@@ -36,6 +37,8 @@ export type KcsPendingItem = StaleItem & {
   /** Lần báo CÒN HIỆU LỰC (chưa bị đảo) đầu tiên; không có sổ báo thì lấy giờ tạo / giờ báo sớm nhất của dòng. */
   waitingSince: Date;
   blockedReason: KcsBlockedReason;
+  /** Đợt tồn chung (không gắn PI): xưởng của kho tồn chung - lọc xưởng của QLSX / KCS so thẳng với xưởng này. */
+  directWorkshopId?: bigint | null;
 };
 
 type KcsPendingDb = Pick<
@@ -131,6 +134,8 @@ type RawItem = {
   skuScoped?: boolean;
   /** Câu 4 (24/11/2026): đợt của SKU đã huỷ - KCS vẫn chấm nốt, không xám dù PI không còn SKU đang chạy. */
   orderCancelled?: boolean;
+  /** Đợt tồn chung: xưởng của kho tồn chung (PI null). */
+  directWorkshopId?: bigint | null;
   waitingSince: Date;
 };
 
@@ -236,12 +241,20 @@ export async function listKcsPendingItems(
     }),
     db.materialYieldStepBatch.findMany({
       where: { materialYieldStepBundleId: null },
-      select: { productionInvoiceId: true, recipeId: true, step: true, reportedAt: true },
+      select: {
+        productionInvoiceId: true,
+        warehouseId: true,
+        warehouse: { select: { workshopId: true } },
+        recipeId: true,
+        step: true,
+        reportedAt: true,
+      },
     }),
     db.materialYieldStepBundle.findMany({
       where: { status: 'AWAITING_QC' },
       select: {
         productionInvoiceId: true,
+        warehouse: { select: { workshopId: true } },
         submittedAt: true,
         batches: { select: { reportedAt: true } },
       },
@@ -319,10 +332,13 @@ export async function listKcsPendingItems(
     });
   }
 
-  // 6) Chân nhôm: nhóm đang mở gom theo (PI, công thức, công đoạn).
+  // 6) Chân nhôm / chốt / pat: nhóm đang mở gom theo (PI, công thức, công đoạn); đợt tồn chung (PI null) gom theo (kho, công thức, công đoạn).
   const yieldGroups = new Map<string, RawItem>();
   for (const r of yieldBatches) {
-    const key = `${r.productionInvoiceId}:${r.recipeId}:${r.step}`;
+    const key =
+      r.productionInvoiceId == null
+        ? `pool${r.warehouseId}:${r.recipeId}:${r.step}`
+        : `${r.productionInvoiceId}:${r.recipeId}:${r.step}`;
     const g = yieldGroups.get(key);
     if (g) {
       g.waitingSince = earliest([g.waitingSince, r.reportedAt]);
@@ -332,6 +348,7 @@ export async function listKcsPendingItems(
         kind: 'MATERIAL_YIELD',
         state: 'OPEN',
         productionInvoiceId: r.productionInvoiceId,
+        directWorkshopId: r.productionInvoiceId == null ? (r.warehouse?.workshopId ?? null) : null,
         waitingSince: r.reportedAt,
       });
     }
@@ -343,6 +360,7 @@ export async function listKcsPendingItems(
       kind: 'MATERIAL_YIELD',
       state: 'AWAITING_QC',
       productionInvoiceId: b.productionInvoiceId,
+      directWorkshopId: b.productionInvoiceId == null ? (b.warehouse?.workshopId ?? null) : null,
       waitingSince: earliest([...b.batches.map((x) => x.reportedAt), b.submittedAt]),
     });
   }
@@ -432,6 +450,7 @@ export async function listKcsPendingItems(
       state: r.state,
       waitingSince: r.waitingSince,
       blockedReason,
+      ...(r.directWorkshopId != null ? { directWorkshopId: r.directWorkshopId } : {}),
     });
   }
   return out;

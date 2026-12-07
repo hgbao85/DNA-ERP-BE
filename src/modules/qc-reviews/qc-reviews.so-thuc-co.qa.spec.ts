@@ -17,6 +17,10 @@ import { CreateSteelIssueQcReviewDto } from './dto/create-steel-issue-qc-review.
 import { QcReviewsService } from './qc-reviews.service';
 
 jest.mock('../floor/floor-queue-workshop.util', () => ({ queueWorkshopIdOfPi: jest.fn() }));
+// Lỗi C (07/12/2026): KCS ghi thiếu cộng lại tồn chung chốt / pat - ngoài phạm vi file này, mock để tx giả không cần bảng sổ kho.
+jest.mock('../production-batches/shared-pool-consume.util', () => ({
+  restoreSharedPoolForShortage: jest.fn().mockResolvedValue(0),
+}));
 
 /**
  * UB7 (QA, P1 "KCS tự chuyển") - KCS ghi "Thực có" (số thiếu) khi chấm: AC27, AC29, AC30, AC32, AC34 / MF8, AC35, AC37,

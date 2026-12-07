@@ -118,6 +118,12 @@ export async function filterByQueueWorkshop<T>(
   rows: T[],
   /** PI của dòng; null (dòng không gắn PI) = không lọc dòng đó. */
   piIdOf: (row: T) => bigint | null | undefined,
+  /**
+   * Lỗi C (07/12/2026): dòng không gắn PI nhưng biết xưởng (đợt tồn chung của xưởng - xưởng của kho tồn chung) thì so thẳng với
+   * xưởng này, không bỏ qua. Mặc định đọc trường `directWorkshopId` của dòng (KcsPendingItem) - nơi gọi cũ không phải đổi.
+   */
+  directWorkshopIdOf: (row: T) => bigint | null | undefined = (row) =>
+    (row as { directWorkshopId?: bigint | null }).directWorkshopId,
 ): Promise<T[]> {
   if (workshopId == null || rows.length === 0) return rows;
   const piIds = new Map<string, bigint>();
@@ -127,6 +133,8 @@ export async function filterByQueueWorkshop<T>(
   }
   const wsOf = await queueWorkshopIdsOfPis(db, stage, [...piIds.values()]);
   return rows.filter((r) => {
+    const direct = directWorkshopIdOf(r);
+    if (direct != null) return direct === workshopId;
     const id = piIdOf(r);
     const ws = id != null ? wsOf.get(id.toString()) : null;
     return ws == null || ws === workshopId;

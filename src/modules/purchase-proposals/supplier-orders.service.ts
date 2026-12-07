@@ -560,6 +560,8 @@ export class SupplierOrdersService {
               requiredQty: reorderQty,
               appliedWastePct: 0,
               reorderOfItemId: it.id,
+              // Lỗi C: dòng mua lại của dòng tồn chung vẫn là tồn chung (nhận hàng không giữ cho lệnh).
+              sharedPool: it.sharedPool,
             },
           });
           newItemId = created.id.toString();

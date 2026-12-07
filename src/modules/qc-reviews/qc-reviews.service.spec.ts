@@ -20,6 +20,11 @@ import { CreateSteelIssueQcReviewDto } from './dto/create-steel-issue-qc-review.
 import { QcReviewsService } from './qc-reviews.service';
 
 jest.mock('../floor/floor-queue-workshop.util', () => ({ queueWorkshopIdOfPi: jest.fn() }));
+// Lỗi C: cộng lại tồn chung cho phần THIẾU - thân hàm có spec riêng (shared-pool-consume.util.spec.ts).
+jest.mock('../production-batches/shared-pool-consume.util', () => ({
+  restoreSharedPoolForShortage: jest.fn().mockResolvedValue(0),
+}));
+import { restoreSharedPoolForShortage } from '../production-batches/shared-pool-consume.util';
 import { RealtimeService } from '../../realtime/realtime.service';
 
 /** Tin KCS có thêm tham số hiển thị (E06) + dedupeKey (E07): chỉ so các tham số nghiệp vụ cũ, không so cả object. */
@@ -1056,6 +1061,22 @@ describe('QcReviewsService', () => {
       expect(result.id).toBe('501');
     });
 
+    it('lỗi C: chấm lô có THIẾU -> cộng lại tồn chung trong CÙNG transaction, theo id phiếu KCS vừa tạo; lỗi thì không đưa vào', async () => {
+      (restoreSharedPoolForShortage as jest.Mock).mockClear();
+      await service.reviewProductionBatch(
+        '700',
+        { defectReasonId: '9', failedQty: 2, shortQty: 3 },
+        'user-kcs',
+      );
+
+      expect(restoreSharedPoolForShortage).toHaveBeenCalledWith(prisma, {
+        productionBatchId: 700n,
+        qcReviewId: batchQcReview.id,
+        shortQty: 3,
+        reviewedById: 'user-kcs',
+      });
+    });
+
     it('phát entity.changed kèm parentId=productionOrderId (2026-10-17, FE lọc banner theo đúng PO đang xem)', async () => {
       await service.reviewProductionBatch('700', { failedQty: 0 }, 'user-kcs');
 
@@ -1598,6 +1619,50 @@ describe('QcReviewsService', () => {
       expect(
         materialYieldRecipeProductionService.finalizeRecipeOutputIfLastStepComplete,
       ).not.toHaveBeenCalled();
+    });
+
+    // Lỗi C (07/12/2026): đợt tồn chung của xưởng không thuộc lệnh nào (productionInvoiceId null, có kho tồn chung).
+    describe('đợt tồn chung (productionInvoiceId null)', () => {
+      const poolBundle = {
+        ...awaitingMaterialYieldBundle,
+        productionInvoiceId: null,
+        warehouseId: 70n,
+        warehouse: { id: 70n, workshopId: 3n, workshop: { name: 'Phú An' } },
+      };
+
+      beforeEach(() => {
+        materialYieldRecipeProductionService.findOneBundleRowOrThrow.mockResolvedValue(poolBundle);
+      });
+
+      it('chấm được, KHÔNG gọi cổng lệnh (không tìm lệnh nào), vẫn gọi finalize và phát realtime không có parent', async () => {
+        const result = await service.reviewMaterialYieldStep(
+          '850',
+          { failedQty: 0, shortQty: 2 },
+          'user-kcs',
+        );
+
+        expect(prisma.productionOrder.findFirst).not.toHaveBeenCalled();
+        expect(
+          materialYieldRecipeProductionService.finalizeRecipeOutputIfLastStepComplete,
+        ).toHaveBeenCalledWith(prisma, poolBundle, 2, 'user-kcs');
+        expect(realtimeStub.publishEntityChanged).toHaveBeenCalledWith({
+          entity: 'QC_REVIEW',
+          entityId: '850',
+          action: 'QC_RECORDED',
+          actorId: 'user-kcs',
+          parentId: undefined,
+        });
+        expect(result.id).toBe('503');
+      });
+
+      it('tin kết quả ghi "Tồn chung <xưởng>" thay mã lệnh và lọc người nhận theo xưởng của kho', async () => {
+        await service.reviewMaterialYieldStep('850', { failedQty: 0 }, 'user-kcs');
+
+        expect(notificationsService.emit).toHaveBeenCalledWith(
+          'QC_PASSED',
+          hasParams({ piCode: 'Tồn chung Xưởng Phú An', workshopId: '3' }),
+        );
+      });
     });
 
     it('phát entity.changed QC_RECORDED SAU khi commit', async () => {

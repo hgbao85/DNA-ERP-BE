@@ -21,7 +21,12 @@ import { PaginationQueryDto } from '../../common/dto/pagination-query.dto';
 import { AppClsStore } from '../../common/interfaces/cls-store.interface';
 import { lockBusinessKey } from '../../common/utils/advisory-lock.util';
 import { toMaterialChoiceRef } from '../../common/utils/material-choice-ref.util';
+import { vnDayKey } from '../../common/utils/floor-stats.util';
+import { loadLenhDisplayCodes } from '../../common/utils/lenh-code.util';
 import { parseBigIntId } from '../../common/utils/parse-bigint-id.util';
+import { purchaseLineMatcher } from '../../common/utils/purchase-line-sku.util';
+import { diffDays } from '../../common/utils/timeline-suggest.util';
+import { effectiveOrderQty } from '../purchase-proposals/purchase-order-qty.util';
 import { paginate } from '../../common/utils/paginate.util';
 import { sortOrderBy } from '../../common/utils/sort-order-by.util';
 import { PRISMA_SERVICE, PrismaServiceType } from '../../prisma/prisma.service';
@@ -32,8 +37,15 @@ import { RealtimeService } from '../../realtime/realtime.service';
 import { SegmentStockService } from '../segment-stock/segment-stock.service';
 import { StockReservationsService } from '../stock/stock-reservations.service';
 import { WovenStockService } from '../woven-stock/woven-stock.service';
+import { FloorStartCheckDto } from './dto/floor-start-check.dto';
 import { ProductionOrderResponseDto } from './dto/production-order-response.dto';
 import { ResyncBomDto } from './dto/resync-bom.dto';
+
+/** Hộp nhắc "Bắt đầu" hiện khi PHOI_START cách hôm nay từ ngần này ngày (R14, D6 - hằng số). */
+const FLOOR_START_EARLY_DAYS = 4;
+
+/** Số cây còn chờ về của 1 ô sắt (vật tư × chiều dài × quy cách) trong 1 PI. */
+type WaitingBucket = { materialId: bigint; len: number; qty: number };
 
 type ProductionOrderRow = Prisma.ProductionOrderGetPayload<object>;
 
@@ -379,6 +391,256 @@ export class ProductionOrdersService {
    * còn lại 409 vĩnh viễn. Ghi có điều kiện theo trạng thái đọc được + kiểm count: 2 tab bấm chéo nhau (vd 1 tab vừa Kết
    * thúc) thì lượt sau 409 thay vì ghi đè.
    */
+  /**
+   * Lỗi C phần 1 - kiểm trước khi "Bắt đầu" (spec 6.10, AC38–AC40). CHỈ ĐỌC, không chặn bắt đầu. Quyền xưởng như `startFloor`.
+   * `warn` = lệnh PENDING + có PHOI_START + (PHOI_START − hôm nay, theo NGÀY VN) ≥ 4 (hằng số, D6). Chỉ khi `warn` mới tra sắt
+   * cây (R15; chốt, pat đi theo tồn chung nên không có ở đây):
+   *  - `steel`: loại sắt lệnh này còn chờ về (dòng mua chưa nhận khớp SKU - `purchaseLineMatcher`) mà ô tồn đó đang giữ cho lệnh
+   *    khác; lệnh giữ xếp ngày cần muộn nhất trước (lệnh chưa có ngày xếp cuối);
+   *  - `heldForEarlier`: lệnh này đang giữ sắt ở ô mà lệnh có PHOI_START sớm hơn còn chờ về.
+   */
+  async floorStartCheck(
+    id: string,
+    now: Date = new Date(),
+    userId?: string,
+  ): Promise<FloorStartCheckDto> {
+    const bigId = parseBigIntId(id);
+    const order = await this.prisma.productionOrder.findUnique({
+      where: { id: bigId },
+      select: {
+        id: true,
+        floorStage: true,
+        productionInvoiceItem: {
+          select: {
+            id: true,
+            productionInvoiceId: true,
+            workshopId: true,
+            wireMaterialId: true,
+            cushionMaterialId: true,
+            stages: { select: { stageType: true, deadline: true } },
+          },
+        },
+      },
+    });
+    if (!order) {
+      throw new NotFoundException(`Không tìm thấy lệnh xưởng ${id}`);
+    }
+    const item = order.productionInvoiceItem;
+    await this.assertCanManageOrder(userId, item?.workshopId);
+
+    const phoi = item?.stages.find((s) => s.stageType === 'PHOI_START');
+    const phoiStart = phoi ? vnDayKey(phoi.deadline) : null;
+    const daysEarly = phoiStart ? diffDays(vnDayKey(now), phoiStart) : null;
+    const warn =
+      order.floorStage === 'PENDING' && daysEarly !== null && daysEarly >= FLOOR_START_EARLY_DAYS;
+    if (!warn || !item || item.productionInvoiceId == null) {
+      return { phoiStart, daysEarly, warn, steel: [], heldForEarlier: [] };
+    }
+    const { steel, heldForEarlier } = await this.steelHoldsForEarlyStart(
+      { ...item, productionInvoiceId: item.productionInvoiceId },
+      phoiStart!,
+    );
+    return { phoiStart, daysEarly, warn, steel, heldForEarlier };
+  }
+
+  /** Phần sắt cây của hộp nhắc (chỉ đọc giữ chỗ + dòng mua; không đụng stock-reservations / steel-issues). */
+  private async steelHoldsForEarlyStart(
+    item: {
+      id: bigint;
+      productionInvoiceId: bigint;
+      wireMaterialId: bigint | null;
+      cushionMaterialId: bigint | null;
+    },
+    phoiStart: string,
+  ): Promise<Pick<FloorStartCheckDto, 'steel' | 'heldForEarlier'>> {
+    const piId = item.productionInvoiceId;
+    const open = ['NEW', 'QUOTING', 'SUBMITTED', 'PURCHASING'] as const;
+    const [piItems, buyLines, holds] = await Promise.all([
+      this.prisma.productionInvoiceItem.findMany({
+        where: {
+          prodApprovalStatus: 'APPROVED',
+          cancelledAt: null,
+          productionOrder: { is: { floorStage: { not: 'FINISHED' } } },
+        },
+        select: {
+          id: true,
+          productionInvoiceId: true,
+          wireMaterialId: true,
+          cushionMaterialId: true,
+          stages: { select: { stageType: true, deadline: true } },
+        },
+      }),
+      this.prisma.purchaseProposalItem.findMany({
+        where: {
+          sharedPool: false,
+          status: { in: [...open] },
+          stockLengthMm: { gt: 0 },
+          proposal: { productionInvoiceId: { not: null } },
+        },
+        select: {
+          materialId: true,
+          buyQty: true,
+          orderQty: true,
+          receivedQty: true,
+          stockLengthMm: true,
+          spec: true,
+          proposal: { select: { productionInvoiceId: true } },
+        },
+      }),
+      this.prisma.stockReservation.findMany({
+        where: {
+          status: 'ACTIVE',
+          productionInvoiceId: { not: null },
+          stockLengthMm: { gt: 0 },
+          warehouse: { isVirtual: false },
+        },
+        select: {
+          materialId: true,
+          quantity: true,
+          consumedQty: true,
+          stockLengthMm: true,
+          spec: true,
+          productionInvoiceId: true,
+        },
+      }),
+    ]);
+    const bucketOf = (m: bigint, len: number, spec: string | null) => `${m}|${len}|${spec ?? ''}`;
+    const nz = (v: { toNumber(): number } | number | null | undefined) =>
+      v == null ? 0 : typeof v === 'number' ? v : v.toNumber();
+
+    // Dòng mua còn chờ về theo (PI, ô sắt).
+    const waiting = new Map<
+      string,
+      Map<string, { materialId: bigint; len: number; qty: number }>
+    >();
+    for (const l of buyLines) {
+      const qty =
+        effectiveOrderQty(nz(l.buyQty), l.orderQty == null ? null : nz(l.orderQty)) -
+        nz(l.receivedQty);
+      if (qty <= 0) continue;
+      const lp = String(l.proposal.productionInvoiceId);
+      const byBucket = waiting.get(lp) ?? new Map<string, WaitingBucket>();
+      const k = bucketOf(l.materialId, l.stockLengthMm ?? 0, l.spec);
+      const cur = byBucket.get(k) ?? {
+        materialId: l.materialId,
+        len: l.stockLengthMm ?? 0,
+        qty: 0,
+      };
+      cur.qty += qty;
+      byBucket.set(k, cur);
+      waiting.set(lp, byBucket);
+    }
+    // Giữ chỗ còn lại theo (PI, ô sắt).
+    const held = new Map<string, Map<string, number>>();
+    for (const r of holds) {
+      const qty = nz(r.quantity) - nz(r.consumedQty);
+      if (qty <= 0) continue;
+      const hp = String(r.productionInvoiceId);
+      const byBucket = held.get(hp) ?? new Map<string, number>();
+      const k = bucketOf(r.materialId, r.stockLengthMm, r.spec);
+      byBucket.set(k, (byBucket.get(k) ?? 0) + qty);
+      held.set(hp, byBucket);
+    }
+    const myPi = String(piId);
+
+    // Dòng mua của PI này chỉ tính khi khớp SKU này (dây / nệm riêng từng dòng).
+    const matcher = purchaseLineMatcher(
+      item,
+      piItems.filter((p) => String(p.productionInvoiceId) === myPi),
+    );
+    const myWaiting = [...(waiting.get(myPi)?.entries() ?? [])].filter(([, w]) =>
+      matcher(String(w.materialId)),
+    );
+    const myHeld = held.get(myPi) ?? new Map<string, number>();
+
+    // Ngày cần = PHOI_START sớm nhất của các dòng SKU đang chạy của lệnh đó.
+    const phoiStartByPi = new Map<string, string>();
+    for (const p of piItems) {
+      const st = p.stages.find((s) => s.stageType === 'PHOI_START');
+      if (!st) continue;
+      const k = String(p.productionInvoiceId);
+      const day = vnDayKey(st.deadline);
+      const cur = phoiStartByPi.get(k);
+      if (!cur || day < cur) phoiStartByPi.set(k, day);
+    }
+
+    const otherPis = [
+      ...new Set([...held.keys(), ...waiting.keys()].filter((p) => p !== myPi)),
+    ].map((p) => BigInt(p));
+    const [displayCodes, materials] = await Promise.all([
+      loadLenhDisplayCodes(this.prisma, [piId, ...otherPis]).catch(() => new Map<string, string>()),
+      this.prisma.material.findMany({
+        where: {
+          id: {
+            in: [
+              ...new Set([
+                ...myWaiting.map(([, w]) => w.materialId),
+                ...[...myHeld.keys()].map((k) => BigInt(k.split('|')[0])),
+              ]),
+            ],
+          },
+        },
+        select: { id: true, code: true, name: true },
+      }),
+    ]);
+    const matById = new Map(materials.map((m) => [String(m.id), m]));
+    const codeOf = (pi: string) => displayCodes.get(pi) ?? 'lệnh khác';
+
+    const steel: FloorStartCheckDto['steel'] = [];
+    for (const [k, w] of myWaiting) {
+      const heldFor: FloorStartCheckDto['steel'][number]['heldFor'] = [];
+      for (const [otherPi, byBucket] of held) {
+        const qty = byBucket.get(k);
+        if (otherPi === myPi || !qty) continue;
+        heldFor.push({
+          lenhCode: codeOf(otherPi),
+          qty: Math.round(qty * 1e4) / 1e4,
+          needDay: phoiStartByPi.get(otherPi) ?? null,
+        });
+      }
+      if (heldFor.length === 0) continue;
+      // Cần muộn nhất trước (lệnh chưa có ngày: cuối), hoà thì theo mã lệnh.
+      heldFor.sort(
+        (a, b) =>
+          (a.needDay === null ? 1 : 0) - (b.needDay === null ? 1 : 0) ||
+          (b.needDay ?? '').localeCompare(a.needDay ?? '') ||
+          a.lenhCode.localeCompare(b.lenhCode, 'vi'),
+      );
+      const m = matById.get(String(w.materialId));
+      steel.push({
+        materialCode: m?.code ?? '',
+        materialName: m?.name ?? '',
+        stockLengthMm: w.len,
+        waitingQty: Math.round(w.qty * 1e4) / 1e4,
+        heldFor,
+      });
+    }
+
+    const heldForEarlier: FloorStartCheckDto['heldForEarlier'] = [];
+    for (const [k, heldQty] of myHeld) {
+      for (const [otherPi, byBucket] of waiting) {
+        const w = byBucket.get(k);
+        const otherStart = phoiStartByPi.get(otherPi);
+        if (otherPi === myPi || !w || !otherStart || otherStart >= phoiStart) continue;
+        const m = matById.get(String(w.materialId));
+        heldForEarlier.push({
+          lenhCode: codeOf(otherPi),
+          materialCode: m?.code ?? '',
+          materialName: m?.name ?? '',
+          stockLengthMm: w.len,
+          heldQty: Math.round(heldQty * 1e4) / 1e4,
+          waitingQty: Math.round(w.qty * 1e4) / 1e4,
+          phoiStart: otherStart,
+        });
+      }
+    }
+    heldForEarlier.sort(
+      (a, b) =>
+        a.phoiStart.localeCompare(b.phoiStart) || a.lenhCode.localeCompare(b.lenhCode, 'vi'),
+    );
+    return { steel, heldForEarlier };
+  }
+
   async startFloor(id: string, userId?: string): Promise<ProductionOrderResponseDto> {
     const bigId = parseBigIntId(id);
     const order = await this.prisma.productionOrder.findUnique({

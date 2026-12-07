@@ -1066,8 +1066,9 @@ export class PurchaseProposalsService {
       },
     });
     // Hàng vừa về "có chủ" ngay - cộng thẳng vào pool giữ chỗ của (PI, vật tư) (B4 Đợt 3 / L5 / đính chính 2026-09-23).
+    // Lỗi C (07/12/2026): dòng mua GỘP tồn chung (sharedPool) không giữ cho lệnh nào - hàng về vào tồn chưa giữ của xưởng.
     const poolQty = receiptQtyForPool(buyQty, receivedBefore, qty);
-    if (proposal.productionInvoiceId != null && poolQty > 0) {
+    if (proposal.productionInvoiceId != null && poolQty > 0 && !item.sharedPool) {
       await this.stockReservationsService.creditPool(tx, {
         productionInvoiceId: proposal.productionInvoiceId,
         materialId: item.materialId,
@@ -1472,6 +1473,7 @@ export class PurchaseProposalsService {
         null,
       // Đợt 5d: nhận sắt bắt buộc thêm ảnh phiếu cân xe (bản v8 4.6).
       isSteel: item.material.materialGroup?.systemKey === MATERIAL_GROUP_SYSTEM_KEYS.STEEL_BAR,
+      sharedPool: item.sharedPool,
       // Kho nhận hàng THẬT của riêng dòng này - ưu tiên item.receiveWarehouseCode (vật tư đóng
       // gói, ghi đè về kho thành phẩm QLSX đã chọn, 2026-09-04), rơi về Material.warehouseId nếu
       // không có override. Nguồn xác thực cho receiveItem(), KHÔNG phải

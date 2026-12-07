@@ -5,7 +5,8 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { Prisma, SteelSubGroup } from '../../generated/prisma/client';
+import { BomRevisionStatus, Prisma, SteelSubGroup } from '../../generated/prisma/client';
+import { SHARED_POOL_OPEN_STATUSES } from './shared-pool-demand.util';
 import { MATERIAL_GROUP_SYSTEM_KEYS } from '../../common/constants/material-group-system-keys.constant';
 import { parseBigIntId } from '../../common/utils/parse-bigint-id.util';
 import { PRISMA_SERVICE, PrismaServiceType, PrismaTx } from '../../prisma/prisma.service';
@@ -80,7 +81,7 @@ export class MaterialYieldRecipesService {
     dto: UpdateMaterialYieldRecipeDto,
   ): Promise<MaterialYieldRecipeResponseDto> {
     const bigId = parseBigIntId(id);
-    await this.findOneOrThrow(id);
+    const current = await this.findOneOrThrow(id);
 
     const outputMaterialId =
       dto.outputMaterialId !== undefined ? parseBigIntId(dto.outputMaterialId) : undefined;
@@ -88,6 +89,21 @@ export class MaterialYieldRecipesService {
       dto.inputMaterialId !== undefined ? parseBigIntId(dto.inputMaterialId) : undefined;
     if (outputMaterialId) await this.assertFinishedComponentSteel(outputMaterialId);
     if (inputMaterialId) await this.findMaterialOrThrow(inputMaterialId);
+
+    // Lỗi C: bật / tắt "Theo tồn chung" (chỉ Admin - controller kiểm vai).
+    let sharedPoolSince: Date | null | undefined;
+    if (dto.sharedPool === true) {
+      // Đã bật thì giữ giờ cũ (mốc "lần báo trước giờ bật không trừ" không dịch chuyển).
+      if (current.sharedPoolSince) {
+        sharedPoolSince = current.sharedPoolSince;
+      } else {
+        await this.assertNoWeavingTick(outputMaterialId ?? current.outputMaterialId, current);
+        sharedPoolSince = new Date();
+      }
+    } else if (dto.sharedPool === false) {
+      if (current.sharedPoolSince) await this.assertCanDisableSharedPool(current);
+      sharedPoolSince = null;
+    }
 
     const recipe = await this.prisma.materialYieldRecipe.update({
       where: { id: bigId },
@@ -97,10 +113,65 @@ export class MaterialYieldRecipesService {
         piecesPerBar: dto.piecesPerBar,
         processSteps: dto.processSteps,
         isActive: dto.isActive,
+        sharedPoolSince,
       },
       include: RECIPE_INCLUDE,
     });
     return this.toResponseDto(recipe);
+  }
+
+  /** Bật tồn chung: vật tư ra không được còn dòng định mức tick "đi kèm đan" ở SKU nào (2 luồng không trộn trên 1 vật tư). */
+  private async assertNoWeavingTick(outputMaterialId: bigint, recipe: RecipeWithRefs) {
+    const ticked = await this.prisma.pieceMaterialItem.findMany({
+      where: {
+        materialId: outputMaterialId,
+        includeInWeaving: true,
+        bomRevision: { status: { not: BomRevisionStatus.RETIRED } },
+      },
+      select: { bomRevision: { select: { mfgProduct: { select: { factoryCode: true } } } } },
+    });
+    if (ticked.length === 0) return;
+    const products = ticked.map((t) => t.bomRevision.mfgProduct);
+    const skuCodes = [...new Set(products.map((p) => p.factoryCode))].sort();
+    throw new BadRequestException(
+      `Không bật tồn chung được: ${recipe.outputMaterial.code} đang tick "đi kèm đan" ở SKU ${skuCodes.join(', ')}`,
+    );
+  }
+
+  /**
+   * Tắt tồn chung: không được khi còn tồn chung ≠ 0 (chỉ kho thật - kho ảo như đầu kỳ / nhà cung cấp / sản xuất ghi số âm là bình thường) hoặc còn dòng mua tồn chung mở của vật tư
+   * vào. Vật tư vào còn được công thức khác đã bật dùng chung (vd 1 la tấm cho nhiều loại pat) thì dòng mua mở không tính -
+   * dòng đó vẫn phục vụ công thức kia.
+   */
+  private async assertCanDisableSharedPool(recipe: RecipeWithRefs): Promise<void> {
+    const stock = await this.prisma.stockQuant.findMany({
+      where: { materialId: recipe.outputMaterialId, warehouse: { isVirtual: false } },
+      select: { qty: true },
+    });
+    const hasStock = stock.some((s) => Math.abs(s.qty.toNumber()) > 1e-9);
+    const sameInput = await this.prisma.materialYieldRecipe.findMany({
+      where: { inputMaterialId: recipe.inputMaterialId, isActive: true },
+      select: { id: true, inputMaterialId: true, sharedPoolSince: true },
+    });
+    const othersUseInput = sameInput.filter(
+      (r) =>
+        r.id !== recipe.id && r.inputMaterialId === recipe.inputMaterialId && r.sharedPoolSince,
+    ).length;
+    const openLines =
+      othersUseInput > 0
+        ? 0
+        : await this.prisma.purchaseProposalItem.count({
+            where: {
+              sharedPool: true,
+              materialId: recipe.inputMaterialId,
+              status: { in: SHARED_POOL_OPEN_STATUSES },
+            },
+          });
+    if (hasStock || openLines > 0) {
+      throw new BadRequestException(
+        `Không tắt tồn chung được: ${recipe.outputMaterial.code} còn tồn hoặc còn dòng mua tồn chung chưa xong`,
+      );
+    }
   }
 
   async remove(id: string): Promise<void> {
@@ -120,8 +191,9 @@ export class MaterialYieldRecipesService {
     productionInvoiceId: string,
   ): Promise<MaterialYieldRecipeDemandItemResponseDto[]> {
     const piId = parseBigIntId(productionInvoiceId);
+    // Lỗi C: công thức đã bật tồn chung (chốt, pat) KHÔNG đi luồng theo lệnh - nhu cầu của nó tính ở lượt mua gộp.
     const recipes = await this.prisma.materialYieldRecipe.findMany({
-      where: { isActive: true },
+      where: { isActive: true, sharedPoolSince: null },
       include: RECIPE_INCLUDE,
     });
     if (recipes.length === 0) return [];
@@ -186,8 +258,10 @@ export class MaterialYieldRecipesService {
   async plannedInputQtyForPi(
     db: PrismaServiceType | PrismaTx,
     piId: bigint,
-    recipe: { outputMaterialId: bigint; piecesPerBar: number },
+    recipe: { outputMaterialId: bigint; piecesPerBar: number; sharedPoolSince?: Date | null },
   ): Promise<number> {
+    // Công thức đã bật tồn chung: không có định mức theo lệnh (xuất theo lệnh đã bị chặn ở nơi gọi).
+    if (recipe.sharedPoolSince) return 0;
     const required = await this.requiredOutputByMaterial(db, piId, [recipe.outputMaterialId]);
     const output = required.get(recipe.outputMaterialId.toString()) ?? 0;
     return recipe.piecesPerBar > 0 ? Math.ceil(output / recipe.piecesPerBar) : 0;
@@ -303,6 +377,7 @@ export class MaterialYieldRecipesService {
       piecesPerBar: recipe.piecesPerBar,
       processSteps: recipe.processSteps,
       isActive: recipe.isActive,
+      sharedPoolSince: recipe.sharedPoolSince ? recipe.sharedPoolSince.toISOString() : null,
       createdAt: recipe.createdAt,
       updatedAt: recipe.updatedAt,
     });

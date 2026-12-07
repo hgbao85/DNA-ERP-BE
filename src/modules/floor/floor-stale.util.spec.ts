@@ -41,6 +41,19 @@ describe('floor-stale.util', () => {
 
   const key = (s: 'PHOI' | 'HAN' | 'SON', w: bigint | null) => staleBucketKey(s, w);
 
+  it('lỗi C: đợt tồn chung (PI null, có directWorkshopId) vào đúng nhóm (Phôi, xưởng của kho), không rơi nhóm "none"', async () => {
+    const db = makeDb();
+    const out = await groupStaleByQueueWorkshop(db as never, [
+      { stage: 'PHOI', productionInvoiceId: null, directWorkshopId: 1n },
+      { stage: 'PHOI', productionInvoiceId: null, directWorkshopId: 1n },
+      { stage: 'PHOI', productionInvoiceId: 20n },
+    ]);
+    const m = new Map(out.map((b) => [key(b.stage, b.workshopId), b.count]));
+    expect(m.get('PHOI:1')).toBe(2);
+    expect(m.get('PHOI:2')).toBe(1);
+    expect(m.has('PHOI:none')).toBe(false);
+  });
+
   it('staleBucketKey: <tổ>:<id xưởng | none>', () => {
     expect(staleBucketKey('SON', 2n)).toBe('SON:2');
     expect(staleBucketKey('PHOI', null)).toBe('PHOI:none');

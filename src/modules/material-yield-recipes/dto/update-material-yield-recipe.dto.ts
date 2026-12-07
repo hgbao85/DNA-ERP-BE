@@ -7,4 +7,10 @@ export class UpdateMaterialYieldRecipeDto extends PartialType(CreateMaterialYiel
   @IsOptional()
   @IsBoolean()
   isActive?: boolean;
+
+  /** Lỗi C: bật / tắt "Theo tồn chung" (chỉ Admin). true = từ giờ chốt / pat đi theo tồn chung xưởng. */
+  @ApiPropertyOptional({ description: 'Bật / tắt tồn chung (chỉ Admin)' })
+  @IsOptional()
+  @IsBoolean()
+  sharedPool?: boolean;
 }

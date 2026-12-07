@@ -90,7 +90,12 @@ export class WorkshopMoveService {
   ): Promise<() => Promise<void>> {
     const resolver = new WorkshopWarehouseResolver(tx);
     const items = await tx.purchaseProposalItem.findMany({
-      where: { proposal: { productionInvoiceId }, status: { in: OPEN_PURCHASE } },
+      // Lỗi C: dòng mua tồn chung (sharedPool) thuộc xưởng cũ, không đi theo lệnh - giữ kho nhận cũ.
+      where: {
+        proposal: { productionInvoiceId },
+        status: { in: OPEN_PURCHASE },
+        sharedPool: false,
+      },
       select: {
         id: true,
         receiveWarehouseCode: true,

@@ -116,8 +116,14 @@ export class MaterialYieldRecipeIssuesService {
     warehouseScope: string | null,
   ): Promise<PreparedMaterialYieldRecipeIssue> {
     const piId = parseBigIntId(productionInvoiceId);
-    await assertPiHasActiveFloor(this.prisma, piId, 'xuất vật tư');
     const recipe = await this.materialYieldRecipesService.findOneRowOrThrow(dto.recipeId);
+    // Lỗi C: công thức đã bật tồn chung không xuất theo lệnh - kho xuất nguyên liệu bằng dòng "Dùng chung" trên phiếu xuất.
+    if (recipe.sharedPoolSince) {
+      throw new BadRequestException(
+        `${recipe.outputMaterial.name} đã theo tồn chung - kho xuất ${recipe.inputMaterial.name} bằng dòng "Dùng chung" trên phiếu xuất`,
+      );
+    }
+    await assertPiHasActiveFloor(this.prisma, piId, 'xuất vật tư');
     const recipeBigId = parseBigIntId(dto.recipeId);
     const inputMaterial = recipe.inputMaterial;
     if (!inputMaterial.warehouse || !inputMaterial.warehouseId) {

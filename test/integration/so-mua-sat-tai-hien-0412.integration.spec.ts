@@ -33,7 +33,7 @@ import {
  *  A3 / F / R  Nhu cầu giảm sau khi đã xuất (báo "xuất vượt", không mua); nhiều SKU / 1 lệnh; Phôi xuất đúng lúc duyệt.
  *  E / L    Đối chứng XANH trước và sau sửa: nhận dở (đang về tính vào số mua), hạ dòng đã ký khi huỷ.
  *  D1       Khởi động lại giữa lượt tính của lệnh đã duyệt -> phải báo + tự chạy lại bước tạo dòng mua ngoài sắt.
- *  C1       Chốt Fi6 khai trong định mức mảnh (includeInWeaving=false) -> không có dòng mua sắt phi Fi6 (bỏ qua, chờ quyết). + đối chứng (xanh).
+ *  C1       Chốt Fi6 khai trong định mức mảnh (includeInWeaving=false) -> lỗi C 07/12: công thức bật tồn chung thì mua gộp 1 dòng sharedPool. + đối chứng (xanh).
  *
  * Công thức đúng (mỗi lệnh, loại sắt, chiều dài mua):
  *   Phải mua = max(0, Nhu cầu - Đã xuất - Đang giữ - Đang về) - Lấy thêm từ tồn tự do.
@@ -797,12 +797,21 @@ describe('Số mua sắt sai: tái hiện 04/12 (integration, real Postgres)', (
   // Lỗi C: chốt Fi6 khai trong định mức mảnh
   // ---------------------------------------------------------------------------------------------
   describe('C. Chốt Fi6 khai trong định mức mảnh', () => {
-    /** Vật tư "chốt Fi6" (ra) + công thức từ "sắt phi Fi6" (vào, 5 chốt / cây); mảnh dùng 2 chốt / mảnh; PI 10 bộ. */
-    const mkChot = async (t: string, includeInWeaving: boolean) => {
+    /**
+     * Vật tư "chốt Fi6" (ra) + công thức từ "sắt phi Fi6" (vào, 5 chốt / cây); mảnh dùng 2 chốt / mảnh; PI 10 bộ.
+     * `shared` = công thức ĐÃ BẬT tồn chung (lỗi C phần 1, 07/12/2026: chốt khai trong định mức mảnh đi theo tồn chung, không còn
+     * "bỏ qua chờ quyết"): PI gán xưởng + SKU đã duyệt (nhu cầu tồn chung chỉ tính SKU đã duyệt có xưởng).
+     */
+    const mkChot = async (t: string, includeInWeaving: boolean, shared = false) => {
       const inputId = await mkMaterial(`${t}-SATPHI`);
       const outputId = await mkMaterial(`${t}-CHOT`, 'cai');
       const recipe = await h.prisma.materialYieldRecipe.create({
-        data: { outputMaterialId: outputId, inputMaterialId: inputId, piecesPerBar: 5 },
+        data: {
+          outputMaterialId: outputId,
+          inputMaterialId: inputId,
+          piecesPerBar: 5,
+          ...(shared ? { sharedPoolSince: new Date(Date.now() - 3_600_000) } : {}),
+        },
       });
       w.ids.recipes.push(recipe.id);
       revNo += 1;
@@ -819,9 +828,15 @@ describe('Số mua sắt sai: tái hiện 04/12 (integration, real Postgres)', (
       });
       const world = await w.newInvoice({
         quantities: [10],
-        workshopId: null,
+        workshopId: shared ? w.ws.id : null,
         bomRevisionIds: [rev],
       });
+      if (shared) {
+        await h.prisma.productionInvoiceItem.updateMany({
+          where: { id: { in: world.itemIds } },
+          data: { prodApprovalStatus: 'APPROVED' },
+        });
+      }
       return { inputId, piId: world.piId };
     };
 
@@ -835,21 +850,41 @@ describe('Số mua sắt sai: tái hiện 04/12 (integration, real Postgres)', (
       };
     };
 
-    // Bật khi sửa lỗi C (chờ trả lời quản lý xưởng).
-    it.skip('C1: chốt Fi6 qtyPerPiece 2 x 10 bộ = 20 cái, includeInWeaving=false -> phải có dòng mua sắt phi Fi6 (20 / 5 = 4 cây)', async () => {
-      const c = await mkChot('C1', false);
+    const sharedFlags = async (c: { inputId: bigint }) =>
+      (await h.prisma.purchaseProposalItem.findMany({ where: { materialId: c.inputId } })).map(
+        (r) => r.sharedPool,
+      );
+
+    // Lỗi C phần 1: chốt Fi6 theo tồn chung -> dòng mua gộp 1 dòng "Mua tồn chung" = ceil(20 / 5 x 1,01) = 5 cây (hao hụt 1 %).
+    it('C1: chốt Fi6 qtyPerPiece 2 x 10 bộ = 20 cái, includeInWeaving=false, công thức ĐÃ BẬT tồn chung -> 1 dòng mua sắt phi Fi6 tồn chung = ceil(20 / 5 x 1,01) = 5 cây, không giữ chỗ', async () => {
+      const c = await mkChot('C1', false, true);
 
       await yieldPurchase.computeAndUpsertProposals(c.piId.toString());
 
-      expect(await buyLines(c)).toEqual({ soDong: 1, tongCayCanMua: 4 });
+      expect(await buyLines(c)).toEqual({ soDong: 1, tongCayCanMua: 5 });
+      expect(await sharedFlags(c)).toEqual([true]);
+      expect(
+        await h.prisma.stockReservation.count({
+          where: { materialId: c.inputId, status: ReservationStatus.ACTIVE },
+        }),
+      ).toBe(0);
     });
 
-    it('C1-đối chứng: cùng dữ liệu nhưng includeInWeaving=true -> có dòng mua (cờ này là lý do duy nhất)', async () => {
+    it('C1-đối chứng (chưa bật): cùng dữ liệu nhưng công thức CHƯA bật tồn chung và includeInWeaving=false -> 0 dòng (luồng theo lệnh vẫn bỏ qua)', async () => {
+      const c = await mkChot('C1N', false, false);
+
+      await yieldPurchase.computeAndUpsertProposals(c.piId.toString());
+
+      expect(await buyLines(c)).toEqual({ soDong: 0, tongCayCanMua: 0 });
+    });
+
+    it('C1-đối chứng: cùng dữ liệu nhưng includeInWeaving=true (chưa bật) -> có dòng mua theo lệnh = 4 cây (không hao hụt 1 %, không tồn chung)', async () => {
       const c = await mkChot('C1X', true);
 
       await yieldPurchase.computeAndUpsertProposals(c.piId.toString());
 
       expect(await buyLines(c)).toEqual({ soDong: 1, tongCayCanMua: 4 });
+      expect(await sharedFlags(c)).toEqual([false]);
     });
   });
 });

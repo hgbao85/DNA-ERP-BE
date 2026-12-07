@@ -8,6 +8,11 @@ export type StaleStage = 'PHOI' | 'HAN' | 'SON';
 export interface StaleItem {
   stage: StaleStage;
   productionInvoiceId: bigint | null;
+  /**
+   * Lỗi C (07/12/2026): đợt tồn chung của xưởng không thuộc lệnh nào (PI null) nhưng biết xưởng (kho tồn chung -> xưởng của kho).
+   * Có giá trị thì dùng thẳng làm xưởng hàng đợi, không suy từ PI.
+   */
+  directWorkshopId?: bigint | null;
 }
 
 /** Số đợt chờ quá hạn của 1 (tổ, xưởng hàng đợi); workshopId null = không suy ra được xưởng. */
@@ -54,7 +59,10 @@ export async function groupStaleByQueueWorkshop(
         : new Map<string, bigint | null>();
     for (const i of ofStage) {
       const workshopId =
-        i.productionInvoiceId != null ? (wsOf.get(i.productionInvoiceId.toString()) ?? null) : null;
+        i.directWorkshopId ??
+        (i.productionInvoiceId != null
+          ? (wsOf.get(i.productionInvoiceId.toString()) ?? null)
+          : null);
       const key = staleBucketKey(stage, workshopId);
       const b = counts.get(key);
       if (b) b.count += 1;

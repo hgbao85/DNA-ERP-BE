@@ -51,6 +51,7 @@ import { PRISMA_SERVICE, PrismaServiceType, PrismaTx } from '../../prisma/prisma
 import { MaterialYieldIssuesService } from '../material-yield-issues/material-yield-issues.service';
 import { StockLedgerService } from '../stock/stock-ledger.service';
 import { WorkshopWarehouseResolver } from '../stock/workshop-warehouse.util';
+import { postSharedPoolConsume } from './shared-pool-consume.util';
 import { SegmentStockService } from '../segment-stock/segment-stock.service';
 import {
   isSegmentStockEnabled,
@@ -442,6 +443,17 @@ export class ProductionBatchesService {
             productionInvoiceId: piItem.productionInvoiceId,
             lines: [{ pieceId: pieceBigId, qty: dto.qty }],
           });
+          // Lỗi C (07/12/2026): Hàn (hoặc Sơn với mảnh không qua Hàn) báo mảnh → tự trừ tồn chung chốt / pat của xưởng, CÙNG transaction.
+          // Không kiểm tồn (âm được); lần báo trước giờ bật công thức không trừ. QLSX đảo lần báo thì bút toán ngược (FloorReviewService.reversePiece).
+          if (piItem.productionInvoiceId != null) {
+            await postSharedPoolConsume(tx, {
+              floorReportId: report.id,
+              productionInvoiceId: piItem.productionInvoiceId,
+              stage: dto.stage,
+              lines: [{ pieceId: pieceBigId, qty: dto.qty }],
+              reportedAt: report.createdAt,
+            });
+          }
           // Pallet Sơn (24/11/2026): báo từ pallet ghi pallet Sơn xong trong cùng transaction (khoá dòng pallet SAU các khoá trên).
           if (ctx?.afterWriteInTx) {
             await ctx.afterWriteInTx(tx, { productionBatchId: batch.id, floorReportId: report.id });
@@ -1846,8 +1858,9 @@ export class ProductionBatchesService {
         productionInvoiceItem: { select: { productionInvoiceId: true } },
       },
     });
+    // Lỗi C (07/12/2026): công thức đã bật tồn chung (sharedPoolSince) không còn "theo lệnh" - bỏ khỏi kế hoạch Phôi của lệnh.
     const recipes = await this.prisma.materialYieldRecipe.findMany({
-      where: { isActive: true },
+      where: { isActive: true, sharedPoolSince: null },
       include: { outputMaterial: { select: { id: true, code: true, name: true, spec: true } } },
     });
     if (recipes.length === 0) return result;
@@ -1925,11 +1938,13 @@ export class ProductionBatchesService {
     // Mốc cập nhật gần nhất của khối vật tư (đợt KCS công đoạn cuối mới nhất của PI/recipe).
     const lastUpdatedByPi = new Map<string, Date>();
     for (const b of finalBundles) {
+      if (b.productionInvoiceId == null) continue;
       const key = piProgressKey(b.productionInvoiceId, b.recipeId);
       const prev = lastUpdatedByPi.get(key);
       if (!prev || b.submittedAt > prev) lastUpdatedByPi.set(key, b.submittedAt);
     }
     for (const b of finalBundles) {
+      if (b.productionInvoiceId == null) continue;
       const key = piProgressKey(b.productionInvoiceId, b.recipeId);
       if (b.status === PieceStepBundleStatus.AWAITING_QC) {
         awaitingByPi.set(key, (awaitingByPi.get(key) ?? 0) + b.qty);

@@ -32,6 +32,11 @@ export interface PurchaseRecomputeItem {
   /** Dòng đang nằm trong 1 đơn đặt hàng (chưa ký thì là đơn nháp - phiếu có thể đã in). 13/11/2026: luồng đơn đặt hàng không
    *  còn đặt SUBMITTED nên "phiếu đã in" phải suy từ đây, nếu không cảnh báo "cần in lại" không bao giờ hiện. */
   inSupplierOrder?: boolean;
+  /**
+   * Lỗi C (07/12/2026): dòng mua GỘP cho tồn chung (chốt, pat) - không thuộc lệnh nào. Mọi lượt tính THEO LỆNH bỏ qua dòng này
+   * (không ghi đè số, không tính là hàng đang về của lệnh, không hạ khi huỷ SKU - không áp L17); lượt tồn chung tự ghi riêng.
+   */
+  sharedPool?: boolean;
 }
 
 export interface PurchaseRecomputePlan {
@@ -78,10 +83,12 @@ export function planSignedLowering(
   signed: readonly PurchaseRecomputeItem[],
   neededQty: number,
 ): SignedLowering[] {
-  let excess = signed.reduce((s, i) => s + i.buyQty, 0) - neededQty;
+  // Dòng tồn chung đã ký không hạ khi huỷ SKU (hàng dùng chung, thừa vào tồn chung - L11; không áp L17).
+  const ownSigned = signed.filter((i) => !i.sharedPool);
+  let excess = ownSigned.reduce((s, i) => s + i.buyQty, 0) - neededQty;
   if (excess <= EPS) return [];
   const out: SignedLowering[] = [];
-  for (const it of sortItemsById(signed).reverse()) {
+  for (const it of sortItemsById(ownSigned).reverse()) {
     if (excess <= EPS) break;
     const cut = Math.min(excess, Math.max(0, it.buyQty - it.receivedQty));
     if (cut <= EPS) continue;
@@ -106,6 +113,7 @@ export function toRecomputeItem(it: {
   orderQty?: NumLike | null;
   receivedQty?: NumLike | null;
   supplierOrderId?: bigint | null;
+  sharedPool?: boolean | null;
 }): PurchaseRecomputeItem {
   return {
     id: it.id,
@@ -115,6 +123,7 @@ export function toRecomputeItem(it: {
     orderQty: it.orderQty == null ? null : num(it.orderQty),
     receivedQty: it.receivedQty == null ? 0 : num(it.receivedQty),
     inSupplierOrder: it.supplierOrderId != null,
+    ...(it.sharedPool === true ? { sharedPool: true } : {}),
   };
 }
 
@@ -166,11 +175,13 @@ export function isUnsignedStatus(status: PurchaseProposalStatus): boolean {
  *   đã nhận còn trong kho của chính PI (rà soát 14/11 MH1).
  */
 export function planPurchaseRecompute(
-  items: PurchaseRecomputeItem[],
+  allItems: PurchaseRecomputeItem[],
   newBuyQty: number,
   /** Luồng huỷ lệnh theo SKU: hạ buyQty dòng đã ký xuống nhu cầu mới (xem `planSignedLowering`). Mặc định không. */
   opts: { lowerSignedOnDrop?: boolean } = {},
 ): PurchaseRecomputePlan {
+  // Lỗi C: dòng mua tồn chung (sharedPool) không thuộc lệnh nào - lượt tính theo lệnh coi như không có chúng.
+  const items = allItems.filter((i) => !i.sharedPool);
   const plan: PurchaseRecomputePlan = {
     update: null,
     create: null,

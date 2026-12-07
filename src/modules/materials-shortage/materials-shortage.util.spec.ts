@@ -164,3 +164,35 @@ describe('computeShortage', () => {
     });
   });
 });
+
+describe('computeShortage - hàng đặt về không gắn nhu cầu (dòng mua tồn chung)', () => {
+  const dem = [
+    {
+      piId: '1',
+      lenhCode: 'L-1',
+      needDay: '2026-12-08',
+      qty: 30,
+      orderedQty: 0,
+      rankItemId: 1n,
+    },
+  ];
+  it('hàng về trước ngày cần phủ nhu cầu; hạn nhập đã tới thì vào overdueOrdered, không là cung', () => {
+    const ok = computeShortage({
+      today: TODAY,
+      horizonEnd: END,
+      onHand: 0,
+      demands: dem,
+      supplies: [{ day: '2026-12-06', qty: 30 }],
+    });
+    expect(ok.shortQty).toBe(0);
+    const late = computeShortage({
+      today: TODAY,
+      horizonEnd: END,
+      onHand: 0,
+      demands: dem,
+      supplies: [{ day: '2026-12-03', qty: 30 }],
+    });
+    expect(late.shortQty).toBe(30);
+    expect(late.overdueOrdered).toBe(30);
+  });
+});

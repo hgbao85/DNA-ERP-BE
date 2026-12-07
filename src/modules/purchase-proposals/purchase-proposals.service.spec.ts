@@ -1459,6 +1459,39 @@ describe('PurchaseProposalsService', () => {
       );
     });
 
+    it('lỗi C: dòng mua tồn chung (sharedPool) nhận hàng -> KHÔNG creditPool (không giữ cho lệnh nào), tồn vẫn tăng', async () => {
+      prisma.purchaseProposal.findUnique.mockResolvedValue(
+        proposal({
+          cuttingProposalId: null,
+          productionInvoiceId: 50n,
+          items: [
+            item({
+              status: PurchaseProposalStatus.PURCHASING,
+              materialId: 30n,
+              buyQty: decimal(8),
+              receivedQty: decimal(3),
+              sharedPool: true,
+            }),
+          ],
+        }),
+      );
+      prisma.$queryRaw.mockResolvedValue([
+        {
+          receivedQty: decimal(3),
+          receivedQtyPurchaseUnit: null,
+          status: PurchaseProposalStatus.PURCHASING,
+        },
+      ]);
+      prisma.purchaseProposalItem.update.mockResolvedValue(
+        item({ buyQty: decimal(8), receivedQty: decimal(8), quotes: [] }),
+      );
+
+      await receiveItem('300', '400', { unitRateQty: 5 }, 'user-1', 'key-1', null);
+
+      expect(stockLedgerService.postEntry).toHaveBeenCalled();
+      expect(stockReservationsService.creditPool).not.toHaveBeenCalled();
+    });
+
     it('B4 Đợt 3 / L5: không gọi creditPool() khi không có gì tăng thật (incrementQty=0, ca hiếm nhận trùng)', async () => {
       prisma.purchaseProposal.findUnique.mockResolvedValue(
         proposal({

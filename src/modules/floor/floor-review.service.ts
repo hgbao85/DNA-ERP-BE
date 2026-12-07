@@ -21,6 +21,7 @@ import { WorkshopScopeService } from '../../common/workshop-scope/workshop-scope
 import { PRISMA_SERVICE, PrismaServiceType } from '../../prisma/prisma.service';
 import { MaterialYieldRecipeProductionService } from '../material-yield-recipes/material-yield-recipe-production.service';
 import { loadMaterialYieldNeed } from '../material-yield-recipes/material-yield-need.util';
+import { reverseSharedPoolConsume } from '../production-batches/shared-pool-consume.util';
 import { ProductionBatchesService } from '../production-batches/production-batches.service';
 import { ProductionBatchPlanItemResponseDto } from '../production-batches/dto/production-batch-plan-item-response.dto';
 import { PhoiProgressItemResponseDto } from '../steel-issues/dto/phoi-progress-response.dto';
@@ -276,6 +277,10 @@ export class FloorReviewService {
           include: {
             reportedBy: USER_NAME,
             productionInvoice: { select: { id: true, code: true } },
+            // Lỗi C (07/12/2026): đợt tồn chung của xưởng không gắn PI - hiện theo kho tồn chung + xưởng của kho.
+            warehouse: {
+              select: { id: true, workshopId: true, workshop: { select: { name: true } } },
+            },
             recipe: {
               select: { outputMaterial: { select: { id: true, code: true, name: true } } },
             },
@@ -311,6 +316,8 @@ export class FloorReviewService {
       MfgStage.PHOI,
       allYieldBatches,
       (r) => r.productionInvoiceId,
+      // Đợt tồn chung (PI null): lọc theo xưởng của kho tồn chung; đợt theo lệnh vẫn lọc theo PI.
+      (r) => (r.productionInvoiceId == null ? r.warehouse?.workshopId : null),
     );
 
     // PI còn SKU đang chạy (QLSX đã Bắt đầu, chưa Kết thúc / Tạm dừng) + SKU của PI có nhóm công đoạn phụ (để biết PI 1 SKU / nhiều SKU).
@@ -336,7 +343,9 @@ export class FloorReviewService {
       ...productionBatches,
       ...pieceStepBatches,
     ]);
-    const yieldNeed = await this.loadYieldNeed(yieldBatches.map((r) => r.productionInvoiceId));
+    const yieldNeed = await this.loadYieldNeed(
+      yieldBatches.flatMap((r) => (r.productionInvoiceId != null ? [r.productionInvoiceId] : [])),
+    );
 
     // Công đoạn phụ gom theo (PI, loại sắt, công đoạn, SKU, NGƯỜI BÁO) - đúng phạm vi submitStepBundle() khi truyền worker:
     // mỗi công nhân 1 đợt riêng để KCS chấm đạt/lỗi biết của ai (mục 20.5/26). Dòng cũ chưa gắn SKU của PI 1 SKU gộp vào
@@ -607,16 +616,26 @@ export class FloorReviewService {
     });
   }
 
-  /** Chân nhôm: nhóm công đoạn chưa chốt, gom theo (PI, công thức, công đoạn). Không có sổ báo nên không hủy được. */
+  /**
+   * Chân nhôm / chốt / pat: nhóm công đoạn chưa chốt, gom theo (PI, công thức, công đoạn); đợt TỒN CHUNG của xưởng (lỗi C 07/12/2026,
+   * PI null) gom theo (kho tồn chung, công thức, công đoạn) và trả `productionInvoiceId: null` + `warehouseId` + `workshop`.
+   * Không có sổ báo nên không hủy được.
+   */
   private mapMaterialYieldGroups(
     rows: {
-      productionInvoiceId: bigint;
+      productionInvoiceId: bigint | null;
+      warehouseId: bigint | null;
+      warehouse: {
+        id: bigint;
+        workshopId: bigint | null;
+        workshop: { name: string } | null;
+      } | null;
       recipeId: bigint;
       step: ProcessStep;
       qty: number;
       reportedAt: Date;
       reportedBy: { firstName: string; lastName: string; username: string } | null;
-      productionInvoice: { id: bigint; code: string };
+      productionInvoice: { id: bigint; code: string } | null;
       recipe: { outputMaterial: { id: bigint; code: string; name: string } };
     }[],
     need: Awaited<ReturnType<FloorReviewService['loadYieldNeed']>>,
@@ -627,7 +646,10 @@ export class FloorReviewService {
       { row: (typeof rows)[number]; qty: number; waitingSince: Date; workers: Set<string> }
     >();
     for (const r of rows) {
-      const key = `${r.productionInvoiceId}:${r.recipeId}:${r.step}`;
+      const key =
+        r.productionInvoiceId == null
+          ? `pool${r.warehouseId}:${r.recipeId}:${r.step}`
+          : `${r.productionInvoiceId}:${r.recipeId}:${r.step}`;
       let g = groups.get(key);
       if (!g) {
         g = { row: r, qty: 0, waitingSince: r.reportedAt, workers: new Set() };
@@ -640,12 +662,24 @@ export class FloorReviewService {
     }
     return [...groups.values()].map((g) => {
       const r = g.row;
-      const n = need.get(`${r.productionInvoiceId}:${r.recipeId}:${r.step}`);
+      const isPool = r.productionInvoiceId == null;
+      const n = isPool ? undefined : need.get(`${r.productionInvoiceId}:${r.recipeId}:${r.step}`);
       const required = n?.required ?? 0;
       const done = Math.max(0, n?.counted ?? 0);
-      const piActive = activePis.has(r.productionInvoiceId.toString());
+      // Đợt tồn chung không thuộc lệnh nào nên không có "lệnh dừng": luôn chấm được.
+      const piActive = isPool || activePis.has(String(r.productionInvoiceId));
       return {
-        productionInvoiceId: r.productionInvoiceId.toString(),
+        productionInvoiceId:
+          r.productionInvoiceId != null ? r.productionInvoiceId.toString() : null,
+        /** Đợt tồn chung: kho tồn chung + xưởng (null với đợt theo lệnh). */
+        warehouseId: isPool && r.warehouseId != null ? r.warehouseId.toString() : null,
+        workshop:
+          isPool && r.warehouse?.workshopId != null
+            ? {
+                workshopId: r.warehouse.workshopId.toString(),
+                name: r.warehouse.workshop?.name ?? '',
+              }
+            : null,
         recipeId: r.recipeId.toString(),
         pi: this.piOf(r.productionInvoice),
         piActive,
@@ -949,16 +983,37 @@ export class FloorReviewService {
     );
   }
 
+  /**
+   * KCS chốt nhóm chân nhôm / chốt / pat. Nhóm theo lệnh: gửi `productionInvoiceId`. Nhóm TỒN CHUNG của xưởng (lỗi C 07/12/2026):
+   * không gửi `productionInvoiceId`, gửi `warehouseId` (kho tồn chung của nhóm, lấy từ danh sách đợt đang mở).
+   */
   async closeMaterialYieldGroup(
-    dto: { productionInvoiceId: string; recipeId: string; step: ProcessStep },
+    dto: {
+      productionInvoiceId?: string | null;
+      warehouseId?: string | null;
+      recipeId: string;
+      step: ProcessStep;
+    },
     actorId: string,
   ) {
-    return this.materialYieldProduction.submitStep(
-      dto.productionInvoiceId,
+    if (dto.productionInvoiceId) {
+      return this.materialYieldProduction.submitStep(
+        dto.productionInvoiceId,
+        { recipeId: dto.recipeId, step: dto.step },
+        actorId,
+        MfgStage.PHOI,
+        { notifyKcs: false, gateLabel: KCS_CLOSE_GATE_LABEL },
+      );
+    }
+    if (!dto.warehouseId) {
+      throw new BadRequestException('Thiếu lệnh hoặc kho tồn chung của nhóm cần chốt');
+    }
+    return this.materialYieldProduction.submitSharedPoolStepByWarehouse(
+      parseBigIntId(dto.warehouseId),
       { recipeId: dto.recipeId, step: dto.step },
       actorId,
       MfgStage.PHOI,
-      { notifyKcs: false, gateLabel: KCS_CLOSE_GATE_LABEL },
+      { notifyKcs: false },
     );
   }
 
@@ -1103,7 +1158,19 @@ export class FloorReviewService {
       if (fresh.status !== ProductionBatchStatus.OPEN) {
         throw new ConflictException(REVERSE_AFTER_CLOSE_MESSAGE);
       }
-      await writeFloorReport(tx, { ...reversal, productionBatchId: batch.id });
+      const reversalReport = await writeFloorReport(tx, {
+        ...reversal,
+        productionBatchId: batch.id,
+      });
+      // Lỗi C (07/12/2026): lần báo đã trừ tồn chung chốt / pat thì cộng lại đúng số đó (bút toán ngược, CÙNG transaction). Lần báo
+      // không có bút toán trừ (trước giờ bật, Sơn của mảnh qua Hàn...) thì không làm gì.
+      // (writeFloorReport luôn trả dòng sổ vừa ghi; kiểm `reversalReport` chỉ để test dựng sổ giả không trả gì vẫn chạy.)
+      if (reversal.reversalOfId != null && reversalReport) {
+        await reverseSharedPoolConsume(tx, {
+          floorReportId: reversal.reversalOfId,
+          reversalReportId: reversalReport.id,
+        });
+      }
       const left = Math.max(fresh.reportedQty - qty, 0);
       if (left === 0) await tx.productionBatch.delete({ where: { id: batch.id } });
       else

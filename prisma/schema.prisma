@@ -511,7 +511,7 @@ model SystemConfig {
 
   // Phần A – Đợt 4 (YC6): màn "Vật tư cần về"
   /// N: vật tư được về sớm nhất N ngày trước hạn chót (khoảng "hôm nay" = [hạn chót − N, hạn chót]). Mặc định 4; Admin sửa 0-30.
-  materialEarliestArrivalDays Int @default(4)
+  materialEarliestArrivalDays         Int @default(4)
   /// Như trên nhưng cho vật tư còn lại (đóng gói…): được về từ trước ngày bắt đầu Đóng gói 7 ngày = hạn chót − 6. Mặc định 6; Admin sửa 0-30.
   finishedMaterialEarliestArrivalDays Int @default(6)
 
@@ -870,6 +870,8 @@ model Warehouse {
   pallets                       Pallet[]
   workstations                  Workstation[]
   locations                     WarehouseLocation[]
+  materialYieldStepBatches      MaterialYieldStepBatch[]
+  materialYieldStepBundles      MaterialYieldStepBundle[]
 
   @@unique([workshopId, kind])
   @@map("warehouses")
@@ -2898,6 +2900,9 @@ model PurchaseProposalItem {
   /// buyQty vô nghĩa nếu không kèm chiều dài, người mua sẽ đặt nhầm cây chuẩn). null cho nhánh
   /// kiểm tra vật tư (InspectionKhoResultItem) - vật tư đó không có khái niệm "chiều dài cây".
   stockLengthMm           Int?
+  /// Lỗi C (07/12/2026): dòng mua GỘP cho tồn chung chốt / pat (sắt phi, la tấm) - không giữ cho lệnh nào (nhận hàng không
+  /// creditPool); các lượt tính mua theo lệnh bỏ qua dòng này.
+  sharedPool              Boolean  @default(false)
   /// Quy cách riêng của dòng mua (2026-10-23) - CHỈ nệm: sao chép từ BomAccessoryItem.spec để cùng 1 loại nệm khác
   /// quy cách giữa các SKU trong 1 PI ra các dòng mua RIÊNG. null = dùng Material.spec. Tồn kho/nhận hàng vẫn theo
   /// vật tư (không tách theo quy cách).
@@ -3266,6 +3271,9 @@ enum StockLedgerRefType {
   /// Giao nhận giữa tổ (24/11/2026): mảnh đã hàn từ kho Hàn sang kho Sơn khi xác nhận phiếu XK dòng FRAME_HANDOVER.
   /// refId = IssueSlipLine.id.
   FRAME_HANDOVER
+  /// Lỗi C (07/12/2026): Hàn báo mảnh tự trừ chốt / pat khỏi TỒN CHUNG của xưởng theo định mức (không kiểm tồn, âm được).
+  /// Nguồn kho tồn chung -> đích kho ảo PRODUCTION; QLSX đảo lần báo thì ghi chiều ngược. refId = FloorReport.id.
+  SHARED_POOL_CONSUME
 }
 
 enum TransferStatus {
@@ -4900,6 +4908,9 @@ model MaterialYieldRecipe {
   piecesPerBar     Int
   processSteps     ProcessStep[] @default([])
   isActive         Boolean       @default(true)
+  /// Lỗi C (07/12/2026): NULL = vật tư ra theo lệnh (như cũ, vd chân nhôm); có giờ = chốt / pat theo TỒN CHUNG từ giờ đó
+  /// (không giữ / xuất theo lệnh; Phôi báo cắt vào tồn xưởng, Hàn báo mảnh tự trừ). Admin bật ở Công thức quy đổi.
+  sharedPoolSince  DateTime?
   createdAt        DateTime      @default(now())
   updatedAt        DateTime      @updatedAt
 
@@ -4917,7 +4928,10 @@ model MaterialYieldRecipe {
 /// StepBatch bên Sắt, scope theo PI + vật tư - xem comment StepBundle).
 model MaterialYieldStepBatch {
   id                        BigInt      @id @default(autoincrement())
-  productionInvoiceId       BigInt
+  /// Lỗi C (07/12/2026): NULL khi công thức theo tồn chung (báo theo xưởng, `warehouseId` có giá trị). DB có CHECK: đúng 1 trong 2.
+  productionInvoiceId       BigInt?
+  /// Lỗi C: kho tồn chung của xưởng (chỉ có khi `productionInvoiceId` NULL).
+  warehouseId               BigInt?
   recipeId                  BigInt
   step                      ProcessStep
   qty                       Int
@@ -4927,12 +4941,14 @@ model MaterialYieldStepBatch {
   reportedAt                DateTime    @default(now())
   reportedById              String
 
-  productionInvoice       ProductionInvoice        @relation(fields: [productionInvoiceId], references: [id])
+  productionInvoice       ProductionInvoice?       @relation(fields: [productionInvoiceId], references: [id], onDelete: Restrict)
+  warehouse               Warehouse?               @relation(fields: [warehouseId], references: [id], onDelete: Restrict)
   recipe                  MaterialYieldRecipe      @relation(fields: [recipeId], references: [id])
   materialYieldStepBundle MaterialYieldStepBundle? @relation(fields: [materialYieldStepBundleId], references: [id])
   reportedBy              User                     @relation("MaterialYieldStepBatchReportedBy", fields: [reportedById], references: [id])
 
   @@index([productionInvoiceId, recipeId, step])
+  @@index([warehouseId, recipeId, step])
   @@index([materialYieldStepBundleId])
   @@map("material_yield_step_batches")
 }
@@ -4942,7 +4958,10 @@ model MaterialYieldStepBatch {
 /// recipeId, step) thành 1 bundle rồi gửi KCS qua QcReview.materialYieldStepBundleId.
 model MaterialYieldStepBundle {
   id                  BigInt                @id @default(autoincrement())
-  productionInvoiceId BigInt
+  /// Lỗi C (07/12/2026): NULL khi công thức theo tồn chung (`warehouseId` có giá trị). DB có CHECK: đúng 1 trong 2.
+  productionInvoiceId BigInt?
+  /// Lỗi C: kho tồn chung của xưởng (chỉ có khi `productionInvoiceId` NULL).
+  warehouseId         BigInt?
   recipeId            BigInt
   step                ProcessStep
   qty                 Int
@@ -4950,13 +4969,15 @@ model MaterialYieldStepBundle {
   submittedAt         DateTime              @default(now())
   submittedById       String
 
-  productionInvoice ProductionInvoice        @relation(fields: [productionInvoiceId], references: [id])
+  productionInvoice ProductionInvoice?       @relation(fields: [productionInvoiceId], references: [id], onDelete: Restrict)
+  warehouse         Warehouse?               @relation(fields: [warehouseId], references: [id], onDelete: Restrict)
   recipe            MaterialYieldRecipe      @relation(fields: [recipeId], references: [id])
   submittedBy       User                     @relation("MaterialYieldStepBundleSubmittedBy", fields: [submittedById], references: [id])
   batches           MaterialYieldStepBatch[]
   qcReviews         QcReview[]
 
   @@index([productionInvoiceId, recipeId, step])
+  @@index([warehouseId, recipeId, step])
   @@index([status])
   @@map("material_yield_step_bundles")
 }

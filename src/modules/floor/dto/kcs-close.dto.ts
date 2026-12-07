@@ -52,11 +52,20 @@ export class KcsClosePieceStepGroupDto {
   step!: ProcessStep;
 }
 
-/** POST /floor/kcs/material-yield-groups/close - chân nhôm: gom theo (PI, công thức, công đoạn). */
+/**
+ * POST /floor/kcs/material-yield-groups/close - chân nhôm: gom theo (PI, công thức, công đoạn). Lỗi C (07/12/2026): nhóm tồn chung
+ * của xưởng (chốt / pat) không có PI - gửi `warehouseId` (kho tồn chung của nhóm) thay cho `productionInvoiceId`.
+ */
 export class KcsCloseMaterialYieldGroupDto {
-  @ApiProperty()
+  @ApiPropertyOptional({ nullable: true, type: String })
+  @IsOptional()
   @IsString()
-  productionInvoiceId!: string;
+  productionInvoiceId?: string | null;
+
+  @ApiPropertyOptional({ nullable: true, type: String })
+  @IsOptional()
+  @IsString()
+  warehouseId?: string | null;
 
   @ApiProperty()
   @IsString()

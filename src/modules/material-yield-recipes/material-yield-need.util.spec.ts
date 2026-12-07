@@ -81,7 +81,7 @@ describe('loadMaterialYieldNeed (P1, 18/11/2026)', () => {
     await run([5n]);
 
     expect(db.materialYieldRecipe.findMany).toHaveBeenCalledWith(
-      expect.objectContaining({ where: { isActive: true } }),
+      expect.objectContaining({ where: { isActive: true, sharedPoolSince: null } }),
     );
     expect(db.pieceMaterialItem.findMany).toHaveBeenCalledWith(
       expect.objectContaining({

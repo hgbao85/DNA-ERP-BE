@@ -35,6 +35,7 @@ import { paginate } from '../../common/utils/paginate.util';
 import { PRISMA_SERVICE, PrismaServiceType } from '../../prisma/prisma.service';
 import { MaterialYieldRecipeProductionService } from '../material-yield-recipes/material-yield-recipe-production.service';
 import { ProductionBatchesService } from '../production-batches/production-batches.service';
+import { restoreSharedPoolForShortage } from '../production-batches/shared-pool-consume.util';
 import { SegmentProductionService } from '../segment-stock/segment-production.service';
 import { SteelIssuesService } from '../steel-issues/steel-issues.service';
 import { CloudinaryService } from '../uploads/cloudinary.service';
@@ -1130,7 +1131,7 @@ export class QcReviewsService {
           reviewedById,
         );
 
-        return tx.qcReview.create({
+        const review = await tx.qcReview.create({
           data: {
             productionBatchId: batch.id,
             failedQty: dto.failedQty,
@@ -1142,6 +1143,14 @@ export class QcReviewsService {
           },
           include: QC_REVIEW_INCLUDE,
         });
+        // Lỗi C: phần THIẾU (mảnh chưa làm) trả lại tồn chung chốt / pat đã trừ lúc báo; phần LỖI thì không (chốt đã hàn vào).
+        await restoreSharedPoolForShortage(tx, {
+          productionBatchId: batch.id,
+          qcReviewId: review.id,
+          shortQty,
+          reviewedById,
+        });
+        return review;
       },
       { timeout: QC_TX_TIMEOUT_MS },
     );
@@ -1327,7 +1336,10 @@ export class QcReviewsService {
         `Đợt gửi KCS ${materialYieldStepBundleId} đang ở trạng thái ${String(bundle.status)} - chỉ AWAITING_QC mới duyệt được`,
       );
     }
-    await assertPiHasActiveFloor(this.prisma, bundle.productionInvoiceId, 'duyệt KCS công đoạn');
+    // Lỗi C (07/12/2026): đợt tồn chung của xưởng (productionInvoiceId null) không thuộc lệnh nào nên không có cổng lệnh dừng.
+    if (bundle.productionInvoiceId != null) {
+      await assertPiHasActiveFloor(this.prisma, bundle.productionInvoiceId, 'duyệt KCS công đoạn');
+    }
 
     const shortQty = dto.shortQty ?? 0;
     if (dto.failedQty + shortQty > bundle.qty) {
@@ -1377,7 +1389,7 @@ export class QcReviewsService {
       materialYieldStepBundleId,
       'QC_RECORDED',
       reviewedById,
-      bundle.productionInvoiceId,
+      bundle.productionInvoiceId ?? undefined,
     );
     try {
       await this.notifications.resolve({
@@ -1390,20 +1402,37 @@ export class QcReviewsService {
         `Failed to resolve MATERIAL_YIELD_STEP_BUNDLE_TO_KCS (bundle ${materialYieldStepBundleId}): ${(error as Error).message}`,
       );
     }
-    await this.notifyQcResultForPi(
-      bundle.productionInvoiceId,
-      dto.failedQty,
-      BUSINESS_ROLES.PHOI_STAFF,
-      {
-        ...this.withShortText(dto.failedQty, shortQty, 'cái'),
-        stageLabel: 'Phôi',
-        itemLabel: `vật tư TP ${bundle.recipe.outputMaterial.name} (${processStepLabel(bundle.step)})`,
-        stageKey: 'PHOI',
-        itemKey: `recipe${bundle.recipeId}:${bundle.step}`,
-        passedQty: bundle.qty - dto.failedQty - shortQty,
-        shortQty,
-      },
-    );
+    const yieldResultOpts: QcResultOptions = {
+      ...this.withShortText(dto.failedQty, shortQty, 'cái'),
+      stageLabel: 'Phôi',
+      itemLabel: `vật tư TP ${bundle.recipe.outputMaterial.name} (${processStepLabel(bundle.step)})`,
+      stageKey: 'PHOI',
+      itemKey: `recipe${bundle.recipeId}:${bundle.step}`,
+      passedQty: bundle.qty - dto.failedQty - shortQty,
+      shortQty,
+    };
+    if (bundle.productionInvoiceId != null) {
+      await this.notifyQcResultForPi(
+        bundle.productionInvoiceId,
+        dto.failedQty,
+        BUSINESS_ROLES.PHOI_STAFF,
+        yieldResultOpts,
+      );
+    } else {
+      // Đợt tồn chung: không có mã lệnh - tin ghi "Tồn chung <xưởng>", người nhận lọc theo xưởng của kho tồn chung.
+      const wsName = bundle.warehouse?.workshop?.name;
+      await this.notifyQcResult(
+        `Tồn chung ${wsName ? `Xưởng ${wsName.replace(/^xưởng\s+/i, '')}` : 'xưởng'}`,
+        dto.failedQty,
+        BUSINESS_ROLES.PHOI_STAFF,
+        {
+          ...yieldResultOpts,
+          ...(bundle.warehouse?.workshopId != null
+            ? { workshopId: bundle.warehouse.workshopId.toString() }
+            : {}),
+        },
+      );
+    }
     return this.toResponseDto(created);
   }
 

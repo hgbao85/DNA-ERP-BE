@@ -15,6 +15,8 @@ export class MaterialYieldRecipeResponseDto {
   @Expose() @ApiProperty() piecesPerBar!: number;
   @Expose() @ApiProperty({ enum: PROCESS_STEPS, isArray: true }) processSteps!: ProcessStep[];
   @Expose() @ApiProperty() isActive!: boolean;
+  /** Lỗi C: giờ bật "Theo tồn chung" (ISO); null = theo lệnh như cũ. */
+  @Expose() @ApiProperty({ type: String, nullable: true }) sharedPoolSince!: string | null;
   @Expose() @ApiProperty() createdAt!: Date;
   @Expose() @ApiProperty() updatedAt!: Date;
 

@@ -1495,6 +1495,7 @@ export class SkusService {
       }
     }
     const materialsById = await this.fetchMaterialsOrThrow(tx, materialRefs);
+    await this.assertNoWeavingTickOnSharedPool(tx, mfgProductId, pieces, materialsById);
     const pieceIds = await this.resolveOrCreatePieces(
       tx,
       mfgProductId,
@@ -1639,6 +1640,40 @@ export class SkusService {
       pieceMaterialRows.map((r) => r.photoUrl).filter((u): u is string => !!u),
     );
     return { orphanedPhotoUrls: oldPhotoUrls.filter((u) => !newPhotoUrls.has(u)) };
+  }
+
+  /**
+   * Lỗi C (07/12/2026): vật tư ra đã bật "Theo tồn chung" (chốt, pat) KHÔNG được tick "đi kèm đan" - 2 luồng (theo lệnh / tồn
+   * chung) không trộn trên cùng 1 vật tư. Chỉ kiểm khi có dòng Vật tư thành phẩm tick (đường thường không tốn truy vấn).
+   */
+  private async assertNoWeavingTickOnSharedPool(
+    tx: PrismaTx,
+    mfgProductId: bigint,
+    pieces: QuotaPieceDto[],
+    materialsById: Map<string, { code: string }>,
+  ): Promise<void> {
+    const tickedIds = new Set<bigint>();
+    for (const p of pieces) {
+      for (const line of p.materialLines ?? []) {
+        if (line.group === 'FINISHED_COMPONENT' && line.includeInWeaving === true) {
+          tickedIds.add(parseBigIntId(line.materialId));
+        }
+      }
+    }
+    if (tickedIds.size === 0) return;
+    const shared = await tx.materialYieldRecipe.findMany({
+      where: { outputMaterialId: { in: [...tickedIds] }, sharedPoolSince: { not: null } },
+      select: { outputMaterialId: true },
+    });
+    if (shared.length === 0) return;
+    const product = await tx.mfgProduct.findUnique({
+      where: { id: mfgProductId },
+      select: { factoryCode: true },
+    });
+    const code = materialsById.get(shared[0].outputMaterialId.toString())?.code ?? '';
+    throw new BadRequestException(
+      `${code} đã theo tồn chung - không tick "đi kèm đan" được (SKU ${product?.factoryCode ?? mfgProductId})`,
+    );
   }
 
   /** Mảnh "có đan" = có ÍT NHẤT 1 dòng vật tư nhóm Dây (WIRE) VÀ ÍT NHẤT 1 dòng nhóm Đinh (NAIL)

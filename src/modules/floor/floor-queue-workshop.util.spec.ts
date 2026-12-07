@@ -1,5 +1,6 @@
 import { MfgStage } from '../../generated/prisma/client';
 import {
+  filterByQueueWorkshop,
   loadDefaultWorkshopId,
   queueWorkshopIdOfPi,
   queueWorkshopIdsOfPis,
@@ -72,5 +73,41 @@ describe('floor-queue-workshop.util', () => {
   it('queueWorkshopIdOfPi', async () => {
     const db = makeDb({ items: [{ productionInvoiceId: 10n, workshopId: PHUOC_AN }] });
     expect(await queueWorkshopIdOfPi(db, MfgStage.SON, 10n)).toBe(PHU_AN);
+  });
+
+  describe('filterByQueueWorkshop - đợt tồn chung (lỗi C, không gắn PI, có xưởng của kho)', () => {
+    type Row = { id: string; pi: bigint | null; directWorkshopId?: bigint | null };
+    const db = () => makeDb({ items: [{ productionInvoiceId: 10n, workshopId: PHUOC_AN }] });
+
+    it('dòng có directWorkshopId: chỉ giữ khi đúng xưởng, KHÔNG như dòng không PI "ai cũng thấy"', async () => {
+      const rows: Row[] = [
+        { id: 'pool-pa', pi: null, directWorkshopId: PHU_AN },
+        { id: 'pool-wa', pi: null, directWorkshopId: PHUOC_AN },
+        { id: 'order-wa', pi: 10n },
+        { id: 'no-ws', pi: null },
+      ];
+      const kept = await filterByQueueWorkshop(db(), PHUOC_AN, MfgStage.PHOI, rows, (r) => r.pi);
+      expect(kept.map((r) => r.id)).toEqual(['pool-wa', 'order-wa', 'no-ws']);
+    });
+
+    it('người không gắn xưởng (workshopId null): không lọc', async () => {
+      const rows: Row[] = [{ id: 'pool-pa', pi: null, directWorkshopId: PHU_AN }];
+      expect(await filterByQueueWorkshop(db(), null, MfgStage.PHOI, rows, (r) => r.pi)).toEqual(
+        rows,
+      );
+    });
+
+    it('nhận hàm directWorkshopIdOf riêng (dòng thô chưa có directWorkshopId)', async () => {
+      const rows = [{ id: 'a', pi: null as bigint | null, ws: PHU_AN }];
+      const kept = await filterByQueueWorkshop(
+        db(),
+        PHUOC_AN,
+        MfgStage.PHOI,
+        rows,
+        (r) => r.pi,
+        (r) => r.ws,
+      );
+      expect(kept).toEqual([]);
+    });
   });
 });

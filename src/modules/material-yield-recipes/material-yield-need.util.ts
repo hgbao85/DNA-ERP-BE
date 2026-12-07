@@ -23,6 +23,7 @@ export function materialYieldNeedKey(
  * `required` với ProductionBatchesService.getMaterialYieldPlanBatch (Σ theo mọi SKU của PI, công thức đang bật, chỉ dòng
  * định mức "tính vào đan"): dùng cho số cần ghi log báo vượt (recordStepBatch, không chặn - quyết định 19/11) và cho nhóm chân nhôm ở màn KCS.
  * Công thức không có dòng định mức nào ở PI -> required = 0 (người gọi hiểu là "không cần theo định mức").
+ * Công thức đã bật tồn chung (lỗi C, sharedPoolSince có giờ) bị bỏ: nhu cầu của nó tính theo xưởng (shared-pool-demand.util), không theo PI.
  * Chỉ đọc; `db` là tx khi gọi trong khoá.
  */
 export async function loadMaterialYieldNeed(
@@ -44,8 +45,9 @@ export async function loadMaterialYieldNeed(
         productionInvoiceItem: { select: { productionInvoiceId: true } },
       },
     }),
+    // Lỗi C (07/12/2026): công thức đã bật tồn chung (sharedPoolSince) không còn "theo lệnh" - bỏ khỏi số cần của PI.
     db.materialYieldRecipe.findMany({
-      where: { isActive: true },
+      where: { isActive: true, sharedPoolSince: null },
       select: { id: true, outputMaterialId: true, processSteps: true },
     }),
   ]);
@@ -104,6 +106,8 @@ export async function loadMaterialYieldNeed(
   ]);
   const reportedByKey = new Map<string, number>();
   for (const r of batchRows) {
+    // Đợt tồn chung (PI NULL) không thuộc PI nào - lọc ở where đã loại, kiểm lại cho kiểu.
+    if (r.productionInvoiceId == null) continue;
     reportedByKey.set(
       materialYieldNeedKey(r.productionInvoiceId, r.recipeId, r.step),
       r._sum.qty ?? 0,
@@ -112,7 +116,7 @@ export async function loadMaterialYieldNeed(
   const notPassedByKey = new Map<string, number>();
   for (const r of reviewRows) {
     const b = r.materialYieldStepBundle;
-    if (!b) continue;
+    if (!b || b.productionInvoiceId == null) continue;
     const key = materialYieldNeedKey(b.productionInvoiceId, b.recipeId, b.step);
     notPassedByKey.set(key, (notPassedByKey.get(key) ?? 0) + r.failedQty + r.shortQty);
   }

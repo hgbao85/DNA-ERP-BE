@@ -43,6 +43,11 @@ const FINISHED_PI_CTE = Prisma.sql`finished_pi AS (
   WHERE i."productionInvoiceId" IS NOT NULL
   GROUP BY 1 HAVING bool_and(o."floorStage" = 'FINISHED'))`;
 
+/** Vật tư (cột `materialRef`) là vật tư RA của công thức đã bật tồn chung (chốt / pat) - tồn âm của nó là cảnh báo, không phải lỗi. */
+const SHARED_POOL_OUTPUT_RECIPE = (materialRef: string) =>
+  Prisma.sql`SELECT 1 FROM material_yield_recipes ytc
+    WHERE ytc."outputMaterialId" = ${Prisma.raw(materialRef)} AND ytc."isActive" AND ytc."sharedPoolSince" IS NOT NULL`;
+
 export const DATA_HEALTH_CHECKS: DataHealthCheck[] = [
   {
     code: 'STOCK_LEDGER_MISMATCH',
@@ -107,7 +112,91 @@ export const DATA_HEALTH_CHECKS: DataHealthCheck[] = [
       JOIN warehouses w ON w.id = sq."warehouseId"
       JOIN materials m ON m.id = sq."materialId"
       WHERE NOT w."isVirtual" AND sq.qty < 0 AND ${MATERIAL_ROW}
+        AND NOT EXISTS (${SHARED_POOL_OUTPUT_RECIPE('sq."materialId"')})
       ORDER BY w.code, m.code
+      LIMIT ${ROW_LIMIT}`,
+  },
+  {
+    // Lỗi C (R7, AC18): Hàn báo mảnh tự trừ tồn chung, không chặn - tồn chung chốt / pat âm là cảnh báo, không phải lỗi dữ liệu.
+    code: 'SHARED_POOL_NEGATIVE_STOCK',
+    title: 'Tồn chung âm — kho đếm lại',
+    severity: 'LOW',
+    description:
+      'Chốt / pat theo tồn chung đang có tồn nhỏ hơn 0: Hàn đã báo nhiều mảnh hơn số Phôi đã cắt vào kho (hoặc kho chưa đếm đầu kỳ). Hàn báo mảnh tự trừ tồn chung và không bị chặn nên số âm có thể là bình thường tạm thời.',
+    hint: 'Kho đếm lại chốt / pat ở xưởng đó rồi nhập điều chỉnh; hoặc kiểm Phôi đã báo cắt đủ chưa.',
+    columns: [
+      { key: 'kho', label: 'Kho' },
+      { key: 'vat_tu', label: 'Vật tư' },
+      { key: 'ten', label: 'Tên' },
+      { key: 'ton_kho', label: 'Tồn' },
+    ],
+    sql: Prisma.sql`
+      SELECT concat('wh:', w.id, '|mat:', m.id) AS entity_key,
+        w.code AS kho, m.code AS vat_tu, m.name AS ten, SUM(sq.qty) AS ton_kho
+      FROM stock_quant sq
+      JOIN warehouses w ON w.id = sq."warehouseId"
+      JOIN materials m ON m.id = sq."materialId"
+      WHERE NOT w."isVirtual" AND ${MATERIAL_ROW}
+        AND EXISTS (${SHARED_POOL_OUTPUT_RECIPE('sq."materialId"')})
+      GROUP BY w.id, w.code, m.id, m.code, m.name
+      HAVING SUM(sq.qty) < 0
+      ORDER BY w.code, m.code
+      LIMIT ${ROW_LIMIT}`,
+  },
+  {
+    // Lỗi C (AC10): kiểu (i) pat cắt từ la tấm theo lệnh (piece_material_yield) cùng lúc kiểu (ii) pat tồn chung (piece_material_item)
+    // trên cùng bản định mức, cùng nguyên liệu - có thể khai trùng 1 pat 2 lần.
+    code: 'PAT_TWO_KINDS',
+    title: 'SKU khai pat 2 kiểu — soát trùng',
+    severity: 'MEDIUM',
+    description:
+      'Bản định mức đang dùng của SKU vừa có mảnh pat cắt từ nguyên liệu theo lệnh (mua + giữ theo lệnh) vừa có dòng pat theo tồn chung dùng chung nguyên liệu đó - có thể 1 pat bị tính 2 lần.',
+    hint: 'Mở định mức SKU: giữ một cách khai (theo lệnh HOẶC tồn chung) cho mỗi loại pat.',
+    columns: [
+      { key: 'sku', label: 'SKU' },
+      { key: 'ten', label: 'Tên' },
+      { key: 'pat', label: 'Pat tồn chung' },
+      { key: 'nguyen_lieu', label: 'Nguyên liệu' },
+    ],
+    sql: Prisma.sql`
+      SELECT DISTINCT concat('rev:', br.id, '|rcp:', r.id) AS entity_key,
+        mp."factoryCode" AS sku, mp.name AS ten, mo.code AS pat, mi.code AS nguyen_lieu
+      FROM material_yield_recipes r
+      JOIN piece_material_item pmi ON pmi."materialId" = r."outputMaterialId"
+      JOIN bom_revision br ON br.id = pmi."bomRevisionId" AND br.status = 'ACTIVE'
+      JOIN piece_material_yield pmy ON pmy."bomRevisionId" = br.id AND pmy."materialId" = r."inputMaterialId"
+      JOIN mfg_products mp ON mp.id = br."mfgProductId"
+      JOIN materials mo ON mo.id = r."outputMaterialId"
+      JOIN materials mi ON mi.id = r."inputMaterialId"
+      WHERE r."isActive" AND r."sharedPoolSince" IS NOT NULL
+      ORDER BY 2, 4
+      LIMIT ${ROW_LIMIT}`,
+  },
+  {
+    // Lỗi C (R7, D3): mảnh có dòng chốt / pat tồn chung mà không qua Hàn lẫn Sơn thì không có lần báo nào trừ tồn chung.
+    code: 'SHARED_POOL_PIECE_NO_CONSUME_STAGE',
+    title: 'Mảnh có chốt / pat tồn chung nhưng không qua Hàn lẫn Sơn',
+    severity: 'MEDIUM',
+    description:
+      'Mảnh có dòng chốt / pat theo tồn chung nhưng không đánh dấu qua Hàn hay Sơn: không có lần báo mảnh nào tự trừ tồn chung, nhu cầu chốt / pat của mảnh đó giữ mãi tới khi lệnh xong.',
+    hint: 'Mở định mức SKU: đánh dấu mảnh qua Hàn (hoặc Sơn), hoặc bỏ dòng chốt / pat khỏi mảnh.',
+    columns: [
+      { key: 'sku', label: 'SKU' },
+      { key: 'manh', label: 'Mảnh' },
+      { key: 'vat_tu', label: 'Chốt / pat' },
+    ],
+    sql: Prisma.sql`
+      SELECT DISTINCT concat('rev:', br.id, '|piece:', bp."pieceId", '|mat:', pmi."materialId") AS entity_key,
+        mp."factoryCode" AS sku, pc.name AS manh, m.code AS vat_tu
+      FROM piece_material_item pmi
+      JOIN material_yield_recipes r ON r."outputMaterialId" = pmi."materialId" AND r."isActive" AND r."sharedPoolSince" IS NOT NULL
+      JOIN bom_revision br ON br.id = pmi."bomRevisionId" AND br.status = 'ACTIVE'
+      JOIN bom_piece bp ON bp."bomRevisionId" = br.id AND bp."pieceId" = pmi."pieceId"
+      JOIN piece pc ON pc.id = pmi."pieceId"
+      JOIN mfg_products mp ON mp.id = br."mfgProductId"
+      JOIN materials m ON m.id = pmi."materialId"
+      WHERE NOT bp."needsHan" AND NOT bp."needsSon"
+      ORDER BY 2, 3
       LIMIT ${ROW_LIMIT}`,
   },
   {
@@ -220,7 +309,7 @@ export const DATA_HEALTH_CHECKS: DataHealthCheck[] = [
       FROM finished_pi f
       JOIN production_invoices p ON p.id = f.pid
       JOIN purchase_proposals pp ON pp."productionInvoiceId" = f.pid
-      JOIN purchase_proposal_items it ON it."proposalId" = pp.id AND it.status = 'PURCHASING'
+      JOIN purchase_proposal_items it ON it."proposalId" = pp.id AND it.status = 'PURCHASING' AND NOT it."sharedPool"
       JOIN materials m ON m.id = it."materialId"
       ORDER BY p.code, m.code
       LIMIT ${ROW_LIMIT}`,

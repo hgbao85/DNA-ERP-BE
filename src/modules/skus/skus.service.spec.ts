@@ -85,6 +85,7 @@ describe('SkusService', () => {
     pieceBom: { deleteMany: jest.Mock; createMany: jest.Mock; findMany: jest.Mock };
     pieceMaterialItem: { deleteMany: jest.Mock; createMany: jest.Mock; findMany: jest.Mock };
     pieceMaterialYield: { deleteMany: jest.Mock; createMany: jest.Mock; findMany: jest.Mock };
+    materialYieldRecipe: { findMany: jest.Mock };
     consumableBom: { deleteMany: jest.Mock; createMany: jest.Mock; findMany: jest.Mock };
     bomAccessoryItem: { deleteMany: jest.Mock; createMany: jest.Mock; findMany: jest.Mock };
     auditLog: { create: jest.Mock; findMany: jest.Mock };
@@ -209,6 +210,8 @@ describe('SkusService', () => {
         createMany: jest.fn(),
         findMany: jest.fn().mockResolvedValue([]),
       },
+      // Lỗi C: kiểm "vật tư ra đã bật tồn chung thì không tick đi kèm đan" (mặc định: chưa công thức nào bật).
+      materialYieldRecipe: { findMany: jest.fn().mockResolvedValue([]) },
       consumableBom: {
         deleteMany: jest.fn(),
         createMany: jest.fn(),
