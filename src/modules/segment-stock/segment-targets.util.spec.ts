@@ -299,3 +299,55 @@ describe('computeSegmentTargets - review IT 26/11 mục 3.1, 3.4', () => {
     expect(r.wipQty).toBe(14);
   });
 });
+
+describe('computeSegmentTargets - ưu tiên Khoan → Dập → Uốn (anh Nhân 07/12/2026)', () => {
+  it('cùng 1 công đoạn tranh đoạn đã cắt: Khoan lấy trước, rồi Dập, Uốn sau cùng', () => {
+    const r = computeSegmentTargets({
+      cutPassedQty: 15,
+      stepPassedQty: { UON: 10, DAP: 10, DUC_LO: 10 },
+      variants: [
+        { segmentSteps: 'UON', needQty: 10 },
+        { segmentSteps: 'DAP', needQty: 10 },
+        { segmentSteps: 'DUC_LO', needQty: 10 },
+      ],
+    });
+    expect(rows(r)).toEqual([
+      ['DUC_LO', 10, 0],
+      ['DAP', 5, 0],
+      ['UON', 0, 0],
+    ]);
+  });
+
+  it('mã nhiều công đoạn vẫn đứng trước; cùng 2 công đoạn thì bộ có Khoan trước bộ Dập + Uốn', () => {
+    const r = computeSegmentTargets({
+      cutPassedQty: 10,
+      stepPassedQty: { UON: 10, DAP: 20, DUC_LO: 10 },
+      variants: [
+        { segmentSteps: 'DAP', needQty: 10 },
+        { segmentSteps: 'UON,DAP', needQty: 10 },
+        { segmentSteps: 'DAP,DUC_LO', needQty: 10 },
+      ],
+    });
+    expect(rows(r)).toEqual([
+      ['DAP,DUC_LO', 10, 0],
+      ['UON,DAP', 0, 0],
+      ['DAP', 0, 0],
+    ]);
+  });
+
+  it('đoạn trơn (Mê) vẫn chỉ nhận phần còn lại sau mã có công đoạn', () => {
+    const r = computeSegmentTargets({
+      cutPassedQty: 32,
+      stepPassedQty: {},
+      variants: [
+        { segmentSteps: '', needQty: 16 },
+        { segmentSteps: 'DAP', needQty: 32 },
+      ],
+    });
+    expect(rows(r)).toEqual([
+      ['DAP', 0, 0],
+      ['', 0, 0],
+    ]);
+    expect(r.wipQty).toBe(32);
+  });
+});
