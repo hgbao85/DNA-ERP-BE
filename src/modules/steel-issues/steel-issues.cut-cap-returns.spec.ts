@@ -28,7 +28,9 @@ describe('assertCutWithinSteelInTx - trừ cây đã nhập trả', () => {
       $executeRaw: jest.fn().mockResolvedValue(1),
       stageHandoverOverride: { aggregate: jest.fn().mockResolvedValue({ _sum: { qty: null } }) },
       steelReturn: { findMany: jest.fn().mockResolvedValue(returns) },
-      material: { findUnique: jest.fn().mockResolvedValue({ code: 'SAT-001' }) },
+      material: {
+        findUnique: jest.fn().mockResolvedValue({ code: 'SAT-001', name: 'V20x40' }),
+      },
     };
     const self: any = { logger: { warn: jest.fn() } };
     return (SteelIssuesService.prototype as any).assertCutWithinSteelInTx.call(self, tx, {
@@ -55,6 +57,18 @@ describe('assertCutWithinSteelInTx - trừ cây đã nhập trả', () => {
   it('đã trả 1 cây 6000: còn 6000 (+2%) -> 7 đoạn bị chặn, 6 đoạn cho', async () => {
     await expect(call([ret()], 7)).rejects.toBeInstanceOf(BadRequestException);
     await expect(call([ret()], 6)).resolves.toBeUndefined();
+  });
+
+  it('V16: câu chặn ngắn, dùng tên vật tư, không lộ mã thô / số mm', async () => {
+    const err: Error = await call([], 13).then(
+      () => new Error('không chặn'),
+      (e: Error) => e,
+    );
+    expect(err).toBeInstanceOf(BadRequestException);
+    expect(err.message).toBe(
+      'Sắt V20x40 của lệnh này đã báo cắt hết phần được phép (theo sắt đã nhận). Đếm lại số đoạn; đúng rồi thì báo QLSX mở chặn rồi báo lại.',
+    );
+    expect(err.message).not.toMatch(/SAT-001|\d+ mm/);
   });
 
   it('thủ kho đếm thiếu (0/1, phương án a): cây vẫn ở tổ -> không trừ', async () => {

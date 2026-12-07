@@ -98,6 +98,7 @@ describe('ProductionInvoicesService', () => {
     mfgProduct: { findUnique: jest.Mock };
     productionOrder: { findUnique: jest.Mock; findFirst: jest.Mock; findMany: jest.Mock };
     bomPiece: { findMany: jest.Mock; findUnique: jest.Mock };
+    piece: { findUnique: jest.Mock };
     transferCheckResult: { findMany: jest.Mock; create: jest.Mock; aggregate: jest.Mock };
     transferCheckDefect: {
       findUnique: jest.Mock;
@@ -260,6 +261,7 @@ describe('ProductionInvoicesService', () => {
         findMany: jest.fn().mockResolvedValue([]),
       },
       bomPiece: { findMany: jest.fn(), findUnique: jest.fn() },
+      piece: { findUnique: jest.fn() },
       transferCheckResult: {
         findMany: jest.fn(),
         create: jest.fn(),
@@ -1238,6 +1240,7 @@ describe('ProductionInvoicesService', () => {
         productionInvoiceId: 7n,
         salesOrderId: 1n,
         deliveryDeadline: null,
+        mfgProduct,
       });
 
       await expect(service.claimSolo('20', { cuttingProposalId: '1000' })).rejects.toThrow(
@@ -1252,12 +1255,13 @@ describe('ProductionInvoicesService', () => {
         productionInvoiceId: null,
         salesOrderId: 1n,
         deliveryDeadline: null,
+        mfgProduct,
       });
       prisma.productionInvoice.create.mockResolvedValue({ id: 60n });
       prisma.productionInvoiceItem.updateMany.mockResolvedValueOnce({ count: 0 });
 
       await expect(service.claimSolo('20', { cuttingProposalId: '1000' })).rejects.toThrow(
-        /vừa được gom vào lệnh sản xuất khác/,
+        /^SKU SKU-01 vừa được gom vào lệnh sản xuất khác/,
       );
       expect(cuttingProposalsService.attachToInvoice).not.toHaveBeenCalled();
     });
@@ -5234,6 +5238,7 @@ describe('ProductionInvoicesService', () => {
         prisma.productionInvoiceItem.findUnique.mockResolvedValue(piItem());
         prisma.productionOrder.findUnique.mockResolvedValue(productionOrder);
         prisma.bomPiece.findUnique.mockResolvedValue(null);
+        prisma.piece.findUnique.mockResolvedValue({ name: 'Mảnh tựa' });
 
         await expect(
           service.recordTransferCheck(
@@ -5243,7 +5248,7 @@ describe('ProductionInvoicesService', () => {
             'user-kho',
             ADMIN_ACTOR,
           ),
-        ).rejects.toThrow(NotFoundException);
+        ).rejects.toThrow(/^Mảnh Mảnh tựa không thuộc định mức \(BOM\) của SKU SKU-01$/);
         expect(prisma.transferCheckResult.create).not.toHaveBeenCalled();
       });
 
@@ -5685,6 +5690,27 @@ describe('ProductionInvoicesService', () => {
           service.recordPackaging('7', '20', { boxesPacked: 2 }, 'user-kho', ADMIN_ACTOR),
         ).rejects.toThrow(BadRequestException);
         expect(prisma.packagingRecord.create).not.toHaveBeenCalled();
+      });
+
+      it('V17: câu vượt totalQty gọi SKU bằng mã SKU, không lộ id số', async () => {
+        prisma.productionInvoice.findUnique.mockResolvedValue(pi());
+        prisma.productionInvoiceItem.findUnique.mockResolvedValue(piItem());
+        prisma.productionOrder.findUnique.mockResolvedValue(productionOrder);
+        prisma.packagingRecord.aggregate.mockResolvedValue({ _sum: { boxesPacked: 9 } });
+
+        await expect(
+          service.recordPackaging('7', '20', { boxesPacked: 2 }, 'user-kho', ADMIN_ACTOR),
+        ).rejects.toThrow(/cho SKU SKU-01 \(tổng/);
+      });
+
+      it('V17: câu chưa có lệnh xưởng gọi SKU bằng mã SKU', async () => {
+        prisma.productionInvoice.findUnique.mockResolvedValue(pi());
+        prisma.productionInvoiceItem.findUnique.mockResolvedValue(piItem());
+        prisma.productionOrder.findUnique.mockResolvedValue(null);
+
+        await expect(
+          service.recordPackaging('7', '20', { boxesPacked: 2 }, 'user-kho', ADMIN_ACTOR),
+        ).rejects.toThrow(/^SKU SKU-01 chưa có lệnh xưởng/);
       });
 
       it('rejects when the item has no ProductionOrder yet', async () => {

@@ -966,27 +966,31 @@ export class SalesOrdersService {
 
     for (const it of items) {
       const productId = parseBigIntId(it.mfgProductId);
-      const sku = `SKU ${it.mfgProductId}`;
-      const check = (label: string, options: Set<string>, chosen: string | undefined) => {
+      // Trả phần đuôi câu lỗi (null = hợp lệ); mã SKU tra lúc cần ném lỗi, không lộ id số.
+      const check = (
+        label: string,
+        options: Set<string>,
+        chosen: string | undefined,
+      ): string | null => {
         if (options.size === 0) {
-          if (chosen) {
-            throw new BadRequestException(
-              `${sku} không có lựa chọn ${label} trong định mức - bỏ trống ${label}`,
-            );
-          }
-          return;
+          return chosen ? ` không có lựa chọn ${label} trong định mức - bỏ trống ${label}` : null;
         }
-        if (!chosen) {
-          throw new BadRequestException(`${sku}: bắt buộc chọn ${label}`);
-        }
+        if (!chosen) return `: bắt buộc chọn ${label}`;
         if (!options.has(parseBigIntId(chosen).toString())) {
-          throw new BadRequestException(
-            `${sku}: ${label} đã chọn không nằm trong định mức đã duyệt của sản phẩm`,
-          );
+          return `: ${label} đã chọn không nằm trong định mức đã duyệt của sản phẩm`;
         }
+        return null;
       };
-      check('màu dây', optionsOf(productId, BomOptionKind.WIRE), it.wireMaterialId);
-      check('màu vải nệm', optionsOf(productId, BomOptionKind.CUSHION), it.cushionMaterialId);
+      const problem =
+        check('màu dây', optionsOf(productId, BomOptionKind.WIRE), it.wireMaterialId) ??
+        check('màu vải nệm', optionsOf(productId, BomOptionKind.CUSHION), it.cushionMaterialId);
+      if (problem) {
+        const product = await this.prisma.mfgProduct.findUnique({
+          where: { id: productId },
+          select: { factoryCode: true },
+        });
+        throw new BadRequestException(`SKU ${product?.factoryCode ?? 'này'}${problem}`);
+      }
     }
   }
 

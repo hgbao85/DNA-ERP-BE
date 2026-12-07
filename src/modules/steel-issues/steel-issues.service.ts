@@ -1525,14 +1525,14 @@ export class SteelIssuesService {
     if (usage.reportedMm + addMm <= limitMm + 1e-6) return;
     const material = await tx.material.findUnique({
       where: { id: p.materialId },
-      select: { code: true },
+      select: { code: true, name: true },
     });
     const r = Math.round;
     this.logger.warn(
-      `Chặn báo cắt vượt sắt đã nhận: PI ${p.piId}, sắt ${p.materialId}, dùng được ${r(usage.usableMm)}mm, đã báo ${r(usage.reportedMm)}mm, lần này ${r(addMm)}mm, giới hạn ${r(limitMm)}mm`,
+      `Chặn báo cắt vượt sắt đã nhận: PI ${p.piId}, sắt ${material?.code ?? p.materialId}, đã nhận ${usage.receivedBarCount} cây, dùng được ${r(usage.usableMm)}mm, đã báo ${r(usage.reportedMm)}mm, lần này ${r(addMm)}mm, giới hạn ${r(limitMm)}mm`,
     );
     throw new BadRequestException(
-      `Sắt ${material?.code ?? p.materialId}: đã nhận ${usage.receivedBarCount} cây (dùng được ${r(usage.usableMm)} mm), đoạn đã báo ${r(usage.reportedMm)} mm + lần này ${r(addMm)} mm = ${r(usage.reportedMm + addMm)} mm - vượt ${Math.round(PHOI_STEEL_TOLERANCE * 100)}% sắt đã nhận (tối đa ${r(limitMm)} mm). Đếm lại số đoạn. Sắt thừa / cây lẻ dưới xưởng phải nhập lại kho rồi xuất qua phiếu; số sắt nhận sai thì báo QLSX mở chặn.`,
+      `Sắt ${material?.name ?? 'này'} của lệnh này đã báo cắt hết phần được phép (theo sắt đã nhận). Đếm lại số đoạn; đúng rồi thì báo QLSX mở chặn rồi báo lại.`,
     );
   }
 

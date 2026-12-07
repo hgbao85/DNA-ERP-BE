@@ -51,6 +51,7 @@ describe('WarehouseTransfersService', () => {
     productionOrder: { findMany: jest.Mock };
     bomPiece: { findMany: jest.Mock };
     productionBatch: { findMany: jest.Mock };
+    stockQuant: { findMany: jest.Mock };
     $queryRaw: jest.Mock;
     $executeRaw: jest.Mock;
     $transaction: jest.Mock;
@@ -175,6 +176,7 @@ describe('WarehouseTransfersService', () => {
       productionOrder: { findMany: jest.fn().mockResolvedValue([]) },
       bomPiece: { findMany: jest.fn().mockResolvedValue([]) },
       productionBatch: { findMany: jest.fn().mockResolvedValue([]) },
+      stockQuant: { findMany: jest.fn().mockResolvedValue([]) },
       $queryRaw: jest.fn().mockResolvedValue([]),
       $executeRaw: jest.fn().mockResolvedValue(0),
       $transaction: jest.fn((cb: (tx: unknown) => unknown) => Promise.resolve(cb(prisma))),
@@ -1257,6 +1259,77 @@ describe('WarehouseTransfersService', () => {
 
       expect(result).toEqual([]);
     });
+
+    describe('V13: theo tồn thật của kho người xem (warehouseScope)', () => {
+      const scopedSetup = () => {
+        prisma.productionOrder.findMany.mockResolvedValue([order]);
+        prisma.bomPiece.findMany.mockResolvedValue([
+          { ...manhPiece, bomRevisionId: 80n, needsHan: true, needsSon: false },
+          { ...vatTuPiece, bomRevisionId: 80n, needsHan: true, needsSon: false },
+        ]);
+        prisma.productionBatch.findMany.mockResolvedValue([
+          { productionOrderId: 900n, pieceId: 30n, stage: MfgStage.HAN, reportedQty: 20 },
+          { productionOrderId: 900n, pieceId: 31n, stage: MfgStage.HAN, reportedQty: 20 },
+        ]);
+      };
+
+      it('scope null: giữ nguyên, không đọc tồn kho', async () => {
+        scopedSetup();
+        const result = await service.getPieceTransferPlan(['900'], undefined, 'OUT', null);
+        expect(result.map((r) => r.suggestedQty)).toEqual([20, 20]);
+        expect(prisma.stockQuant.findMany).not.toHaveBeenCalled();
+      });
+
+      it('scope có giá trị: cắt theo tồn (kho, mảnh) trừ phiếu chuyển mảnh PENDING từ kho đó, bỏ dòng tồn <= 0', async () => {
+        scopedSetup();
+        // Mảnh 30 tồn 15 (2 dòng 10 + 5), đang nằm trong phiếu PENDING 4 -> còn 11. Mảnh 31 không có tồn -> bỏ dòng.
+        prisma.stockQuant.findMany.mockResolvedValue([
+          { pieceId: 30n, qty: { toNumber: () => 10 } },
+          { pieceId: 30n, qty: { toNumber: () => 5 } },
+        ]);
+        prisma.warehouseTransferPieceItem.findMany.mockImplementation(
+          (args: { where: { transfer: { fromWarehouseId?: bigint } } }) =>
+            Promise.resolve(
+              args.where.transfer.fromWarehouseId === 1n
+                ? [{ productionOrderId: 900n, pieceId: 30n, quantity: 4 }]
+                : [],
+            ),
+        );
+
+        const result = await service.getPieceTransferPlan(
+          ['900'],
+          undefined,
+          'OUT',
+          'phoi-son-han',
+        );
+
+        expect(result.map((r) => [r.pieceId, r.suggestedQty])).toEqual([['30', 11]]);
+        expect(prisma.stockQuant.findMany).toHaveBeenCalledWith(
+          expect.objectContaining({
+            // eslint-disable-next-line @typescript-eslint/no-unsafe-assignment -- jest matcher typing
+            where: expect.objectContaining({ warehouseId: 1n }),
+          }),
+        );
+      });
+
+      it('tồn lớn hơn số đã qua KCS: giữ số nhỏ hơn (suggestedQty cũ)', async () => {
+        scopedSetup();
+        prisma.stockQuant.findMany.mockResolvedValue([
+          { pieceId: 30n, qty: { toNumber: () => 500 } },
+          { pieceId: 31n, qty: { toNumber: () => 3 } },
+        ]);
+        const result = await service.getPieceTransferPlan(
+          ['900'],
+          undefined,
+          'OUT',
+          'phoi-son-han',
+        );
+        expect(result.map((r) => [r.pieceId, r.suggestedQty])).toEqual([
+          ['30', 20],
+          ['31', 3],
+        ]);
+      });
+    });
   });
 
   describe('createPieceTransfer', () => {
@@ -1329,7 +1402,7 @@ describe('WarehouseTransfersService', () => {
           'user-1',
           'idem-key-1',
         ),
-      ).rejects.toThrow('PO-31-1 · M-01 Manh 01: xin 50, chỉ còn 20 mảnh đã qua KCS chưa chuyển');
+      ).rejects.toThrow('PO-31 · M-01 Manh 01: xin 50, chỉ còn 20 mảnh đã qua KCS chưa chuyển');
       expect(prisma.warehouseTransfer.create).not.toHaveBeenCalled();
     });
 

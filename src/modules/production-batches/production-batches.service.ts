@@ -849,7 +849,7 @@ export class ProductionBatchesService {
     });
     if (yieldRows.length === 0) {
       throw new BadRequestException(
-        `Mảnh ${dto.pieceId} không có định mức vật tư thành phẩm - không báo công đoạn ở đây`,
+        `Mảnh ${await this.pieceLabelOf(pieceBigId)} không có định mức vật tư thành phẩm - không báo công đoạn ở đây`,
       );
     }
     for (const yieldRow of yieldRows) {
@@ -859,19 +859,19 @@ export class ProductionBatchesService {
       );
       if (received <= 0) {
         throw new BadRequestException(
-          `Mảnh ${dto.pieceId} dùng vật tư thành phẩm chưa được xác nhận nhận từ kho - xác nhận nhận (Xác nhận nhận sắt) trước khi báo công đoạn`,
+          `Mảnh ${await this.pieceLabelOf(pieceBigId)} dùng vật tư thành phẩm chưa được xác nhận nhận từ kho - xác nhận nhận (Xác nhận nhận sắt) trước khi báo công đoạn`,
         );
       }
     }
     const orderedSteps = this.mergeYieldProcessSteps(yieldRows);
     if (orderedSteps.length === 0) {
       throw new BadRequestException(
-        `Mảnh ${dto.pieceId} chưa khai công đoạn nào theo định mức - báo thẳng sản lượng`,
+        `Mảnh ${await this.pieceLabelOf(pieceBigId)} chưa khai công đoạn nào theo định mức - báo thẳng sản lượng`,
       );
     }
     if (!orderedSteps.includes(dto.step)) {
       throw new BadRequestException(
-        `Mảnh ${dto.pieceId} không có công đoạn ${processStepLabel(dto.step)} theo định mức`,
+        `Mảnh ${await this.pieceLabelOf(pieceBigId)} không có công đoạn ${processStepLabel(dto.step)} theo định mức`,
       );
     }
     const created = await this.prisma.$transaction(
@@ -2540,7 +2540,7 @@ export class ProductionBatchesService {
     });
     if (!bomPiece) {
       throw new NotFoundException(
-        `Mảnh ${pieceId} không thuộc định mức (BOM) của lệnh sản xuất này`,
+        `Mảnh ${await this.pieceLabelOf(pieceId)} không thuộc định mức (BOM) của lệnh sản xuất này`,
       );
     }
     let needsStage: boolean;
@@ -2558,7 +2558,7 @@ export class ProductionBatchesService {
     }
     if (!needsStage) {
       throw new BadRequestException(
-        `Mảnh ${pieceId} không cần qua công đoạn ${stage} theo định mức (BOM) này`,
+        `Mảnh ${await this.pieceLabelOf(pieceId)} không cần qua công đoạn ${stageLabelVi(stage)} theo định mức (BOM) này`,
       );
     }
   }
@@ -2602,10 +2602,21 @@ export class ProductionBatchesService {
       );
       if (received <= 0) {
         throw new BadRequestException(
-          `Mảnh ${pieceId} dùng vật tư thành phẩm chưa được xác nhận nhận từ kho - xác nhận nhận (Xác nhận nhận sắt) trước khi báo sản lượng`,
+          `Mảnh ${await this.pieceLabelOf(pieceId)} dùng vật tư thành phẩm chưa được xác nhận nhận từ kho - xác nhận nhận (Xác nhận nhận sắt) trước khi báo sản lượng`,
         );
       }
     }
+  }
+
+  /** Nhãn mảnh cho câu lỗi người dùng thấy: tên mảnh (kèm mã SKU nếu có), không lộ id số. */
+  private async pieceLabelOf(pieceId: bigint): Promise<string> {
+    const piece = await this.prisma.piece.findUnique({
+      where: { id: pieceId },
+      select: { name: true, code: true, mfgProduct: { select: { factoryCode: true } } },
+    });
+    if (!piece) return 'này';
+    const sku = piece.mfgProduct?.factoryCode;
+    return sku ? `${piece.name} (SKU ${sku})` : piece.name;
   }
 
   private async findOrderOrThrow(id: string): Promise<ProductionOrder> {

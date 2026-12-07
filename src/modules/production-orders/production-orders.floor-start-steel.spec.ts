@@ -129,3 +129,96 @@ describe('ProductionOrdersService.floorStartCheck - sắt cây (AC40)', () => {
     expect((await svc.floorStartCheck('9', NOW)).steel).toEqual([]);
   });
 });
+
+describe('ProductionOrdersService.floorStartCheck - V18: KHSX chưa "Đã kiểm" + hàng mua chưa về', () => {
+  const mine = skuItem(20n, 500n, '2026-12-09', 'MY-1'); // sớm 2 ngày: không warn
+  const line = (over: Record<string, unknown> = {}) => ({
+    materialId: SAT,
+    buyQty: 10,
+    orderQty: null,
+    receivedQty: 0,
+    stockLengthMm: 6000,
+    spec: null,
+    proposal: { productionInvoiceId: 500n },
+    material: { name: 'Sắt hộp 20x20', unit: 'kg' },
+    ...over,
+  });
+
+  const build = (opts: { floorStage?: string; recheck?: boolean; buyLines?: unknown[] }) => {
+    const order = {
+      id: 9n,
+      floorStage: opts.floorStage ?? 'PENDING',
+      productionInvoiceItem: {
+        ...mine,
+        workshopId: 1n,
+        productionInvoice: { cuttingRecheckRequired: opts.recheck ?? false },
+      },
+    };
+    const model = (rows: unknown[]) => ({ findMany: jest.fn().mockResolvedValue(rows) });
+    const prisma = {
+      productionOrder: { findUnique: jest.fn().mockResolvedValue(order) },
+      productionInvoiceItem: model([mine]),
+      productionInvoice: model([]),
+      purchaseProposalItem: model(opts.buyLines ?? []),
+      stockReservation: model([]),
+      material: model([]),
+    };
+    const scope = new WorkshopScopeService({
+      user: { findUnique: jest.fn().mockResolvedValue({ workshopId: null, workshop: null }) },
+    } as never);
+    return new ProductionOrdersService(
+      prisma as unknown as PrismaServiceType,
+      {
+        isActive: jest.fn(),
+        get: jest.fn(),
+        getId: jest.fn(),
+      } as unknown as ClsService<AppClsStore>,
+      {} as NotificationsService,
+      {} as StockReservationsService,
+      scope,
+      {} as SegmentStockService,
+      {} as RealtimeService,
+    );
+  };
+
+  it('chưa Đã kiểm: cuttingRecheckRequired true dù không warn; đã kiểm thì false', async () => {
+    const a = await build({ recheck: true }).floorStartCheck('9', NOW);
+    expect(a).toMatchObject({ warn: false, cuttingRecheckRequired: true, pendingPurchase: [] });
+    const b = await build({ recheck: false }).floorStartCheck('9', NOW);
+    expect(b.cuttingRecheckRequired).toBe(false);
+  });
+
+  it('lệnh không PENDING: recheck false, pendingPurchase rỗng', async () => {
+    const r = await build({
+      floorStage: 'ACTIVE',
+      recheck: true,
+      buyLines: [line()],
+    }).floorStartCheck('9', NOW);
+    expect(r.cuttingRecheckRequired).toBe(false);
+    expect(r.pendingPurchase).toEqual([]);
+  });
+
+  it('gộp theo (vật tư, chiều dài), tính theo số đặt - đã nhận, bỏ dòng đã nhận đủ, sắp theo tên', async () => {
+    const r = await build({
+      buyLines: [
+        line({ buyQty: 10, receivedQty: 4 }),
+        line({ buyQty: 5, orderQty: 8 }), // đặt 8 (effectiveOrderQty) chưa nhận
+        line({ stockLengthMm: 5000, buyQty: 2 }), // chiều dài khác -> dòng riêng
+        line({ buyQty: 3, receivedQty: 3 }), // đã nhận đủ -> bỏ
+        line({
+          materialId: 6n,
+          stockLengthMm: null,
+          buyQty: 7,
+          receivedQty: 2,
+          material: { name: 'Bì zip', unit: 'cái' },
+        }),
+      ],
+    }).floorStartCheck('9', NOW);
+    expect(r.warn).toBe(false);
+    expect(r.pendingPurchase).toEqual([
+      { materialName: 'Bì zip', unit: 'cái', stockLengthMm: null, waitingQty: 5 },
+      { materialName: 'Sắt hộp 20x20', unit: 'cây', stockLengthMm: 5000, waitingQty: 2 },
+      { materialName: 'Sắt hộp 20x20', unit: 'cây', stockLengthMm: 6000, waitingQty: 14 },
+    ]);
+  });
+});

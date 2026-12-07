@@ -318,6 +318,37 @@ describe('PurchaseProposalsService', () => {
       expect(result.items?.[0].quotes[0].unitPrice).toBe(45000);
     });
 
+    it('V22: PURCHASED mà purchasedAt mức đề xuất còn null (dữ liệu cũ) -> lấy mốc lớn nhất của các dòng; đã có thì giữ', async () => {
+      const early = new Date('2026-12-01T03:00:00Z');
+      const late = new Date('2026-12-03T09:30:00Z');
+      prisma.purchaseProposal.findUnique.mockResolvedValue(
+        proposal({
+          status: PurchaseProposalStatus.PURCHASED,
+          items: [
+            item({ status: PurchaseProposalStatus.PURCHASED, purchasedAt: early }),
+            item({ id: 401n, status: PurchaseProposalStatus.PURCHASED, purchasedAt: late }),
+          ],
+        }),
+      );
+      expect((await service.findOne('300')).purchasedAt).toEqual(late);
+
+      const own = new Date('2026-12-04T00:00:00Z');
+      prisma.purchaseProposal.findUnique.mockResolvedValue(
+        proposal({
+          status: PurchaseProposalStatus.PURCHASED,
+          purchasedAt: own,
+          items: [item({ status: PurchaseProposalStatus.PURCHASED, purchasedAt: late })],
+        }),
+      );
+      expect((await service.findOne('300')).purchasedAt).toEqual(own);
+
+      // Chưa PURCHASED: không suy ra gì.
+      prisma.purchaseProposal.findUnique.mockResolvedValue(
+        proposal({ items: [item({ purchasedAt: late })] }),
+      );
+      expect((await service.findOne('300')).purchasedAt).toBeNull();
+    });
+
     it('2026-10-08: purchaseWastePercentage đọc LIVE từ Material.purchaseWastePercentage (không snapshot)', async () => {
       prisma.purchaseProposal.findUnique.mockResolvedValue(
         proposal({
