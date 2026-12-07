@@ -625,12 +625,20 @@ export class SteelIssuesService {
     }
   }
 
-  /** Phần ghi TRONG transaction (caller mở transaction) - không gửi thông báo, xem afterCreate(). */
+  /**
+   * Phần ghi TRONG transaction (caller mở transaction) - không gửi thông báo, xem afterCreate().
+   *
+   * `receivedOnIssue` (07/12/2026, anh Nhân chốt "gộp xuất sắt và nhận sắt"): xuất theo phiếu XK đã bắt buộc ảnh phiếu có chữ ký
+   * người nhận, ai ký người đó chịu khi thiếu - nên đợt sắt ghi luôn ĐÃ NHẬN đủ số cây, tổ Phôi cắt được ngay, không còn bước quét
+   * "Khu nhận sắt". receivedById để trống (người nhận là người ký trên ảnh phiếu, không phải tài khoản trong hệ thống). Đợt xuất cũ
+   * còn ISSUED vẫn nhận bằng receive() như trước.
+   */
   async createInTx(
     tx: PrismaTx,
     p: PreparedSteelIssue,
     issuedById: string,
     idempotencyKey?: string,
+    opts: { receivedOnIssue?: boolean } = {},
   ): Promise<SteelIssueRow> {
     // Rà soát 14/11 CK6: khoá dòng lệnh (chung với đổi xưởng) TRƯỚC mọi khoá khác, rồi kiểm lại SAU khoá - đổi xưởng commit giữa
     // lúc prepareIssue() tra kho và lúc ghi thì không còn xuất ở kho xưởng cũ, không lách cờ "cần kiểm lại phương án cắt".
@@ -661,6 +669,13 @@ export class SteelIssuesService {
         barCount: p.barCount,
         issuedById,
         idempotencyKey,
+        ...(opts.receivedOnIssue
+          ? {
+              status: SteelIssueStatus.RECEIVED,
+              receivedBarCount: p.barCount,
+              receivedAt: new Date(),
+            }
+          : {}),
       },
       include: STEEL_ISSUE_INCLUDE,
     });
@@ -721,6 +736,8 @@ export class SteelIssuesService {
           unitLabel: 'cây',
           barCount: rows.reduce((sum, c) => sum + c.barCount, 0),
           slipCode: slip.code,
+          // 07/12/2026: đợt xuất theo phiếu đã ghi nhận luôn - tin chỉ báo "cắt được", không bảo quét Khu nhận sắt.
+          received: rows.every((c) => c.status === SteelIssueStatus.RECEIVED),
           lines: rows.map((c) => ({
             materialName: c.material.name,
             materialCode: c.material.code,

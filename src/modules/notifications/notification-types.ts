@@ -453,6 +453,8 @@ export interface SteelIssueNotificationParams {
   /** Mã phiếu xuất (XK-...) để đứng đầu câu. Tuỳ chọn. */
   slipCode?: string;
   materialName?: string;
+  /** 07/12/2026: đợt xuất theo phiếu XK đã ghi nhận luôn (phiếu có chữ ký người nhận) - không còn bước quét Khu nhận sắt. */
+  received?: boolean;
 }
 
 /** Phôi nhận sắt LỆCH số kho xuất (2026-10-12). */
@@ -1429,7 +1431,9 @@ const notificationTypeDefinitions = {
     severity: 'INFO',
     entityType: 'STEEL_ISSUE',
     title: (p: SteelIssueNotificationParams) =>
-      `${p.piCode}: sắt đã xuất - công nhân nhận bằng mã QR "Khu nhận sắt" của xưởng`,
+      p.received
+        ? `${p.piCode}: sắt đã xuống xưởng - cắt được ngay`
+        : `${p.piCode}: sắt đã xuất - công nhân nhận bằng mã QR "Khu nhận sắt" của xưởng`,
     // 05/12/2026 (E04): 1 phiếu xuất = 1 tin, liệt kê từng loại sắt bằng tên + "cây": "Phiếu XK-...: Sắt hộp 6zem 2 cây, Sắt phi 6 2 cây."
     message: (p: SteelIssueNotificationParams) =>
       p.lines?.length
