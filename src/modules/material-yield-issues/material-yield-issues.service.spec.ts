@@ -177,6 +177,9 @@ describe('MaterialYieldIssuesService', () => {
             productionOrderId: 1n,
             materialId: 80n,
             issuedQty: 5,
+            // 07/12/2026 gộp xuất + nhận: phiếu XK có chữ ký -> đã nhận luôn, số nhận = số xuất.
+            status: 'RECEIVED',
+            receivedQty: 5,
           }),
         }),
       );
@@ -198,7 +201,21 @@ describe('MaterialYieldIssuesService', () => {
       expect(result.id).toBe('100');
     });
 
-    // Phase 3b, nhóm 7.5-ii, changelog 2026-09-25 mục 22.
+    it('07/12/2026: đợt xuất đã ghi nhận luôn -> KHÔNG còn tin "vào xác nhận nhận" cho Phôi', async () => {
+      prisma.materialYieldIssue.create.mockResolvedValue({
+        ...issueRow,
+        status: MaterialYieldIssueStatus.RECEIVED,
+      });
+
+      await service.create('1', dto, 'user-1', null);
+
+      expect(notificationsService.emit).not.toHaveBeenCalledWith(
+        'MATERIAL_YIELD_ISSUE_TO_PHOI',
+        expect.anything(),
+      );
+    });
+
+    // Phase 3b, nhóm 7.5-ii, changelog 2026-09-25 mục 22. Từ 07/12/2026 chỉ còn với đợt còn chờ nhận (ISSUED).
     it('emit MATERIAL_YIELD_ISSUE_TO_PHOI sau khi xuất - đúng piCode/materialCode/qty/unit', async () => {
       prisma.materialYieldIssue.create.mockResolvedValue(issueRow);
 
