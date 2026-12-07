@@ -412,12 +412,15 @@ export class DailyJobsService implements OnModuleInit, OnModuleDestroy {
     if (short.length === 0) return null;
     const lines = short.map((r) => {
       const day = r.firstShortDay!;
+      // Dòng tồn chung (chốt / pat / sắt phi / la tấm theo xưởng): ghi tên xưởng để 2 xưởng cùng thiếu 1 vật tư không đọc như trùng.
+      const poolTag = r.pool !== 'LENH' && r.warehouseName ? ` (tồn chung ${r.warehouseName})` : '';
       let line =
-        `${r.name}${r.spec ? ' ' + r.spec : ''}${r.stockLengthMm ? ` (cây ${r.stockLengthMm})` : ''}` +
+        `${r.name}${r.spec ? ' ' + r.spec : ''}${r.stockLengthMm ? ` (cây ${r.stockLengthMm})` : ''}${poolTag}` +
         `: thiếu ${fmt(r.shortQty)} ${r.unit} từ ${day.slice(8, 10)}/${day.slice(5, 7)}`;
       if (r.overdueOrdered > 0) {
         line += ` (${fmt(r.overdueOrdered)} ${r.unit} đã đặt, quá hạn nhập chưa về)`;
       }
+      if (r.negativeStock) line += ' (tồn chung âm - kho đếm lại)';
       const lenhs = [...new Set(r.lenhs.filter((l) => l.shortQty > 0).map((l) => l.lenhCode))];
       if (lenhs.length > 0) {
         line +=

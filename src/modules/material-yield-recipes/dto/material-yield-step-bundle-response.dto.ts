@@ -1,4 +1,4 @@
-import { ApiProperty } from '@nestjs/swagger';
+import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Exclude, Expose } from 'class-transformer';
 import { PieceStepBundleStatus, ProcessStep } from '../../../generated/prisma/client';
 import { PROCESS_STEPS } from '../../../common/constants/process-steps.constant';
@@ -8,8 +8,12 @@ import { PROCESS_STEPS } from '../../../common/constants/process-steps.constant'
 @Exclude()
 export class MaterialYieldStepBundleResponseDto {
   @Expose() @ApiProperty() id!: string;
-  @Expose() @ApiProperty() productionInvoiceId!: string;
-  @Expose() @ApiProperty() piCode!: string;
+  /** null = đợt tồn chung của xưởng (không thuộc lệnh nào; lỗi C 07/12/2026). */
+  @Expose() @ApiProperty({ type: String, nullable: true }) productionInvoiceId!: string | null;
+  @Expose() @ApiProperty({ type: String, nullable: true }) piCode!: string | null;
+  /** Đợt tồn chung: kho tồn chung của xưởng + tên xưởng. Đợt theo lệnh: null. */
+  @Expose() @ApiPropertyOptional({ type: String, nullable: true }) warehouseId?: string | null;
+  @Expose() @ApiPropertyOptional({ type: String, nullable: true }) workshopName?: string | null;
   @Expose() @ApiProperty() recipeId!: string;
   @Expose() @ApiProperty() outputMaterialCode!: string;
   @Expose() @ApiProperty() outputMaterialName!: string;

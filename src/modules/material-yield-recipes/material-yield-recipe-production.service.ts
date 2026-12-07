@@ -9,7 +9,9 @@ import {
 import {
   AuditAction,
   MaterialYieldStepBatch,
+  PieceStepBundleStatus,
   Prisma,
+  ProcessStep,
   StockLedgerRefType,
 } from '../../generated/prisma/client';
 import { ClsService } from 'nestjs-cls';
@@ -27,11 +29,18 @@ import { paginate } from '../../common/utils/paginate.util';
 import { PRISMA_SERVICE, PrismaServiceType, PrismaTx } from '../../prisma/prisma.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { StockLedgerService } from '../stock/stock-ledger.service';
+import { WorkshopWarehouseResolver } from '../stock/workshop-warehouse.util';
 import { CreateMaterialYieldStepBatchDto } from './dto/create-material-yield-step-batch.dto';
 import { ListMaterialYieldStepBundlesQueryDto } from './dto/list-material-yield-step-bundles-query.dto';
 import { MaterialYieldStepBatchResponseDto } from './dto/material-yield-step-batch-response.dto';
 import { MaterialYieldStepBundleResponseDto } from './dto/material-yield-step-bundle-response.dto';
 import { SubmitMaterialYieldStepDto } from './dto/submit-material-yield-step.dto';
+import {
+  CreateSharedPoolStepBatchDto,
+  SharedPoolSummaryRow,
+  SubmitSharedPoolStepDto,
+} from './dto/shared-pool-step.dto';
+import { loadSharedPoolDemand, sharedPoolWarehouseId } from './shared-pool-demand.util';
 import { MaterialYieldRecipeIssuesService } from './material-yield-recipe-issues.service';
 import { MaterialYieldRecipesService } from './material-yield-recipes.service';
 import { loadMaterialYieldNeed, materialYieldNeedKey } from './material-yield-need.util';
@@ -39,13 +48,23 @@ import { processStepLabel } from '../../common/constants/process-steps.constant'
 
 const BUNDLE_INCLUDE = {
   productionInvoice: { select: { code: true } },
-  recipe: { include: { outputMaterial: true } },
+  // Lỗi C: đợt tồn chung (PI null) cho biết kho + xưởng của kho.
+  warehouse: { select: { id: true, workshopId: true, workshop: { select: { name: true } } } },
+  // outputMaterial kèm kho mặc định (kind + xưởng) để đợt theo lệnh vào kho vật tư ra THEO XƯỞNG của lệnh (WorkshopWarehouseResolver).
+  recipe: { include: { outputMaterial: { include: { warehouse: true } } } },
 } satisfies Prisma.MaterialYieldStepBundleInclude;
 export type MaterialYieldStepBundleRow = Prisma.MaterialYieldStepBundleGetPayload<{
   include: typeof BUNDLE_INCLUDE;
 }>;
 
 const PRODUCTION_WAREHOUSE_CODE = 'PRODUCTION';
+
+/** Tên xưởng cho câu lỗi: tên đã bắt đầu bằng chữ "Xưởng" thì giữ nguyên, không lặp "Xưởng Xưởng". */
+function workshopLabel(name: string | null | undefined): string {
+  const trimmed = name?.trim();
+  if (!trimmed) return 'Xưởng';
+  return /^xưởng(\s|$)/i.test(trimmed) ? trimmed : `Xưởng ${trimmed}`;
+}
 
 /**
  * Báo tiến độ công đoạn + nhập kho thật cho vật tư KHÔNG gắn piece (2026-10-01, vd chân nhôm) -
@@ -60,6 +79,10 @@ const PRODUCTION_WAREHOUSE_CODE = 'PRODUCTION';
  * nhiêu rồi" phức tạp.
  *
  * P1 (18/11/2026): báo vượt số cần ĐƯỢC PHÉP (quyết định 19/11, chỉ ghi log); KCS tự chốt nhóm (submitStep với opts) và tự chấm.
+ *
+ * Lỗi C (07/12/2026): công thức đã bật tồn chung (`sharedPoolSince`, chốt / pat) báo theo XƯỞNG, không chọn lệnh: đợt có
+ * `productionInvoiceId = null`, `warehouseId` = kho tồn chung vật tư ra của xưởng. KCS chấm như đợt theo lệnh; đạt công đoạn cuối thì
+ * ghi vào kho đó. Báo theo lệnh cho công thức đã bật -> 400 (recordStepBatch).
  */
 @Injectable()
 export class MaterialYieldRecipeProductionService {
@@ -98,6 +121,11 @@ export class MaterialYieldRecipeProductionService {
     await assertPiHasActiveFloor(this.prisma, piId, 'báo công đoạn');
     const recipe = await this.materialYieldRecipesService.findOneRowOrThrow(dto.recipeId);
     const recipeBigId = parseBigIntId(dto.recipeId);
+    if (recipe.sharedPoolSince) {
+      throw new BadRequestException(
+        `${recipe.outputMaterial.name} đã theo tồn chung - báo cắt ở khối "Chốt, pat - tồn chung", không chọn lệnh`,
+      );
+    }
 
     const received = await this.materialYieldRecipeIssuesService.sumReceived(piId, recipeBigId);
     if (received <= 0) {
@@ -196,34 +224,14 @@ export class MaterialYieldRecipeProductionService {
           return `${recipe?.outputMaterial.code ?? dto.recipeId} công đoạn ${processStepLabel(dto.step)}: không còn lần báo nào chưa chấm (có thể vừa được chốt) - tải lại trang.`;
         };
 
-        const pending = await tx.materialYieldStepBatch.findMany({
-          where: {
-            productionInvoiceId: piId,
-            recipeId: recipeBigId,
-            step: dto.step,
-            materialYieldStepBundleId: null,
-          },
-        });
-        const qty = pending.reduce((s, b) => s + b.qty, 0);
-        if (qty <= 0) throw new BadRequestException(await noPendingMessage());
-
-        const bundle = await tx.materialYieldStepBundle.create({
-          data: {
-            productionInvoiceId: piId,
-            recipeId: recipeBigId,
-            step: dto.step,
-            qty,
-            submittedById,
-          },
-          include: BUNDLE_INCLUDE,
-        });
-        // Điều kiện "chưa gom" + so số dòng: dòng đã bị bên khác gom thì không gom lần 2 (rollback, không bundle rỗng).
-        const { count } = await tx.materialYieldStepBatch.updateMany({
-          where: { id: { in: pending.map((b) => b.id) }, materialYieldStepBundleId: null },
-          data: { materialYieldStepBundleId: bundle.id },
-        });
-        if (count !== pending.length) throw new BadRequestException(await noPendingMessage());
-        return bundle;
+        return this.createBundleFromPending(
+          tx,
+          { productionInvoiceId: piId },
+          recipeBigId,
+          dto.step,
+          submittedById,
+          noPendingMessage,
+        );
       },
       { maxWait: 10_000, timeout: 20_000 },
     );
@@ -244,13 +252,358 @@ export class MaterialYieldRecipeProductionService {
     return this.toBundleResponseDto(created);
   }
 
+  /**
+   * Gom các lần báo chưa gửi (đúng phạm vi `scope`: 1 PI hoặc 1 kho tồn chung) của (công thức, công đoạn) thành 1 đợt chờ KCS -
+   * dùng chung cho nhóm theo lệnh và nhóm tồn chung. Gọi TRONG transaction, sau khi đã lấy khoá nhóm.
+   */
+  private async createBundleFromPending(
+    tx: PrismaTx,
+    scope: { productionInvoiceId: bigint } | { warehouseId: bigint },
+    recipeBigId: bigint,
+    step: ProcessStep,
+    submittedById: string,
+    noPendingMessage: () => Promise<string>,
+  ) {
+    const pending = await tx.materialYieldStepBatch.findMany({
+      where: { ...scope, recipeId: recipeBigId, step, materialYieldStepBundleId: null },
+    });
+    const qty = pending.reduce((s, b) => s + b.qty, 0);
+    if (qty <= 0) throw new BadRequestException(await noPendingMessage());
+
+    const bundle = await tx.materialYieldStepBundle.create({
+      data: { ...scope, recipeId: recipeBigId, step, qty, submittedById },
+      include: BUNDLE_INCLUDE,
+    });
+    // Điều kiện "chưa gom" + so số dòng: dòng đã bị bên khác gom thì không gom lần 2 (rollback, không bundle rỗng).
+    const { count } = await tx.materialYieldStepBatch.updateMany({
+      where: { id: { in: pending.map((b) => b.id) }, materialYieldStepBundleId: null },
+      data: { materialYieldStepBundleId: bundle.id },
+    });
+    if (count !== pending.length) throw new BadRequestException(await noPendingMessage());
+    return bundle;
+  }
+
+  // ─── Tồn chung của xưởng (lỗi C, 07/12/2026) ───────────────────────────────
+
+  /**
+   * Xưởng của request báo cắt tồn chung (K4): tài khoản có xưởng thì khoá vào xưởng đó (gửi xưởng khác -> 403); tài khoản không có
+   * xưởng phải gửi `workshopId` (thiếu -> 400). Cùng luật `CutAllocationService.resolveWorkshop` / `WorkshopScopeService.getScope`.
+   */
+  private async resolveSharedWorkshop(
+    userId: string,
+    requested: string | undefined,
+    chooseMessage: string,
+    /** Đầu câu 403 theo thao tác: báo cắt (mặc định) / gửi KCS / xem tồn chung. */
+    forbiddenPrefix = 'Bạn chỉ báo cắt cho',
+  ): Promise<{ id: bigint; name: string }> {
+    // Đọc xưởng của tài khoản trực tiếp (cùng nguồn WorkshopScopeService.getScope: User.workshopId) - giữ nguyên chữ ký constructor.
+    const user = await this.prisma.user.findUnique({
+      where: { id: userId },
+      select: { workshopId: true, workshop: { select: { name: true } } },
+    });
+    const asked = requested ? parseBigIntId(requested) : null;
+    if (user?.workshopId != null) {
+      if (asked != null && asked !== user.workshopId) {
+        throw new ForbiddenException(`${forbiddenPrefix} ${workshopLabel(user.workshop?.name)}`);
+      }
+      return { id: user.workshopId, name: user.workshop?.name ?? '' };
+    }
+    if (asked == null) throw new BadRequestException(chooseMessage);
+    const ws = await this.prisma.workshop.findUnique({
+      where: { id: asked },
+      select: { id: true, name: true, isActive: true },
+    });
+    if (!ws || !ws.isActive) {
+      throw new BadRequestException('Xưởng không tồn tại hoặc đã ngừng hoạt động');
+    }
+    return { id: ws.id, name: ws.name };
+  }
+
+  /** Công thức đã bật tồn chung + công đoạn hợp lệ; ném 400 theo bảng câu lỗi K3. */
+  private async loadSharedRecipeForStep(recipeId: string, step: ProcessStep | null) {
+    const recipe = await this.materialYieldRecipesService.findOneRowOrThrow(recipeId);
+    if (!recipe.sharedPoolSince) {
+      throw new BadRequestException(
+        `${recipe.outputMaterial.name} chưa bật tồn chung - báo cắt theo lệnh`,
+      );
+    }
+    if (step != null) {
+      const orderedSteps = sortProcessSteps(recipe.processSteps);
+      if (orderedSteps.length === 0) {
+        throw new BadRequestException(
+          `${recipe.outputMaterial.name} chưa khai công đoạn nào theo định mức`,
+        );
+      }
+      if (!orderedSteps.includes(step)) {
+        throw new BadRequestException(
+          `${recipe.outputMaterial.name} không có công đoạn ${processStepLabel(step)}`,
+        );
+      }
+    }
+    return recipe;
+  }
+
+  /**
+   * Phôi báo "vừa {công đoạn} xong N {vật tư ra}" vào TỒN CHUNG của xưởng - không chọn lệnh, không chặn "chưa nhận nguyên liệu" (L8),
+   * báo vượt / số cần 0 được (L9). Khoá `material-yield-step-batch:shared:<kho>:<công thức>:<công đoạn>`.
+   */
+  async recordSharedPoolStepBatch(
+    dto: CreateSharedPoolStepBatchDto,
+    reportedById: string,
+    callerMfgRole: string | null,
+    idempotencyKey?: string,
+  ): Promise<MaterialYieldStepBatchResponseDto> {
+    this.assertMfgRoleIsPhoi(callerMfgRole);
+
+    if (idempotencyKey) {
+      const existing = await this.prisma.materialYieldStepBatch.findUnique({
+        where: { idempotencyKey },
+      });
+      if (existing) return this.toBatchResponseDto(existing);
+    }
+
+    const recipe = await this.loadSharedRecipeForStep(dto.recipeId, dto.step);
+    const workshop = await this.resolveSharedWorkshop(
+      reportedById,
+      dto.workshopId,
+      'Chọn xưởng để báo cắt tồn chung',
+    );
+    const recipeBigId = recipe.id;
+    const warehouseId = await sharedPoolWarehouseId(
+      this.prisma,
+      recipe.outputMaterialId,
+      workshop.id,
+    );
+
+    const created = await this.prisma.$transaction(
+      async (tx) => {
+        await lockBusinessKey(
+          tx,
+          `material-yield-step-batch:shared:${warehouseId}:${recipeBigId}:${dto.step}`,
+        );
+        return tx.materialYieldStepBatch.create({
+          data: {
+            warehouseId,
+            recipeId: recipeBigId,
+            step: dto.step,
+            qty: dto.qty,
+            reportedById,
+            idempotencyKey,
+          },
+        });
+      },
+      { maxWait: 10_000, timeout: 20_000 },
+    );
+
+    await auditEvent(this.prisma, this.cls, this.logger, {
+      action: AuditAction.CREATE,
+      tableName: 'MaterialYieldStepBatch',
+      recordId: created.id,
+      newValue: {
+        warehouseId: warehouseId.toString(),
+        workshopId: workshop.id.toString(),
+        recipeId: recipeBigId.toString(),
+        step: dto.step,
+        qty: dto.qty,
+        pool: 'shared',
+      },
+    });
+    return this.toBatchResponseDto(created);
+  }
+
+  /** Gửi KCS các lần báo tồn chung chưa gom của (kho của xưởng, công thức, công đoạn) - cùng luật xưởng với báo cắt. */
+  async submitSharedPoolStep(
+    dto: SubmitSharedPoolStepDto,
+    submittedById: string,
+    callerMfgRole: string | null,
+  ): Promise<MaterialYieldStepBundleResponseDto> {
+    this.assertMfgRoleIsPhoi(callerMfgRole);
+    const recipe = await this.loadSharedRecipeForStep(dto.recipeId, null);
+    const workshop = await this.resolveSharedWorkshop(
+      submittedById,
+      dto.workshopId,
+      'Chọn xưởng để gửi KCS tồn chung',
+      'Bạn chỉ gửi KCS cho',
+    );
+    const warehouseId = await sharedPoolWarehouseId(
+      this.prisma,
+      recipe.outputMaterialId,
+      workshop.id,
+    );
+    return this.submitSharedPoolStepByWarehouse(
+      warehouseId,
+      { recipeId: dto.recipeId, step: dto.step },
+      submittedById,
+      callerMfgRole,
+    );
+  }
+
+  /**
+   * Gom các lần báo tồn chung chưa gom của (kho, công thức, công đoạn) thành 1 đợt chờ KCS. Dùng cho Phôi gửi KCS
+   * (`submitSharedPoolStep`) và cho KCS tự chốt nhóm (FloorReviewService.closeMaterialYieldGroup, `notifyKcs: false`). Không có cổng
+   * lệnh (đợt không thuộc lệnh nào).
+   */
+  async submitSharedPoolStepByWarehouse(
+    warehouseId: bigint,
+    dto: SubmitMaterialYieldStepDto,
+    submittedById: string,
+    callerMfgRole: string | null,
+    opts: { notifyKcs?: boolean } = {},
+  ): Promise<MaterialYieldStepBundleResponseDto> {
+    const notifyKcs = opts.notifyKcs ?? true;
+    this.assertMfgRoleIsPhoi(callerMfgRole);
+    const recipeBigId = parseBigIntId(dto.recipeId);
+
+    const created = await this.prisma.$transaction(
+      async (tx) => {
+        await lockBusinessKey(
+          tx,
+          `material-yield-step-bundle:shared:${warehouseId}:${recipeBigId}:${dto.step}`,
+        );
+        const noPendingMessage = async (): Promise<string> => {
+          const recipe = await tx.materialYieldRecipe.findUnique({
+            where: { id: recipeBigId },
+            select: { outputMaterial: { select: { code: true } } },
+          });
+          return `${recipe?.outputMaterial.code ?? dto.recipeId} công đoạn ${processStepLabel(dto.step)}: không còn lần báo nào chưa chấm (có thể vừa được chốt) - tải lại trang.`;
+        };
+        return this.createBundleFromPending(
+          tx,
+          { warehouseId },
+          recipeBigId,
+          dto.step,
+          submittedById,
+          noPendingMessage,
+        );
+      },
+      { maxWait: 10_000, timeout: 20_000 },
+    );
+
+    await auditEvent(this.prisma, this.cls, this.logger, {
+      action: AuditAction.CREATE,
+      tableName: 'MaterialYieldStepBundle',
+      recordId: created.id,
+      newValue: {
+        warehouseId: warehouseId.toString(),
+        recipeId: recipeBigId.toString(),
+        step: dto.step,
+        qty: created.qty,
+        event: 'submit-to-kcs',
+        pool: 'shared',
+      },
+    });
+    if (notifyKcs) await this.notifyBundleToKcs(created);
+    return this.toBundleResponseDto(created);
+  }
+
+  /**
+   * Khối "Chốt, pat - tồn chung" của Phôi: mỗi công thức đã bật, ở xưởng được xem: tồn chung (có thể âm), nhu cầu còn lại của lệnh
+   * chưa xong, và từng công đoạn: đã báo / chờ KCS / đã đạt. Chỉ đọc.
+   */
+  async getSharedPoolSummary(userId: string, workshopId?: string): Promise<SharedPoolSummaryRow[]> {
+    const workshop = await this.resolveSharedWorkshop(
+      userId,
+      workshopId,
+      'Chọn xưởng để xem tồn chung',
+      'Bạn chỉ xem tồn chung của',
+    );
+    const recipes = await this.prisma.materialYieldRecipe.findMany({
+      where: { isActive: true, sharedPoolSince: { not: null } },
+      include: { outputMaterial: true, inputMaterial: true },
+      orderBy: { id: 'asc' },
+    });
+    if (recipes.length === 0) return [];
+
+    const outputIds = recipes.map((r) => r.outputMaterialId);
+    const demandRows = await loadSharedPoolDemand(this.prisma, {
+      workshopIds: [workshop.id],
+      outputMaterialIds: outputIds,
+    });
+    const demandByMaterial = new Map<string, number>();
+    for (const d of demandRows) {
+      const k = d.outputMaterialId.toString();
+      demandByMaterial.set(k, (demandByMaterial.get(k) ?? 0) + d.remaining);
+    }
+
+    const rows: SharedPoolSummaryRow[] = [];
+    for (const recipe of recipes) {
+      const warehouseId = await sharedPoolWarehouseId(
+        this.prisma,
+        recipe.outputMaterialId,
+        workshop.id,
+      );
+      const [stockAgg, reportedRows, unsentRows, bundles] = await Promise.all([
+        this.prisma.stockQuant.aggregate({
+          where: { warehouseId, materialId: recipe.outputMaterialId },
+          _sum: { qty: true },
+        }),
+        this.prisma.materialYieldStepBatch.groupBy({
+          by: ['step'],
+          where: { warehouseId, recipeId: recipe.id },
+          _sum: { qty: true },
+        }),
+        this.prisma.materialYieldStepBatch.groupBy({
+          by: ['step'],
+          where: { warehouseId, recipeId: recipe.id, materialYieldStepBundleId: null },
+          _sum: { qty: true },
+        }),
+        this.prisma.materialYieldStepBundle.findMany({
+          where: { warehouseId, recipeId: recipe.id },
+          select: {
+            step: true,
+            qty: true,
+            status: true,
+            qcReviews: { select: { failedQty: true, shortQty: true } },
+          },
+        }),
+      ]);
+      const reported = new Map(reportedRows.map((r) => [r.step, r._sum.qty ?? 0]));
+      const unsent = new Map(unsentRows.map((r) => [r.step, r._sum.qty ?? 0]));
+      const steps = sortProcessSteps(recipe.processSteps).map((step) => {
+        let awaiting = 0;
+        let passed = 0;
+        for (const b of bundles) {
+          if (b.step !== step) continue;
+          if (b.status === PieceStepBundleStatus.AWAITING_QC) awaiting += b.qty;
+          else {
+            const notPassed = b.qcReviews.reduce((n, v) => n + v.failedQty + v.shortQty, 0);
+            passed += Math.max(0, b.qty - notPassed);
+          }
+        }
+        return {
+          step,
+          reported: reported.get(step) ?? 0,
+          pendingKcs: (unsent.get(step) ?? 0) + awaiting,
+          passed,
+        };
+      });
+      rows.push({
+        recipeId: recipe.id.toString(),
+        outputMaterialCode: recipe.outputMaterial.code,
+        outputMaterialName: recipe.outputMaterial.name,
+        unit: recipe.outputMaterial.unit,
+        inputMaterialCode: recipe.inputMaterial.code,
+        workshopId: workshop.id.toString(),
+        workshopName: workshop.name,
+        stock: stockAgg._sum.qty?.toNumber() ?? 0,
+        demand: demandByMaterial.get(recipe.outputMaterialId.toString()) ?? 0,
+        steps,
+      });
+    }
+    return rows;
+  }
+
   /** Best-effort NGOÀI transaction - báo KCS có bundle vật tư thành phẩm không gắn mảnh chờ chấm (N-1). Tự đóng ở
-   *  QcReviewsService.reviewMaterialYieldStep(). */
+   *  QcReviewsService.reviewMaterialYieldStep(). Đợt tồn chung (không có PI): tin ghi "Tồn chung <xưởng>" ở chỗ mã lệnh. */
   private async notifyBundleToKcs(bundle: MaterialYieldStepBundleRow): Promise<void> {
     try {
       await this.notifications.emit('MATERIAL_YIELD_STEP_BUNDLE_TO_KCS', {
         entityId: bundle.id.toString(),
-        params: { piCode: bundle.productionInvoice.code },
+        params: {
+          piCode:
+            bundle.productionInvoice?.code ??
+            `Tồn chung ${workshopLabel(bundle.warehouse?.workshop?.name)}`,
+        },
       });
     } catch (error) {
       this.logger.error(
@@ -326,10 +679,22 @@ export class MaterialYieldRecipeProductionService {
     if (passedQty <= 0) return;
 
     const outputMaterial = bundle.recipe.outputMaterial;
-    if (!outputMaterial.warehouseId) {
-      throw new BadRequestException(
-        `Vật tư ${outputMaterial.name} chưa được gán kho - báo Admin cấu hình trước khi duyệt KCS công đoạn cuối`,
-      );
+    // Đợt tồn chung: vào đúng kho tồn chung của xưởng đã báo. Đợt theo lệnh: kho vật tư ra THEO XƯỞNG của lệnh (như mọi vật tư Phôi
+    // sau Đợt 7), không phải `outputMaterial.warehouseId` thô (kho mặc định, luôn là của xưởng đầu tiên).
+    let toWarehouseId: bigint;
+    if (bundle.warehouseId != null) {
+      toWarehouseId = bundle.warehouseId;
+    } else {
+      if (!outputMaterial.warehouseId) {
+        throw new BadRequestException(
+          `Vật tư ${outputMaterial.name} chưa được gán kho - báo Admin cấu hình trước khi duyệt KCS công đoạn cuối`,
+        );
+      }
+      const base = outputMaterial.warehouse;
+      toWarehouseId = base
+        ? (await new WorkshopWarehouseResolver(tx).resolveForPi(base, bundle.productionInvoiceId))
+            .id
+        : outputMaterial.warehouseId;
     }
     const productionWarehouse = await tx.warehouse.findUniqueOrThrow({
       where: { code: PRODUCTION_WAREHOUSE_CODE },
@@ -337,7 +702,7 @@ export class MaterialYieldRecipeProductionService {
     await this.stockLedgerService.postEntry(
       {
         fromWarehouseId: productionWarehouse.id,
-        toWarehouseId: outputMaterial.warehouseId,
+        toWarehouseId,
         materialId: outputMaterial.id,
         qty: passedQty,
         refType: StockLedgerRefType.MATERIAL_YIELD_RECIPE_OUTPUT,
@@ -361,7 +726,8 @@ export class MaterialYieldRecipeProductionService {
   private toBatchResponseDto(batch: MaterialYieldStepBatch): MaterialYieldStepBatchResponseDto {
     return new MaterialYieldStepBatchResponseDto({
       id: batch.id.toString(),
-      productionInvoiceId: batch.productionInvoiceId.toString(),
+      productionInvoiceId: batch.productionInvoiceId?.toString() ?? null,
+      warehouseId: batch.warehouseId?.toString() ?? null,
       recipeId: batch.recipeId.toString(),
       step: batch.step,
       qty: batch.qty,
@@ -375,8 +741,10 @@ export class MaterialYieldRecipeProductionService {
   ): MaterialYieldStepBundleResponseDto {
     return new MaterialYieldStepBundleResponseDto({
       id: bundle.id.toString(),
-      productionInvoiceId: bundle.productionInvoiceId.toString(),
-      piCode: bundle.productionInvoice.code,
+      productionInvoiceId: bundle.productionInvoiceId?.toString() ?? null,
+      piCode: bundle.productionInvoice?.code ?? null,
+      warehouseId: bundle.warehouseId?.toString() ?? null,
+      workshopName: bundle.warehouse?.workshop?.name ?? null,
       recipeId: bundle.recipeId.toString(),
       outputMaterialCode: bundle.recipe.outputMaterial.code,
       outputMaterialName: bundle.recipe.outputMaterial.name,

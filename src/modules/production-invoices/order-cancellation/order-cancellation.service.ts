@@ -1,6 +1,7 @@
 import {
   BadRequestException,
   ConflictException,
+  HttpException,
   Inject,
   Injectable,
   Logger,
@@ -9,6 +10,7 @@ import {
   ForbiddenException,
 } from '@nestjs/common';
 import { ClsService } from 'nestjs-cls';
+import { MaterialYieldRecipePurchaseService } from '../material-yield-recipe-purchase.service';
 import {
   AuditAction,
   BookingStatus,
@@ -265,6 +267,8 @@ export class OrderCancellationService {
     private readonly segmentProduction: SegmentProductionService,
     private readonly stockLedger: StockLedgerService,
     @Optional() private readonly wovenStock?: WovenStockService,
+    /** Lỗi C: mua gộp tồn chung chốt / pat - chạy lại cho xưởng sau khi cả lệnh huỷ (Optional để spec cũ không phải truyền). */
+    @Optional() private readonly sharedPoolPurchase?: MaterialYieldRecipePurchaseService,
   ) {}
 
   // ─── Đọc ────────────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -1484,6 +1488,8 @@ export class OrderCancellationService {
       await this.step('đóng dòng mua của lệnh huỷ', async () => {
         outcome.signedLineCount = await this.closePurchaseLinesOfCancelledInvoice(piId);
       });
+      // Lỗi C: nhu cầu chốt / pat của lệnh huỷ không còn -> tính lại mua gộp cho xưởng (hạ phần thừa chưa ký, đặt lại chỗ mua).
+      await this.recomputeSharedPoolAfterCancel(piId);
       await this.step('đóng thông báo cần xử lý của lệnh huỷ', () =>
         this.resolveNoticesOfCancelledInvoice(piId),
       );
@@ -1503,6 +1509,8 @@ export class OrderCancellationService {
           },
         });
       });
+      // Lỗi C: SKU huỷ bỏ nhu cầu chốt / pat của nó khỏi tồn chung xưởng -> hạ phần mua gộp thừa chưa ký (không đụng dòng theo lệnh).
+      await this.recomputeSharedPoolAfterCancel(piId);
       return;
     }
 
@@ -1678,8 +1686,44 @@ export class OrderCancellationService {
   }
 
   /**
+   * Lỗi C: chạy lại mua gộp tồn chung cho xưởng của lệnh vừa huỷ. Lỗi thì ghi log + báo Admin (loại tin NON_STEEL_PURCHASE_FAILED
+   * sẵn có); Admin làm bù bằng nút "Tính mua tồn chung".
+   */
+  private async recomputeSharedPoolAfterCancel(piId: bigint): Promise<void> {
+    if (!this.sharedPoolPurchase) return;
+    try {
+      await this.sharedPoolPurchase.recomputeSharedPoolForCancelledInvoice(piId);
+    } catch (error) {
+      const message = error instanceof HttpException ? error.message : 'lỗi hệ thống - xem log';
+      this.logger.error(
+        `Huỷ lệnh - mua gộp tồn chung lỗi (PI ${piId}): ${(error as Error).message}`,
+      );
+      try {
+        const pi = await this.prisma.productionInvoice.findUnique({
+          where: { id: piId },
+          select: { code: true },
+        });
+        await this.notifications.emit('NON_STEEL_PURCHASE_FAILED', {
+          entityId: piId.toString(),
+          dedupeKey: `NON_STEEL_PURCHASE_FAILED:${piId}`,
+          params: {
+            piCode: pi?.code ?? `#${piId}`,
+            count: 1,
+            errorMessage: `mua gộp tồn chung chốt/pat: ${message}`,
+          },
+        });
+      } catch (notifyError) {
+        this.logger.error(
+          `Không báo được lỗi mua gộp tồn chung (PI ${piId}): ${(notifyError as Error).message}`,
+        );
+      }
+    }
+  }
+
+  /**
    * Cả lệnh huỷ: dòng mua chưa ký -> đóng (số mua 0, rời đơn đặt hàng nháp); dòng đã ký -> hạ "số cần" về số đã nhận (phần còn về
    * thành tồn chung, "Đóng phần thiếu" không sinh dòng mua bù) và giữ nguyên số đã ký với NCC. Trả số dòng đã ký còn chờ hàng.
+   * Lỗi C: dòng mua tồn chung (sharedPool) KHÔNG đóng / hạ ở đây - lượt mua gộp chạy lại sau đó tự hạ phần thừa.
    */
   private async closePurchaseLinesOfCancelledInvoice(piId: bigint): Promise<number> {
     return this.prisma.$transaction(async (tx) => {
@@ -1696,6 +1740,7 @@ export class OrderCancellationService {
           orderQty: true,
           receivedQty: true,
           supplierOrderId: true,
+          sharedPool: true,
         },
         orderBy: { id: 'asc' },
       });
@@ -1703,6 +1748,9 @@ export class OrderCancellationService {
       let signedPending = 0;
       const now = new Date();
       for (const it of items) {
+        // Lỗi C: dòng mua tồn chung phủ nhu cầu CẢ XƯỞNG, không phải của riêng lệnh này - không đóng / hạ (chưa ký lẫn đã ký);
+        // phần thừa do lệnh huỷ để lượt mua gộp (recomputeSharedPoolAfterCancel) tự hạ.
+        if (it.sharedPool) continue;
         if (isUnsignedStatus(it.status)) {
           detachedOrderIds.push(it.supplierOrderId);
           await tx.purchaseProposalItem.update({

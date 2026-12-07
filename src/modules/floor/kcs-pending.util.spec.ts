@@ -249,6 +249,106 @@ describe('kcs-pending.util - 5 loại đợt', () => {
   });
 });
 
+describe('kcs-pending.util - đợt TỒN CHUNG của xưởng (lỗi C, PI null)', () => {
+  it('đợt chưa gom: gom theo (kho, công thức, công đoạn), kèm xưởng của kho, KHÔNG bị chặn LENH_DUNG dù không có PI nào đang chạy', async () => {
+    const items = await run({
+      materialYieldStepBatch: [
+        {
+          productionInvoiceId: null,
+          warehouseId: 70n,
+          warehouse: { workshopId: 3n },
+          recipeId: 3n,
+          step: 'CAT',
+          reportedAt: T(4),
+        },
+        {
+          productionInvoiceId: null,
+          warehouseId: 70n,
+          warehouse: { workshopId: 3n },
+          recipeId: 3n,
+          step: 'CAT',
+          reportedAt: T(2),
+        },
+        // Kho khác (xưởng khác) cùng công thức + công đoạn: nhóm riêng.
+        {
+          productionInvoiceId: null,
+          warehouseId: 71n,
+          warehouse: { workshopId: 4n },
+          recipeId: 3n,
+          step: 'CAT',
+          reportedAt: T(3),
+        },
+      ],
+      activePis: [],
+    });
+    expect(items).toHaveLength(2);
+    expect(items.every((i) => i.kind === 'MATERIAL_YIELD' && i.state === 'OPEN')).toBe(true);
+    expect(items.every((i) => i.stage === 'PHOI' && i.blockedReason === null)).toBe(true);
+    expect(items.every((i) => i.productionInvoiceId === null)).toBe(true);
+    expect(items.map((i) => i.directWorkshopId)).toEqual([3n, 4n]);
+    expect(items[0].waitingSince).toEqual(T(2));
+    expect(countKcsByStage(items)).toEqual({ phoi: 2, han: 0, son: 0 });
+  });
+
+  it('đợt đã gửi KCS chờ chấm: đếm vào tab Phôi, mang xưởng của kho, mốc chờ lấy từ lần báo sớm nhất', async () => {
+    const items = await run({
+      materialYieldStepBundle: [
+        {
+          productionInvoiceId: null,
+          warehouse: { workshopId: 3n },
+          submittedAt: T(9),
+          batches: [{ reportedAt: T(6) }],
+        },
+      ],
+    });
+    expect(items).toHaveLength(1);
+    expect(items[0]).toMatchObject({
+      kind: 'MATERIAL_YIELD',
+      state: 'AWAITING_QC',
+      stage: 'PHOI',
+      directWorkshopId: 3n,
+      blockedReason: null,
+    });
+    expect(items[0].waitingSince).toEqual(T(6));
+  });
+
+  it('chỉ lấy đợt quá hạn khi có staleBefore (tin chờ lâu cũng thấy đợt tồn chung)', async () => {
+    const items = await run(
+      {
+        materialYieldStepBatch: [
+          {
+            productionInvoiceId: null,
+            warehouseId: 70n,
+            warehouse: { workshopId: 3n },
+            recipeId: 3n,
+            step: 'CAT',
+            reportedAt: T(1),
+          },
+        ],
+      },
+      { staleBefore: T(5) },
+    );
+    expect(items).toHaveLength(1);
+  });
+
+  it('đợt theo lệnh không có directWorkshopId (lọc xưởng vẫn theo PI như cũ)', async () => {
+    const items = await run({
+      materialYieldStepBatch: [
+        {
+          productionInvoiceId: 1n,
+          warehouseId: null,
+          warehouse: null,
+          recipeId: 3n,
+          step: 'CAT',
+          reportedAt: T(1),
+        },
+      ],
+      activePis: [1n],
+    });
+    expect(items[0]).not.toHaveProperty('directWorkshopId');
+  });
+});
+
 describe('kcs-pending.util - PI 1 SKU / nhiều SKU', () => {
   const nullOrderBatch = (reportedById = 'u1') => ({
     productionInvoiceId: 1n,

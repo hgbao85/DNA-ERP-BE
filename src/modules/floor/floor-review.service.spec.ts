@@ -5,7 +5,13 @@ import { PrismaServiceType } from '../../prisma/prisma.service';
 import { MaterialYieldRecipeProductionService } from '../material-yield-recipes/material-yield-recipe-production.service';
 import { ProductionBatchesService } from '../production-batches/production-batches.service';
 import { SteelIssuesService } from '../steel-issues/steel-issues.service';
+import { reverseSharedPoolConsume } from '../production-batches/shared-pool-consume.util';
 import { FloorReviewService } from './floor-review.service';
+
+// Lỗi C: đảo lần báo mảnh gọi bút toán ngược tồn chung - ở đây chỉ kiểm cách gọi, thân hàm có spec riêng.
+jest.mock('../production-batches/shared-pool-consume.util', () => ({
+  reverseSharedPoolConsume: jest.fn().mockResolvedValue(0),
+}));
 
 describe('FloorReviewService.reverse', () => {
   let tx: {
@@ -49,7 +55,7 @@ describe('FloorReviewService.reverse', () => {
     tx = {
       $executeRaw: jest.fn(),
       $queryRaw: jest.fn().mockResolvedValue([{ status: 'CUTTING' }]),
-      floorReport: { create: jest.fn() },
+      floorReport: { create: jest.fn().mockResolvedValue({ id: 500n }) },
       cutPatternSegment: {
         findUnique: jest.fn().mockResolvedValue({ id: 900n, qty: 5 }),
         findMany: jest.fn().mockResolvedValue([{ id: 900n, segmentSpecId: 52n, qty: 5 }]),
@@ -335,6 +341,23 @@ describe('FloorReviewService.reverse', () => {
     });
   });
 
+  it('PIECE: đảo lần báo -> gọi bút toán ngược tồn chung CÙNG transaction với đúng id lần báo gốc + dòng đảo', async () => {
+    prisma.floorReport.findUnique.mockResolvedValue(pieceReport);
+    prisma.productionBatch.findUnique.mockResolvedValue(pieceBatch);
+    tx.productionBatch.findUniqueOrThrow.mockResolvedValue({
+      ...pieceBatch,
+      status: 'OPEN',
+      reportedQty: 10,
+    });
+
+    await service.reverse('11', 'x', 'q');
+
+    expect(reverseSharedPoolConsume).toHaveBeenCalledWith(tx, {
+      floorReportId: 11n,
+      reversalReportId: 500n,
+    });
+  });
+
   it('PIECE: số cần trừ lớn hơn số còn trong đợt (đợt đã bị sửa tay) -> về 0, không âm', async () => {
     prisma.floorReport.findUnique.mockResolvedValue(pieceReport);
     prisma.productionBatch.findUnique.mockResolvedValue(pieceBatch);
@@ -389,7 +412,7 @@ describe('FloorReviewService - KCS chốt để chấm (5 route close)', () => {
   };
   let steelIssues: { finishCutBundle: jest.Mock; submitStepBundle: jest.Mock };
   let productionBatches: { finishProductionBatch: jest.Mock; submitPieceStep: jest.Mock };
-  let yieldProduction: { submitStep: jest.Mock };
+  let yieldProduction: { submitStep: jest.Mock; submitSharedPoolStepByWarehouse: jest.Mock };
   let service: FloorReviewService;
 
   beforeEach(() => {
@@ -411,7 +434,10 @@ describe('FloorReviewService - KCS chốt để chấm (5 route close)', () => {
       finishProductionBatch: jest.fn().mockResolvedValue({ id: '106' }),
       submitPieceStep: jest.fn().mockResolvedValue({ id: '21' }),
     };
-    yieldProduction = { submitStep: jest.fn().mockResolvedValue({ id: '31' }) };
+    yieldProduction = {
+      submitStep: jest.fn().mockResolvedValue({ id: '31' }),
+      submitSharedPoolStepByWarehouse: jest.fn().mockResolvedValue({ id: '32' }),
+    };
     service = new FloorReviewService(
       prisma as unknown as PrismaServiceType,
       steelIssues as unknown as SteelIssuesService,
@@ -550,6 +576,28 @@ describe('FloorReviewService - KCS chốt để chấm (5 route close)', () => {
       'PHOI',
       { gateLabel: GATE, allowCancelled: true },
     );
+  });
+
+  it('lỗi C: nhóm tồn chung (không PI, có kho) -> submitSharedPoolStepByWarehouse với vai PHOI, notifyKcs false, không đụng submitStep', async () => {
+    await expect(
+      service.closeMaterialYieldGroup({ warehouseId: '70', recipeId: '3', step: 'DAP' }, 'kcs-1'),
+    ).resolves.toEqual({ id: '32' });
+    expect(yieldProduction.submitSharedPoolStepByWarehouse).toHaveBeenCalledWith(
+      70n,
+      { recipeId: '3', step: 'DAP' },
+      'kcs-1',
+      'PHOI',
+      { notifyKcs: false },
+    );
+    expect(yieldProduction.submitStep).not.toHaveBeenCalled();
+  });
+
+  it('lỗi C: thiếu cả lệnh lẫn kho -> 400 câu tiếng Việt, không gọi gì', async () => {
+    await expect(
+      service.closeMaterialYieldGroup({ recipeId: '3', step: 'DAP' }, 'kcs-1'),
+    ).rejects.toThrow(BadRequestException);
+    expect(yieldProduction.submitStep).not.toHaveBeenCalled();
+    expect(yieldProduction.submitSharedPoolStepByWarehouse).not.toHaveBeenCalled();
   });
 
   it('chân nhôm: submitStep với vai PHOI, notifyKcs false + nhãn cổng', async () => {

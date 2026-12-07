@@ -177,6 +177,33 @@ describe('MaterialYieldRecipeIssuesService - trần định mức (XK3)', () => 
   });
 });
 
+describe('MaterialYieldRecipeIssuesService.prepareIssue - công thức đã bật tồn chung (lỗi C)', () => {
+  it('xuất theo lệnh cho công thức đã bật -> 400 chỉ sang dòng "Dùng chung", chưa kiểm cổng lệnh', async () => {
+    const recipes = {
+      findOneRowOrThrow: jest.fn().mockResolvedValue({
+        sharedPoolSince: new Date('2026-12-05T00:00:00Z'),
+        outputMaterial: { name: 'Chốt Fi6' },
+        inputMaterial: { name: 'Sắt phi 6', warehouse: null, warehouseId: null },
+      }),
+    };
+    const service = new MaterialYieldRecipeIssuesService(
+      {} as unknown as PrismaServiceType,
+      {} as unknown as StockLedgerService,
+      {} as unknown as StockReservationsService,
+      recipes as unknown as MaterialYieldRecipesService,
+      {} as unknown as NotificationsService,
+      {} as unknown as ClsService<AppClsStore>,
+    );
+    const err = await service
+      .prepareIssue('9', { recipeId: '7', issuedQty: 5 }, null)
+      .catch((e: Error) => e);
+    expect(err).toBeInstanceOf(BadRequestException);
+    expect((err as Error).message).toBe(
+      'Chốt Fi6 đã theo tồn chung - kho xuất Sắt phi 6 bằng dòng "Dùng chung" trên phiếu xuất',
+    );
+  });
+});
+
 describe('MaterialYieldRecipesService.plannedInputQtyForPi (XK3)', () => {
   it('⌈Σ vật tư ra theo định mức các SKU của PI ÷ số thanh ra/cây⌉, không trừ tồn vật tư ra', async () => {
     const db = {

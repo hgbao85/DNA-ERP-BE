@@ -113,6 +113,84 @@ describe('OrderCancellationService - 2 lỗi Cao đợt 1', () => {
     expect(productionInvoices.computeNonSteelPurchaseProposals).not.toHaveBeenCalled();
   });
 
+  describe('lỗi C - dòng mua tồn chung khi huỷ cả lệnh', () => {
+    const item = (over: Record<string, unknown>) => ({
+      id: 1n,
+      proposalId: 10n,
+      status: 'NEW',
+      buyQty: { toNumber: () => 36 },
+      orderQty: null,
+      receivedQty: { toNumber: () => 0 },
+      supplierOrderId: null,
+      sharedPool: false,
+      ...over,
+    });
+
+    it('closePurchaseLinesOfCancelledInvoice: KHÔNG đóng / hạ dòng sharedPool (chưa ký lẫn đã ký); dòng thường vẫn đóng', async () => {
+      const { svc, prisma } = make();
+      const update = jest.fn();
+      const findMany = jest
+        .fn()
+        .mockResolvedValue([
+          item({ id: 1n, sharedPool: true }),
+          item({ id: 2n, sharedPool: true, status: 'PURCHASING' }),
+          item({ id: 3n }),
+        ]);
+      prisma.$transaction = jest.fn((fn: (tx: unknown) => unknown) =>
+        fn({
+          purchaseProposalItem: { findMany, update },
+          purchaseProposal: { update: jest.fn() },
+        }),
+      );
+      await svc.closePurchaseLinesOfCancelledInvoice(89n);
+      expect(
+        (findMany.mock.calls[0] as [{ select: Record<string, boolean> }])[0].select,
+      ).toMatchObject({
+        sharedPool: true,
+      });
+      expect(update).toHaveBeenCalledTimes(1);
+      expect(update.mock.calls[0][0].where).toEqual({ id: 3n });
+    });
+
+    it('huỷ cả lệnh -> chạy lại mua gộp tồn chung cho xưởng sau khi đóng dòng mua', async () => {
+      const { svc, prisma } = make();
+      prisma.productionInvoice.findUnique.mockResolvedValue({
+        status: 'CANCELLED',
+        isMerged: true,
+      });
+      svc.closePurchaseLinesOfCancelledInvoice = jest.fn().mockResolvedValue(0);
+      const recompute = jest.fn().mockResolvedValue(undefined);
+      svc.sharedPoolPurchase = { recomputeSharedPoolForCancelledInvoice: recompute };
+      await svc.afterApproved(outcome(), 'u1');
+      expect(recompute).toHaveBeenCalledWith(89n);
+    });
+
+    it('lượt chạy lại lỗi -> không làm hỏng huỷ lệnh, báo Admin bằng NON_STEEL_PURCHASE_FAILED, câu lỗi hệ thống không lộ tiếng Anh', async () => {
+      const { svc, prisma, notifications } = make();
+      prisma.productionInvoice.findUnique.mockResolvedValue({
+        status: 'CANCELLED',
+        isMerged: true,
+        code: 'PI-9',
+      });
+      svc.sharedPoolPurchase = {
+        recomputeSharedPoolForCancelledInvoice: jest
+          .fn()
+          .mockRejectedValue(new Error('Invalid prisma invocation')),
+      };
+      await expect(svc.recomputeSharedPoolAfterCancel(89n)).resolves.toBeUndefined();
+      expect(notifications.emit).toHaveBeenCalledWith(
+        'NON_STEEL_PURCHASE_FAILED',
+        expect.objectContaining({
+          dedupeKey: 'NON_STEEL_PURCHASE_FAILED:89',
+          params: expect.objectContaining({
+            piCode: 'PI-9',
+            errorMessage: 'mua gộp tồn chung chốt/pat: lỗi hệ thống - xem log',
+          }),
+        }),
+      );
+    });
+  });
+
   it('huỷ cả lệnh -> đóng 4 loại thông báo cần xử lý của lệnh (04/12/2026)', async () => {
     const { svc, prisma, notifications } = make();
     prisma.productionInvoice.findUnique.mockResolvedValue({ status: 'CANCELLED', isMerged: true });

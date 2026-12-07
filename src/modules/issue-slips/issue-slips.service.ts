@@ -1283,7 +1283,14 @@ export class IssueSlipsService {
     if (!m.warehouseId || !m.warehouse) {
       throw new BadRequestException(`Vật tư ${m.code} chưa được gán kho`);
     }
-    if (m.materialGroup?.systemKey === MATERIAL_GROUP_SYSTEM_KEYS.STEEL_BAR) {
+    // Lỗi C: sắt phi / la tấm là vật tư VÀO của công thức đã bật tồn chung thì xuất "Dùng chung" được; sắt khác vẫn theo lệnh.
+    if (
+      m.materialGroup?.systemKey === MATERIAL_GROUP_SYSTEM_KEYS.STEEL_BAR &&
+      !(await this.prisma.materialYieldRecipe.findFirst({
+        where: { inputMaterialId: materialId, isActive: true, sharedPoolSince: { not: null } },
+        select: { id: true },
+      }))
+    ) {
       throw new BadRequestException(`Sắt (${m.code}) xuất theo lệnh, không xuất dùng chung`);
     }
     // Thủ kho Phôi/Hàn/Sơn xuất "Dùng chung" từ CHÍNH kho mình (vd đá cắt kho mặc định kho Phôi, đã

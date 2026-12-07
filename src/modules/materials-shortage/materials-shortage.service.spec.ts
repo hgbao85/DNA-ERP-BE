@@ -86,6 +86,8 @@ describe('MaterialsShortageService', () => {
         findMany: jest.fn().mockImplementation(() => Promise.resolve(items)),
       },
       stockQuant: { findMany: jest.fn().mockImplementation(() => Promise.resolve(quants)) },
+      // Không công thức nào bật tồn chung -> đường cũ.
+      materialYieldRecipe: { findMany: jest.fn().mockResolvedValue([]) },
       productionInvoice: {
         findMany: jest.fn().mockResolvedValue([
           { id: 7n, code: 'PI-7' },

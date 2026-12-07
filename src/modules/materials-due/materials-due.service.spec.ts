@@ -457,6 +457,7 @@ describe('MaterialsDueService (Phần A – Đợt 4, YC6)', () => {
       const where = calls[0][0].where;
       expect(where).toEqual({
         status: { in: ['NEW', 'QUOTING', 'SUBMITTED', 'PURCHASING'] },
+        sharedPool: false, // lỗi C (R4): dòng mua tồn chung không là vật tư cần về của lệnh chứa nó
         proposal: { productionInvoiceId: { not: null } },
       });
     });

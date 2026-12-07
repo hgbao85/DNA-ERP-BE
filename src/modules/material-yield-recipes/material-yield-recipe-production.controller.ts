@@ -21,6 +21,11 @@ import { RequirePermissions } from '../../common/decorators/require-permissions.
 import { CreateMaterialYieldStepBatchDto } from './dto/create-material-yield-step-batch.dto';
 import { ListMaterialYieldStepBundlesQueryDto } from './dto/list-material-yield-step-bundles-query.dto';
 import { SubmitMaterialYieldStepDto } from './dto/submit-material-yield-step.dto';
+import {
+  CreateSharedPoolStepBatchDto,
+  SharedPoolSummaryQueryDto,
+  SubmitSharedPoolStepDto,
+} from './dto/shared-pool-step.dto';
 import { MaterialYieldRecipeProductionService } from './material-yield-recipe-production.service';
 
 // Tái dùng ĐÚNG permission module PRODUCTION_BATCH (không tạo module quyền riêng) - cùng tiền lệ
@@ -60,6 +65,43 @@ export class MaterialYieldRecipeProductionController {
     @CurrentUser('mfgRole') mfgRole: string | null,
   ) {
     return this.service.submitStep(id, dto, userId, mfgRole);
+  }
+
+  // ─── Tồn chung của xưởng (lỗi C, 07/12/2026): chốt / pat báo theo XƯỞNG, không chọn lệnh ───────────────────
+
+  /** Phôi báo cắt chốt / pat vào tồn chung của xưởng. Xưởng theo tài khoản (K4); tài khoản không có xưởng gửi `workshopId`. */
+  @Post('material-yield-recipes/shared-pool/step-batches')
+  @RequirePermissions(CREATE)
+  @RequireMfgRole(MfgRole.PHOI)
+  recordSharedPoolStepBatch(
+    @Body() dto: CreateSharedPoolStepBatchDto,
+    @CurrentUser('id') userId: string,
+    @CurrentUser('mfgRole') mfgRole: string | null,
+    @Headers('Idempotency-Key') idempotencyKey: string | undefined,
+  ) {
+    return this.service.recordSharedPoolStepBatch(dto, userId, mfgRole, idempotencyKey);
+  }
+
+  /** Gửi KCS các lần báo tồn chung chưa gom của (kho xưởng, công thức, công đoạn). */
+  @Post('material-yield-recipes/shared-pool/step-bundles')
+  @RequirePermissions(CREATE)
+  @RequireMfgRole(MfgRole.PHOI)
+  submitSharedPoolStep(
+    @Body() dto: SubmitSharedPoolStepDto,
+    @CurrentUser('id') userId: string,
+    @CurrentUser('mfgRole') mfgRole: string | null,
+  ) {
+    return this.service.submitSharedPoolStep(dto, userId, mfgRole);
+  }
+
+  /** Khối "Chốt, pat - tồn chung": tồn, nhu cầu, tiến độ từng công đoạn của mỗi công thức đã bật ở 1 xưởng. */
+  @Get('material-yield-recipes/shared-pool/summary')
+  @RequirePermissions(VIEW)
+  getSharedPoolSummary(
+    @Query() query: SharedPoolSummaryQueryDto,
+    @CurrentUser('id') userId: string,
+  ) {
+    return this.service.getSharedPoolSummary(userId, query.workshopId);
   }
 
   /** Phôi xem lại bundle theo PI (lịch sử + đang chờ KCS) - dùng cho StepPanel bên FE. */

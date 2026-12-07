@@ -125,6 +125,8 @@ describe('IssueSlipsService - phiếu xuất XK (Đợt 6, bản v8 YC4)', () =>
           Promise.resolve({ id: 11n, code: where.code }),
         ),
       },
+      // Lỗi C: sắt là vật tư VÀO của công thức đã bật tồn chung thì xuất Dùng chung được (mặc định: chưa có công thức nào bật).
+      materialYieldRecipe: { findFirst: jest.fn().mockResolvedValue(null) },
       productionOrder: { findMany: jest.fn().mockResolvedValue([]) },
       productionInvoice: { findMany: jest.fn().mockResolvedValue([]) },
       productionInvoiceItem: { findMany: jest.fn().mockResolvedValue([]) },
@@ -417,6 +419,40 @@ describe('IssueSlipsService - phiếu xuất XK (Đợt 6, bản v8 YC4)', () =>
         ),
       ).rejects.toThrow(ForbiddenException);
     });
+  });
+
+  it('lỗi C: sắt là vật tư VÀO của công thức đã bật tồn chung -> dòng "Dùng chung" qua; sắt khác vẫn "xuất theo lệnh"', async () => {
+    prisma.material.findUnique.mockResolvedValue({
+      code: 'SAT-006',
+      warehouseId: 6n,
+      warehouse: { code: 'phoi-son-han' },
+      materialGroup: { systemKey: 'STEEL_BAR' },
+    });
+    prisma.materialYieldRecipe.findFirst.mockResolvedValueOnce({ id: 7n });
+    await service.create(
+      {
+        recipientName: 'Tổ nhận',
+        lines: [{ kind: IssueSlipLineKind.SHARED, materialId: '61', qty: 25 }],
+      },
+      'kho-1',
+      null,
+    );
+    expect(prisma.issueSlip.create).toHaveBeenCalled();
+    expect(prisma.materialYieldRecipe.findFirst).toHaveBeenCalledWith({
+      where: { inputMaterialId: 61n, isActive: true, sharedPoolSince: { not: null } },
+      select: { id: true },
+    });
+    // công thức chưa bật (findFirst -> null): sắt vẫn bị chặn như cũ
+    await expect(
+      service.create(
+        {
+          recipientName: 'Tổ nhận',
+          lines: [{ kind: IssueSlipLineKind.SHARED, materialId: '61', qty: 25 }],
+        },
+        'kho-1',
+        null,
+      ),
+    ).rejects.toThrow('xuất theo lệnh, không xuất dùng chung');
   });
 
   describe('confirm (bước 2: ảnh phiếu ký -> trừ tồn mọi dòng)', () => {

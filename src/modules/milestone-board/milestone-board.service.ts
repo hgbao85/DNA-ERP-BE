@@ -482,7 +482,8 @@ export class MilestoneBoardService {
   /** Mọi dòng đề xuất mua của các PI (gộp theo PI như FE `getPurchasingRows`), kèm nhóm mốc mua của vật tư. */
   private async loadPurchaseLines(piIds: bigint[]): Promise<PurchaseLine[]> {
     const rows = await this.prisma.purchaseProposalItem.findMany({
-      where: { proposal: { productionInvoiceId: { in: [...new Set(piIds)] } } },
+      // Lỗi C (R4): dòng mua tồn chung là hàng dùng chung, không phải mốc mua của lệnh chứa nó.
+      where: { sharedPool: false, proposal: { productionInvoiceId: { in: [...new Set(piIds)] } } },
       select: {
         id: true,
         materialId: true,

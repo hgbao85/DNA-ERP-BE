@@ -22,6 +22,13 @@ export interface ShortageDemand {
   rankItemId: bigint;
 }
 
+/** Hàng đã đặt về độc lập với nhu cầu (dòng mua tồn chung - không thuộc nhu cầu của lệnh chứa nó, R4). */
+export interface ShortageSupply {
+  /** Hạn nhập kho (YYYY-MM-DD). */
+  day: string;
+  qty: number;
+}
+
 export interface ShortageResult {
   demandInHorizon: number;
   firstShortDay: string | null;
@@ -63,6 +70,8 @@ export function computeShortage(input: {
   horizonEnd: string;
   onHand: number;
   demands: readonly ShortageDemand[];
+  /** Hàng đặt về không gắn nhu cầu (dòng mua tồn chung); cùng luật hạn nhập kho như `orderedQty`. */
+  supplies?: readonly ShortageSupply[];
 }): ShortageResult {
   const { today, horizonEnd, onHand } = input;
   const inHorizon = input.demands
@@ -80,6 +89,12 @@ export function computeShortage(input: {
     // Hạn nhập kho = ngày cần thô; tới hạn hôm nay hoặc đã quá mà chưa nhập thì không tính là sẽ về.
     if (d.needDay! <= today) overdueOrdered += d.orderedQty;
     else supplyByDay.set(d.day, (supplyByDay.get(d.day) ?? 0) + d.orderedQty);
+  }
+
+  for (const sp of input.supplies ?? []) {
+    if (sp.qty <= 0) continue;
+    if (sp.day <= today) overdueOrdered += sp.qty;
+    else if (sp.day <= horizonEnd) supplyByDay.set(sp.day, (supplyByDay.get(sp.day) ?? 0) + sp.qty);
   }
 
   const days = [...new Set([...demandByDay.keys(), ...supplyByDay.keys()])].sort();

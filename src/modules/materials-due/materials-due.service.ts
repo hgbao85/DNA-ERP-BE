@@ -250,6 +250,8 @@ export class MaterialsDueService {
     const lines = await this.prisma.purchaseProposalItem.findMany({
       where: {
         status: { in: [...OPEN_STATUSES] },
+        // Lỗi C (R4): dòng mua tồn chung không phải vật tư cần về của lệnh chứa nó (có "Thiếu theo ngày" riêng cho tồn chung).
+        sharedPool: false,
         proposal: { productionInvoiceId: { not: null } },
       },
       select: {

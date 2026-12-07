@@ -1,4 +1,4 @@
-import { ApiProperty } from '@nestjs/swagger';
+import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Exclude, Expose } from 'class-transformer';
 import { ProcessStep } from '../../../generated/prisma/client';
 import { PROCESS_STEPS } from '../../../common/constants/process-steps.constant';
@@ -6,7 +6,9 @@ import { PROCESS_STEPS } from '../../../common/constants/process-steps.constant'
 @Exclude()
 export class MaterialYieldStepBatchResponseDto {
   @Expose() @ApiProperty() id!: string;
-  @Expose() @ApiProperty() productionInvoiceId!: string;
+  /** null = lần báo tồn chung của xưởng (lỗi C 07/12/2026). */
+  @Expose() @ApiProperty({ type: String, nullable: true }) productionInvoiceId!: string | null;
+  @Expose() @ApiPropertyOptional({ type: String, nullable: true }) warehouseId?: string | null;
   @Expose() @ApiProperty() recipeId!: string;
   @Expose() @ApiProperty({ enum: PROCESS_STEPS }) step!: ProcessStep;
   @Expose() @ApiProperty() qty!: number;
