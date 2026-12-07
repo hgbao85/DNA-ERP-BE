@@ -211,6 +211,10 @@ export class MaterialYieldRecipeIssuesService {
             issuedQty: dto.issuedQty,
             issuedById,
             idempotencyKey,
+            // 07/12/2026 (gộp xuất + nhận): phiếu XK có ảnh chữ ký -> ghi ĐÃ NHẬN ngay, cùng MaterialYieldIssuesService.createInTx.
+            status: MaterialYieldIssueStatus.RECEIVED,
+            receivedQty: dto.issuedQty,
+            receivedAt: new Date(),
           },
           include: ISSUE_INCLUDE,
         });
@@ -230,7 +234,7 @@ export class MaterialYieldRecipeIssuesService {
     }
   }
 
-  /** Sau commit: nhật ký + báo Phôi nhận. */
+  /** Sau commit: nhật ký (+ báo Phôi nhận nếu đợt còn chờ nhận - từ 07/12/2026 đợt mới đã ghi nhận luôn nên không báo). */
   async afterCreate(created: MaterialYieldRecipeIssueRow, issuedById: string): Promise<void> {
     void issuedById;
     await auditEvent(this.prisma, this.cls, this.logger, {
@@ -243,7 +247,7 @@ export class MaterialYieldRecipeIssuesService {
         issuedQty: created.issuedQty,
       },
     });
-    await this.notifyIssuedToPhoi(created);
+    if (created.status === MaterialYieldIssueStatus.ISSUED) await this.notifyIssuedToPhoi(created);
   }
 
   private async postLedgerEntry(

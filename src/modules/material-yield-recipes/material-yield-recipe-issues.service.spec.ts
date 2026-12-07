@@ -96,6 +96,17 @@ describe('MaterialYieldRecipeIssuesService - thông báo', () => {
 
     await expect(service.receive('5', {}, 'u1', 'PHOI')).resolves.toBeDefined();
   });
+
+  it('07/12/2026: đợt xuất đã ghi nhận luôn -> afterCreate không báo Phôi "vào xác nhận nhận"; đợt còn chờ nhận vẫn báo', async () => {
+    await service.afterCreate({ ...issueRow, status: 'RECEIVED' } as never, 'u0');
+    expect(notifications.emit).not.toHaveBeenCalled();
+
+    await service.afterCreate(issueRow as never, 'u0');
+    expect(notifications.emit).toHaveBeenCalledWith(
+      'MATERIAL_YIELD_RECIPE_ISSUE_TO_PHOI',
+      expect.anything(),
+    );
+  });
 });
 
 /** Rà soát 14/11 XK3: xuất theo công thức chặn vượt định mức như các luồng tiêu hao / vật tư thành phẩm / đóng gói. */
@@ -174,6 +185,20 @@ describe('MaterialYieldRecipeIssuesService - trần định mức (XK3)', () => 
     expect(reservations.getAvailableQty).toHaveBeenCalledWith(tx, 6n, 77n, 100, undefined, 9n);
     expect(tx.materialYieldRecipeIssue.create).not.toHaveBeenCalled();
     expect(reservations.drainPoolBestEffort).not.toHaveBeenCalled();
+  });
+
+  it('07/12/2026 gộp xuất + nhận: ghi đợt xuất ở trạng thái ĐÃ NHẬN, số nhận = số xuất', async () => {
+    tx.materialYieldRecipeIssue.aggregate.mockResolvedValue({
+      _sum: { issuedQty: { toNumber: () => 0 } },
+    });
+    tx.materialYieldRecipeIssue.create.mockRejectedValue(new Error('dừng sau khi ghi'));
+    await service.createInTx(tx as never, prepared, 'u1').catch(() => undefined);
+    const arg = (tx.materialYieldRecipeIssue.create.mock.calls as unknown[][])[0][0] as {
+      data: Record<string, unknown>;
+    };
+    expect(arg.data).toMatchObject({ status: 'RECEIVED', receivedQty: 5, issuedQty: 5 });
+    expect(arg.data.receivedAt).toBeInstanceOf(Date);
+    expect(arg.data).not.toHaveProperty('receivedById');
   });
 });
 

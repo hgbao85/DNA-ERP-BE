@@ -305,6 +305,9 @@ export class MaterialYieldIssuesService {
         );
       }
 
+      // 07/12/2026 (anh Nhân chốt gộp xuất + nhận, cả Sắt La / thanh nhôm): chỉ còn xuất qua phiếu XK có ảnh chữ ký người
+      // nhận -> ghi ĐÃ NHẬN ngay, số nhận = số xuất, không người nhận riêng (receivedById trống) - cùng cách vật tư Hàn/Sơn
+      // (MaterialIssuesService, 18/11). Ai ký nhận trên phiếu chịu trách nhiệm khi thiếu. Đợt cũ còn ISSUED vẫn nhận bằng receive().
       const issue = await tx.materialYieldIssue.create({
         data: {
           productionOrderId: order.id,
@@ -312,6 +315,9 @@ export class MaterialYieldIssuesService {
           issuedQty: dto.issuedQty,
           issuedById,
           idempotencyKey,
+          status: MaterialYieldIssueStatus.RECEIVED,
+          receivedQty: dto.issuedQty,
+          receivedAt: new Date(),
         },
         include: MATERIAL_YIELD_ISSUE_INCLUDE,
       });
@@ -336,12 +342,14 @@ export class MaterialYieldIssuesService {
     }
   }
 
-  /** Sau commit: báo Phôi nhận, nhật ký, realtime. */
+  /** Sau commit: nhật ký, realtime. 07/12/2026: đợt xuất đã ghi nhận luôn nên không còn tin "vào xác nhận nhận" cho Phôi. */
   async afterCreate(created: MaterialYieldIssueRow, issuedById: string): Promise<void> {
-    await this.notifyMaterialYieldIssueToPhoi(
-      created,
-      created.productionOrder.productionInvoiceItem.productionInvoice?.code ?? '?',
-    );
+    if (created.status === MaterialYieldIssueStatus.ISSUED) {
+      await this.notifyMaterialYieldIssueToPhoi(
+        created,
+        created.productionOrder.productionInvoiceItem.productionInvoice?.code ?? '?',
+      );
+    }
     await auditEvent(this.prisma, this.cls, this.logger, {
       action: AuditAction.CREATE,
       tableName: 'MaterialYieldIssue',
