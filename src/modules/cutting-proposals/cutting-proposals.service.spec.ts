@@ -3750,6 +3750,8 @@ describe('CuttingProposalsService', () => {
           status: PurchaseProposalStatus;
           buyQty: number;
           orderQty?: number | null;
+          /** Lỗi C: dòng mua gộp tồn chung (chốt) cùng vật tư sắt phi. */
+          sharedPool?: boolean;
         }[];
       }) => {
         prisma.cuttingProposal.findUnique.mockResolvedValue({
@@ -3958,6 +3960,63 @@ describe('CuttingProposalsService', () => {
           'PURCHASE_DEMAND_DROPPED',
           expect.anything(),
         );
+      });
+
+      describe('Lỗi C (07/12/2026): dòng mua gộp tồn chung cùng vật tư sắt phi không thuộc lệnh', () => {
+        it('dòng tồn chung chưa ký (id nhỏ hơn) KHÔNG bị ghi đè - sắt cắt của lệnh tạo dòng riêng', async () => {
+          await setupApprove({
+            gross: 30,
+            existing: [],
+            proposalItems: [
+              { id: 4999n, status: PurchaseProposalStatus.NEW, buyQty: 50, sharedPool: true },
+            ],
+          });
+
+          expect(prisma.purchaseProposalItem.update).not.toHaveBeenCalledWith(
+            expect.objectContaining({ where: { id: 4999n } }),
+          );
+          expect(prisma.purchaseProposalItem.create).toHaveBeenCalledWith({
+            data: expect.objectContaining({
+              proposalId: 900n,
+              materialId: 30n,
+              buyQty: 30,
+            }) as unknown,
+          });
+        });
+
+        it('dòng tồn chung + dòng của lệnh cùng vật tư: chỉ ghi dòng của lệnh, không trừ số dòng tồn chung', async () => {
+          await setupApprove({
+            gross: 30,
+            existing: [{ status: PurchaseProposalStatus.NEW, buyQty: 20 }],
+            proposalItems: [
+              { id: 4999n, status: PurchaseProposalStatus.NEW, buyQty: 50, sharedPool: true },
+              { id: 5000n, status: PurchaseProposalStatus.NEW, buyQty: 20 },
+            ],
+          });
+
+          expect(prisma.purchaseProposalItem.update).toHaveBeenCalledTimes(1);
+          expect(prisma.purchaseProposalItem.update).toHaveBeenCalledWith({
+            where: { id: 5000n },
+            data: expect.objectContaining({ buyQty: 30 }) as unknown,
+          });
+        });
+
+        it('hàng đang về của lệnh (dòng đã ký) không đếm dòng mua tồn chung', async () => {
+          await setupApprove({
+            gross: 30,
+            existing: [],
+            proposalItems: [],
+          });
+
+          expect(prisma.purchaseProposalItem.findMany).toHaveBeenCalledWith(
+            expect.objectContaining({
+              where: expect.objectContaining({
+                status: PurchaseProposalStatus.PURCHASING,
+                sharedPool: false,
+              }) as unknown,
+            }),
+          );
+        });
       });
 
       it('nhiều dòng chưa ký cùng vật tư: phần kế hoạch trừ số của dòng chưa ký còn lại, không đếm đúp', async () => {
