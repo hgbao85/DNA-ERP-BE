@@ -521,12 +521,25 @@ describe('Lỗi C: quyền + contract HTTP tồn chung chốt / pat (e2e, DB tes
       expect(res.status).toBe(200);
       const d = dataOf<Record<string, unknown>>(res);
       expect(Object.keys(d).sort()).toEqual(
-        ['daysEarly', 'heldForEarlier', 'phoiStart', 'steel', 'warn'].sort(),
+        [
+          'cuttingRecheckRequired',
+          'daysEarly',
+          'heldForEarlier',
+          'pendingPurchase',
+          'phoiStart',
+          'steel',
+          'warn',
+        ].sort(),
       );
       expect({ warn: d.warn, daysEarly: d.daysEarly, phoiStart: d.phoiStart }).toEqual({
         warn: true,
         daysEarly: 5,
         phoiStart: dayPlus(5),
+      });
+      // V18 (đợt 2 E2E 05/12): lệnh không đổi xưởng, không có dòng mua -> không nhắc thêm.
+      expect({ recheck: d.cuttingRecheckRequired, pending: d.pendingPurchase }).toEqual({
+        recheck: false,
+        pending: [],
       });
     });
 
