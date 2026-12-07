@@ -476,6 +476,8 @@ describe('IssueSlipsService - phiếu xuất XK (Đợt 6, bản v8 YC4)', () =>
         expect.objectContaining({ productionInvoiceId: 500n, barCount: 10 }),
         'kho-1',
         'issue-slip:9:line:11',
+        // 07/12/2026 (gộp xuất + nhận sắt): phiếu có ảnh chữ ký -> đợt sắt ghi nhận luôn.
+        { receivedOnIssue: true },
       );
       expect(prisma.issueSlipLine.update).toHaveBeenCalledWith({
         where: { id: 11n },

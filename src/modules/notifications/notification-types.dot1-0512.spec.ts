@@ -101,6 +101,14 @@ describe('E04: tên vật tư + đơn vị hiển thị trong tin nhận hàng /
     expect(msg).not.toContain('SAT-001');
     expect(msg).not.toContain('SAT-002');
   });
+
+  it('STEEL_ISSUE_TO_PHOI 07/12 (gộp xuất + nhận sắt): received -> "cắt được ngay", không bảo quét Khu nhận sắt; thiếu cờ giữ câu cũ', () => {
+    const base = { piCode: 'PI-1', materialCode: 'SAT-001', barCount: 4 };
+    const t = title('STEEL_ISSUE_TO_PHOI', { ...base, received: true });
+    expect(t).toContain('cắt được ngay');
+    expect(t).not.toContain('Khu nhận sắt');
+    expect(title('STEEL_ISSUE_TO_PHOI', base)).toContain('Khu nhận sắt');
+  });
 });
 
 describe('E05: STAGE_HANDOVER_OVERRIDE title không ngoặc lồng', () => {

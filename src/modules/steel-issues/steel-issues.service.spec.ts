@@ -823,6 +823,43 @@ describe('SteelIssuesService', () => {
       expect(prisma.steelIssue.create).not.toHaveBeenCalled();
     });
 
+    it('07/12/2026 gộp xuất + nhận sắt: receivedOnIssue -> ghi luôn RECEIVED đủ số cây (không người nhận trong hệ thống)', async () => {
+      (lockPisForIssue as jest.Mock).mockResolvedValueOnce(
+        new Map([['1', { workshopId: 5n, cuttingRecheckRequired: false }]]),
+      );
+      prisma.steelIssue.create.mockResolvedValueOnce({ id: 9n });
+
+      await service.createInTx(prisma as unknown as PrismaTx, prepared, 'user-1', 'k-1', {
+        receivedOnIssue: true,
+      });
+
+      const data = (prisma.steelIssue.create.mock.calls as unknown[][])[0][0] as {
+        data: Record<string, unknown>;
+      };
+      expect(data.data).toMatchObject({
+        status: SteelIssueStatus.RECEIVED,
+        receivedBarCount: 2,
+        issuedById: 'user-1',
+      });
+      expect(data.data.receivedAt).toBeInstanceOf(Date);
+      expect(data.data).not.toHaveProperty('receivedById');
+    });
+
+    it('không có receivedOnIssue -> vẫn ISSUED như cũ (chờ nhận)', async () => {
+      (lockPisForIssue as jest.Mock).mockResolvedValueOnce(
+        new Map([['1', { workshopId: 5n, cuttingRecheckRequired: false }]]),
+      );
+      prisma.steelIssue.create.mockResolvedValueOnce({ id: 9n });
+
+      await service.createInTx(prisma as unknown as PrismaTx, prepared, 'user-1');
+
+      const data = (prisma.steelIssue.create.mock.calls as unknown[][])[0][0] as {
+        data: Record<string, unknown>;
+      };
+      expect(data.data).not.toHaveProperty('status');
+      expect(data.data).not.toHaveProperty('receivedAt');
+    });
+
     it('so xưởng SAU khoá với xưởng lúc tra kho; đổi xưởng chen giữa -> 409, không ghi', async () => {
       const locked = { workshopId: 6n, cuttingRecheckRequired: false };
       (lockPisForIssue as jest.Mock).mockResolvedValueOnce(new Map([['1', locked]]));

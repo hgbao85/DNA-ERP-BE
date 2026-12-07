@@ -755,7 +755,10 @@ export class IssueSlipsService {
             continue;
           }
           if (p.kind === 'STEEL') {
-            const issue = await this.steelIssues.createInTx(tx, p.prepared, userId, key);
+            // 07/12/2026 (anh Nhân chốt gộp xuất + nhận sắt): phiếu đã có ảnh chữ ký người nhận -> sắt ghi nhận luôn, Phôi cắt ngay.
+            const issue = await this.steelIssues.createInTx(tx, p.prepared, userId, key, {
+              receivedOnIssue: true,
+            });
             await tx.issueSlipLine.update({
               where: { id: p.lineId },
               data: { steelIssueId: issue.id },
