@@ -3623,9 +3623,15 @@ export class CuttingProposalsService implements OnApplicationBootstrap {
 
           // Huỷ lệnh câu 5: hạ buyQty dòng sắt ĐÃ KÝ (PURCHASING) về nhu cầu mới (cộng phần đã nhận), không dưới số đã
           // nhận; hàng về vượt thành tồn chung, "Đóng phần thiếu" không mua bù. Chỉ khi luồng huỷ yêu cầu.
+          // Lỗi C (07/12/2026): dòng mua GỘP tồn chung (sharedPool - chốt / pat của cả xưởng) nằm chung đề xuất của lệnh nhưng
+          // không thuộc lệnh. Sắt phi vừa cắt đoạn vừa là nguyên liệu chốt (SAT-006/007/013) nên cùng materialId - lượt sắt theo
+          // lệnh phải bỏ qua dòng đó, nếu không sẽ ghi đè số mua gộp hoặc tính nó là hàng đang về của lệnh.
+          const ownItems = existingProposal
+            ? existingProposal.items.filter((x) => !x.sharedPool)
+            : [];
           if (opts.lowerSignedOnDrop && existingProposal) {
             for (const [materialId, n] of netByMaterial) {
-              const signed = existingProposal.items.filter(
+              const signed = ownItems.filter(
                 (x) =>
                   x.materialId === materialId && x.status === PurchaseProposalStatus.PURCHASING,
               );
@@ -3654,7 +3660,7 @@ export class CuttingProposalsService implements OnApplicationBootstrap {
               // sửa). `planned` (= số phải mua thêm, xem loadSteelNetRequirement) đã trừ sẵn phần đã xuất / đang giữ /
               // đang về, nên ở đây chỉ còn việc ghi nó vào đúng dòng kế hoạch. Mỗi vật tư tối đa 1 dòng NEW.
               // Dòng CHƯA ký (NEW/QUOTING/SUBMITTED/REJECTED) nhận phần kế hoạch; dòng ĐÃ ký (PURCHASING)/PURCHASED không đụng.
-              const unsignedLines = sortItemsById(existingProposal.items).filter(
+              const unsignedLines = sortItemsById(ownItems).filter(
                 (x) => x.materialId === it.materialId && isUnsignedStatus(x.status),
               );
               const plannedLine = unsignedLines[0];
@@ -3666,7 +3672,7 @@ export class CuttingProposalsService implements OnApplicationBootstrap {
                   (sum, x) => sum + effectiveOrderQty(x.buyQty.toNumber(), x.orderQty?.toNumber()),
                   0,
                 );
-              const anyLine = existingProposal.items.find((x) => x.materialId === it.materialId);
+              const anyLine = ownItems.find((x) => x.materialId === it.materialId);
 
               // L3 (2026-08-26): stockLengthMm PHẢI đi kèm mọi đường ghi - thiếu thì dòng sắt của
               // SKU thứ 2 trở đi mất cỡ cây và Mua hàng đặt nhầm về 6000mm mặc định. An toàn ghi
@@ -4665,6 +4671,8 @@ export class CuttingProposalsService implements OnApplicationBootstrap {
           materialId,
           status: PurchaseProposalStatus.PURCHASING,
           proposal: { productionInvoiceId },
+          // Lỗi C: dòng mua gộp tồn chung (chốt) cùng vật tư sắt phi không phải hàng đang về của lệnh.
+          sharedPool: false,
         },
         select: { buyQty: true, orderQty: true, receivedQty: true },
       }),
