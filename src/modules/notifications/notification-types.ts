@@ -2230,6 +2230,20 @@ const notificationTypeDefinitions = {
     notifyActor: true,
   } satisfies NotificationTypeDef<CuttingSolveNotificationParams>,
 
+  /** Tính cắt nháp đợt 5 (anh Nhân 07/12/2026 câu 6): Sales huỷ dòng đơn / đổi số bộ làm nháp chưa tạo lệnh không còn dùng được -
+   *  nháp tự huỷ, báo đích danh người bấm Tính để tính lại nếu cần. */
+  CUTTING_DRAFT_CANCELLED_BY_SALES: {
+    category: 'ALERT',
+    severity: 'WARNING',
+    entityType: 'CUTTING_PROPOSAL',
+    title: (p: CuttingSolveNotificationParams) => `Nháp tính cắt đã huỷ: ${p.label}`,
+    message: (p: CuttingSolveNotificationParams) =>
+      `${p.reason ?? 'Đơn hàng vừa đổi'} - nháp này không dùng được nữa nên đã tự huỷ. Vào "Tối ưu cắt sắt" tính lại nếu còn cần.`,
+    link: () => ({ module: 'production_plan', page: 'gom-cat' }),
+    recipients: (p: CuttingSolveNotificationParams) => ({ userIds: [p.requestedById] }),
+    notifyActor: true,
+  } satisfies NotificationTypeDef<CuttingSolveNotificationParams>,
+
   // ─── Phase 3b, nhóm 7.5-iv "Xuất/nhận đan" (2026-09-28, xem changelog mục 26) ──────────────
   /** Kho vật tư-TP xuất mảnh cho 1 điểm đan (`WeavingIssuesService.create()`) - báo kho thành phẩm
    *  biết có hàng đang treo tại điểm đan đó, chờ nhận về. Tự đóng khi kho thành phẩm nhận ĐỦ

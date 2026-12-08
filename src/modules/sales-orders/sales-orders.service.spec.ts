@@ -5,6 +5,7 @@ import { Prisma, SalesOrderItemStatus } from '../../generated/prisma/client';
 import { ClsService } from 'nestjs-cls';
 import { AppClsStore } from '../../common/interfaces/cls-store.interface';
 import { SalesOrdersService } from './sales-orders.service';
+import { CuttingProposalsService } from '../cutting-proposals/cutting-proposals.service';
 
 describe('SalesOrdersService', () => {
   let service: SalesOrdersService;
@@ -1405,6 +1406,36 @@ describe('SalesOrdersService', () => {
       );
     });
 
+    it('Tính cắt nháp đợt 5: đổi số -> khoá dòng như lúc tính, ghi số mới rồi mới huỷ nháp lệch số; báo sau commit', async () => {
+      const drafts = [{ id: 81n, wasCalculating: true, requestedById: 'u-qlsx', label: 'GHE-1' }];
+      const cutting = {
+        cancelStaleDraftsForSalesInTx: jest.fn().mockResolvedValue(drafts),
+        afterDraftsCancelledBySales: jest.fn().mockResolvedValue(undefined),
+      };
+      const svc = new SalesOrdersService(
+        prisma as unknown as PrismaServiceType,
+        { publishEntityChanged: jest.fn() } as unknown as RealtimeService,
+        service['cls'],
+        cutting as unknown as CuttingProposalsService,
+      );
+      prisma.salesOrder.findUnique.mockResolvedValue(orderWithItems());
+      prisma.salesOrderItem.findUnique.mockResolvedValue(linkedItem);
+      prisma.productionInvoiceItem.findFirst.mockResolvedValue(null);
+      prisma.productionInvoiceItem.findMany.mockResolvedValueOnce([{ id: 30n, quantity: 10 }]);
+      prisma.salesOrderItem.update.mockResolvedValue({ ...linkedItem, totalQty: 8 });
+
+      await svc.updateItem('10', '5', { totalQty: 8 });
+      expect(cutting.cancelStaleDraftsForSalesInTx).toHaveBeenCalledWith(prisma, [30n]);
+      expect(prisma.productionInvoiceItem.updateMany.mock.invocationCallOrder[0]).toBeLessThan(
+        cutting.cancelStaleDraftsForSalesInTx.mock.invocationCallOrder[0],
+      );
+      expect(cutting.afterDraftsCancelledBySales).toHaveBeenCalledWith(
+        drafts,
+        expect.stringContaining('Sales đổi số bộ'),
+        null,
+      );
+    });
+
     it('Tính cắt nháp đợt 4: giảm quá phần sau cùng của dòng đang chia nhiều phần -> 409, không ghi', async () => {
       prisma.salesOrder.findUnique.mockResolvedValue(orderWithItems());
       prisma.salesOrderItem.findUnique.mockResolvedValue(linkedItem);
@@ -1617,13 +1648,34 @@ describe('SalesOrdersService', () => {
       expect(prisma.salesOrderItem.update).not.toHaveBeenCalled();
     });
 
-    it('chặn khi đang được tính phương án cắt', async () => {
+    it('Tính cắt nháp đợt 5 (07/12/2026 câu 6): dòng đang nằm trong nháp -> vẫn huỷ được, nháp tự huỷ rồi báo người bấm Tính', async () => {
+      const drafts = [{ id: 80n, wasCalculating: false, requestedById: 'u-qlsx', label: 'GHE-1' }];
+      const cutting = {
+        cancelStaleDraftsForSalesInTx: jest.fn().mockResolvedValue(drafts),
+        afterDraftsCancelledBySales: jest.fn().mockResolvedValue(undefined),
+      };
+      const svc = new SalesOrdersService(
+        prisma as unknown as PrismaServiceType,
+        { publishEntityChanged: jest.fn() } as unknown as RealtimeService,
+        service['cls'],
+        cutting as unknown as CuttingProposalsService,
+      );
       prisma.salesOrderItem.findUnique.mockResolvedValue(line());
       prisma.productionInvoiceItem.findMany.mockResolvedValueOnce([
         { id: 70n, productionInvoiceId: null, cancelledAt: null },
       ]);
-      prisma.cuttingProposalItem.findFirst.mockResolvedValueOnce({ id: 1n });
-      await expect(service.cancelItem('10', '5', { reason: 'x' })).rejects.toThrow(/phương án cắt/);
+      prisma.salesOrderItem.update.mockResolvedValue(line({ cancelledAt: new Date() }));
+      await svc.cancelItem('10', '5', { reason: 'x' });
+      // Gọi SAU khi đã gắn cancelledAt cho dòng SKU (nháp đọc dòng đã huỷ -> không còn dùng được).
+      expect(cutting.cancelStaleDraftsForSalesInTx).toHaveBeenCalledWith(prisma, [70n]);
+      expect(prisma.productionInvoiceItem.updateMany.mock.invocationCallOrder[0]).toBeLessThan(
+        cutting.cancelStaleDraftsForSalesInTx.mock.invocationCallOrder[0],
+      );
+      expect(cutting.afterDraftsCancelledBySales).toHaveBeenCalledWith(
+        drafts,
+        expect.stringContaining('Sales huỷ dòng'),
+        'u-sales',
+      );
     });
 
     it('updateItem chặn sửa dòng đã huỷ', async () => {

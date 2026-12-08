@@ -6,6 +6,7 @@ import {
   Injectable,
   Logger,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import { ClsService } from 'nestjs-cls';
 import {
@@ -43,6 +44,10 @@ import { CancelSalesOrderItemDto } from './dto/cancel-sales-order-item.dto';
 import { RealtimeService } from '../../realtime/realtime.service';
 import { RealtimeEntityAction } from '../../realtime/realtime.contract';
 import { writeAuditLog } from '../../prisma/extensions/audit-log.extension';
+import {
+  CancelledDraft,
+  CuttingProposalsService,
+} from '../cutting-proposals/cutting-proposals.service';
 
 /**
  * Nhật ký dòng đơn hàng bán (19/11, test toàn hệ thống của IT): SalesOrder (đầu đơn) có trong AUDITED_MODELS nhưng dòng đơn
@@ -144,7 +149,19 @@ export class SalesOrdersService {
     @Inject(PRISMA_SERVICE) private readonly prisma: PrismaServiceType,
     private readonly realtime: RealtimeService,
     private readonly cls: ClsService<AppClsStore>,
+    /** Tính cắt nháp đợt 5: huỷ dòng / đổi số thì huỷ nháp chưa tạo lệnh không còn dùng được. */
+    @Optional() private readonly cuttingProposals?: CuttingProposalsService,
   ) {}
+
+  /** Sau commit: báo người bấm Tính các nháp vừa tự huỷ vì Sales (best-effort). */
+  private async afterDraftsCancelled(cancelled: CancelledDraft[], reason: string): Promise<void> {
+    if (cancelled.length === 0 || !this.cuttingProposals) return;
+    await this.cuttingProposals.afterDraftsCancelledBySales(
+      cancelled,
+      reason,
+      this.cls.get('userId') ?? null,
+    );
+  }
 
   /** Phát realtime SAU KHI ghi thành công (xem RealtimeService). */
   private publishRealtime(
@@ -320,8 +337,10 @@ export class SalesOrdersService {
 
     // K6 16/11: thông tin đơn + mọi dòng sửa cùng lúc trong 1 transaction - trước đây FE patch từng dòng lần lượt, 1 dòng lỗi
     // (vd đã ghim vào lệnh sản xuất) thì các dòng trước đã lưu, đơn sửa nửa vời.
+    const cancelledDrafts: CancelledDraft[] = [];
     const updated = await this.prisma.$transaction(async (tx) => {
-      for (const it of dto.items ?? []) await this.updateItemInTx(tx, order, it.id, it);
+      for (const it of dto.items ?? [])
+        await this.updateItemInTx(tx, order, it.id, it, cancelledDrafts);
       return tx.salesOrder.update({
         where: { id: bigId },
         data: {
@@ -335,6 +354,7 @@ export class SalesOrdersService {
       });
     });
     this.publishRealtime(bigId, 'UPDATED');
+    await this.afterDraftsCancelled(cancelledDrafts, `Sales đổi số bộ đơn ${updated.orderCode}`);
     const mergedCount = await this.countMergedProductionInvoiceItems(bigId);
     const piItems = await this.loadPiItems([bigId]);
     const solveLocked = await this.loadSolveLockedCounts([bigId]);
@@ -604,16 +624,24 @@ export class SalesOrdersService {
     dto: UpdateSalesOrderItemDto,
   ): Promise<SalesOrderItemResponseDto> {
     const order = await this.findOneOrThrow(salesOrderId);
-    const updated = await this.prisma.$transaction((tx) => this.updateItemInTx(tx, order, id, dto));
+    const cancelledDrafts: CancelledDraft[] = [];
+    const updated = await this.prisma.$transaction((tx) =>
+      this.updateItemInTx(tx, order, id, dto, cancelledDrafts),
+    );
     this.publishRealtime(updated.salesOrderId, 'UPDATED');
+    await this.afterDraftsCancelled(
+      cancelledDrafts,
+      `Sales đổi số bộ dòng ${updated.mfgProduct.factoryCode} của đơn ${order.orderCode}`,
+    );
     return this.toItemResponseDto(updated, await this.resolveItemStage(updated));
   }
 
   /**
    * Huỷ lệnh câu 2 (nghiệp vụ 24/11/2026): khách huỷ hẳn thì Sales tự huỷ dòng đơn (huỷ lệnh SX chỉ huỷ phần sản xuất, đơn bán
    * vẫn sinh dòng SKU mới). Chỉ huỷ được khi: chưa xuất bộ nào, không còn lệnh sản xuất sống (có thì KHSX đề nghị huỷ lệnh
-   * trước, Sếp duyệt), không đang được tính phương án cắt, không nằm trong booking chưa huỷ. Dòng SKU chưa gom của dòng này
-   * gắn cancelledAt để KHSX hết thấy ở Gom đợt cắt.
+   * trước, Sếp duyệt), không nằm trong booking chưa huỷ. Dòng SKU chưa gom của dòng này gắn cancelledAt để KHSX hết thấy ở Gom
+   * đợt cắt. Tính cắt nháp đợt 5 (anh Nhân 07/12/2026 câu 6): dòng đang nằm trong nháp chưa tạo lệnh thì nháp tự huỷ (trước đây
+   * chặn, bắt KHSX bỏ lượt tính trước).
    */
   async cancelItem(
     salesOrderId: string,
@@ -625,6 +653,7 @@ export class SalesOrdersService {
     if (!userId) throw new BadRequestException('Không xác định được người dùng');
     const reason = dto.reason.trim();
     if (!reason) throw new BadRequestException('Cần ghi lý do huỷ dòng');
+    const cancelledDrafts: CancelledDraft[] = [];
     const updated = await this.prisma.$transaction(async (tx) => {
       const item = await this.findItemOrThrow(order.id, id, tx);
       const label = `Dòng ${item.mfgProduct.factoryCode} của đơn ${order.orderCode}`;
@@ -645,30 +674,6 @@ export class SalesOrdersService {
         );
       }
       const openIds = piItems.filter((p) => p.cancelledAt === null).map((p) => p.id);
-      if (openIds.length > 0) {
-        const solving = await tx.cuttingProposalItem.findFirst({
-          where: {
-            productionInvoiceItemId: { in: openIds },
-            cuttingProposal: {
-              status: {
-                in: [
-                  CuttingProposalStatus.CALCULATING,
-                  CuttingProposalStatus.DRAFT,
-                  CuttingProposalStatus.FAILED,
-                ],
-              },
-              productionOrderId: null,
-              productionInvoiceId: null,
-            },
-          },
-          select: { id: true },
-        });
-        if (solving) {
-          throw new ConflictException(
-            `${label} đang được KHSX tính phương án cắt - nhờ KHSX bỏ lượt tính đó trước`,
-          );
-        }
-      }
       const booked = await tx.bookingLine.findFirst({
         where: { salesOrderItemId: item.id, booking: { status: { not: BookingStatus.CANCELLED } } },
         select: { booking: { select: { bookingNo: true } } },
@@ -684,6 +689,11 @@ export class SalesOrdersService {
           where: { id: { in: openIds }, productionInvoiceId: null },
           data: { cancelledAt: now },
         });
+        if (this.cuttingProposals) {
+          cancelledDrafts.push(
+            ...(await this.cuttingProposals.cancelStaleDraftsForSalesInTx(tx, openIds)),
+          );
+        }
       }
       const row = await tx.salesOrderItem.update({
         where: { id: item.id },
@@ -711,6 +721,10 @@ export class SalesOrdersService {
     });
     await this.recomputeDeliveryDate(order.id);
     this.publishRealtime(updated.salesOrderId, 'UPDATED');
+    await this.afterDraftsCancelled(
+      cancelledDrafts,
+      `Sales huỷ dòng ${updated.mfgProduct.factoryCode} của đơn ${order.orderCode}`,
+    );
     return this.toItemResponseDto(updated, await this.resolveItemStage(updated));
   }
 
@@ -720,6 +734,7 @@ export class SalesOrdersService {
     order: { id: bigint; code: string },
     id: string,
     dto: UpdateSalesOrderItemDto,
+    cancelledDrafts: CancelledDraft[] = [],
   ): Promise<SalesOrderItemWithProduct> {
     const item = await this.findItemOrThrow(order.id, id, tx);
     if (item.cancelledAt) {
@@ -819,6 +834,8 @@ export class SalesOrdersService {
         select: { id: true, quantity: true },
         orderBy: { id: 'asc' },
       });
+      // Cùng khoá với Tính phương án cắt (cutting-batch-solve) - lượt tính không ghim số cũ giữa lúc Sales đổi số.
+      for (const o of open) await lockBusinessKey(tx, `cutting-batch-solve:${o.id}`);
       if (open.length > 1) {
         const last = open[open.length - 1];
         const next = last.quantity + (dto.totalQty! - item.totalQty);
@@ -845,6 +862,15 @@ export class SalesOrdersService {
       if (pinned) {
         throw new ConflictException(
           `Dòng ${item.mfgProduct.factoryCode} vừa được KHSX gom vào lệnh sản xuất - không thể sửa số lượng nữa`,
+        );
+      }
+      // Tính cắt nháp đợt 5 (anh Nhân 07/12/2026 câu 6): nháp chưa tạo lệnh không còn khớp số mới thì tự huỷ.
+      if (this.cuttingProposals) {
+        cancelledDrafts.push(
+          ...(await this.cuttingProposals.cancelStaleDraftsForSalesInTx(
+            tx,
+            open.map((o) => o.id),
+          )),
         );
       }
     }
