@@ -1,7 +1,6 @@
 import {
   BadRequestException,
   ConflictException,
-  ForbiddenException,
   HttpException,
   HttpStatus,
   Inject,
@@ -119,7 +118,6 @@ import { resolveMaterialStockLengths } from './solver-ts/stock-length-grid';
 import type { StockLengthsByMaterial } from '../../common/validators/stock-lengths-by-material.validator';
 import { frameDeadlineOf } from '../../common/utils/frame-deadline.util';
 import { NOT_CANCELLED_ORDER, isCancelledOrder } from '../../common/utils/cancelled-order.util';
-import { WorkshopScopeService } from '../../common/workshop-scope/workshop-scope.service';
 import { WarehouseLike, WorkshopWarehouseResolver } from '../stock/workshop-warehouse.util';
 import {
   CUTTING_PROPOSAL_SEGMENT_REF,
@@ -522,6 +520,9 @@ export function draftWorkshopIdOf(solverOptions: unknown): bigint | null {
   }
 }
 
+/** Luồng mới 08/12/2026: QLSX chọn MC Laser khi tính thì phương án thuộc xưởng này (xưởng có máy Laser). */
+export const LASER_WORKSHOP_CODE = 'PHU_AN';
+
 /** Nháp bị huỷ vì Sales huỷ dòng / đổi số (cancelStaleDraftsForSalesInTx). */
 export interface CancelledDraft {
   id: bigint;
@@ -579,39 +580,7 @@ export class CuttingProposalsService implements OnApplicationBootstrap {
     private readonly realtime: RealtimeService,
     /** Câu 14a + mục 2 (24/11/2026): trừ đoạn dư trong kho Phôi trước khi tính cắt (chỉ khi SEGMENT_STOCK_ENABLED). */
     @Optional() private readonly segmentStock?: SegmentStockService,
-    /** Gói 1 đổi cách làm (anh Nhân 08/12/2026): QLSX gắn 1 xưởng, chỉ thấy / tính SKU của xưởng mình. */
-    @Optional() private readonly workshopScope?: WorkshopScopeService,
   ) {}
-
-  /**
-   * Xưởng QLSX đang gọi phụ trách (gói 1, 08/12/2026): null = không lọc (KHSX, Sếp, Admin xem mọi xưởng; test không có
-   * WorkshopScopeService).
-   */
-  private async callerWorkshop(
-    userId: string | null | undefined,
-  ): Promise<{ id: bigint; name: string | null } | null> {
-    if (!this.workshopScope || !userId) return null;
-    const scope = await this.workshopScope.getScope(userId);
-    return scope.workshopId == null ? null : { id: scope.workshopId, name: scope.workshopName };
-  }
-
-  /** Bản dữ liệu gộp đợt cắt chỉ còn SKU của 1 xưởng (QLSX). Bản nhớ dùng chung KHÔNG bị sửa. */
-  private scopeBatchContext<
-    C extends {
-      items: { workshopId: bigint | null }[];
-      byMaterial: Map<bigint, { item: { workshopId: bigint | null } }[]>;
-    },
-  >(ctx: C | null, workshopId: bigint | null): C | null {
-    if (ctx === null || workshopId == null) return ctx;
-    const items = ctx.items.filter((i) => i.workshopId === workshopId);
-    if (items.length === 0) return null;
-    const byMaterial = new Map<bigint, { item: { workshopId: bigint | null } }[]>();
-    for (const [m, entries] of ctx.byMaterial) {
-      const own = entries.filter((e) => e.item.workshopId === workshopId);
-      if (own.length > 0) byMaterial.set(m, own);
-    }
-    return { ...ctx, items, byMaterial };
-  }
 
   /** Phát realtime SAU KHI transaction đã commit (xem RealtimeService). */
   private publishRealtime(
@@ -942,21 +911,30 @@ export class CuttingProposalsService implements OnApplicationBootstrap {
       options.solverTimeLimitSecondsOverride = dto.solverTimeLimitSecondsOverride;
     }
     const wantedQty = parseWantedQuantities(dto.quantities, itemIds);
-    // Gói 1 (anh Nhân 08/12/2026, câu 1a + 3a): chỉ QLSX tính (route khoá vai), QLSX phải gắn 1 xưởng và chỉ tính SKU KHSX đã
-    // chọn cho xưởng đó. Xưởng của lượt tính = xưởng của QLSX (FE gửi kèm thì phải khớp).
-    const callerWs = await this.callerWorkshop(actorUserId);
-    if (this.workshopScope && !callerWs) {
-      throw new ForbiddenException(
-        'Tài khoản chưa gắn xưởng - nhờ Admin gắn xưởng cơ khí cho tài khoản QLSX rồi mới tính được',
-      );
-    }
-    if (callerWs) {
-      if (dto.workshopId != null && parseBigIntId(dto.workshopId) !== callerWs.id) {
-        throw new ForbiddenException(
-          `Bạn phụ trách ${callerWs.name ?? 'xưởng khác'} - chỉ tính được cho xưởng của mình`,
-        );
+    // Luồng mới 08/12/2026 (anh Nhân 15:33 + 16:04): QLSX tính KHÔNG theo xưởng, ưu tiên MC Tự động cho cả 2 xưởng. QLSX chọn MC Laser
+    // (trường hợp đặc biệt; hoặc để mặc định mà máy mặc định có Laser) thì phần mềm hiểu là Xưởng Phú An - xưởng có máy Laser - và tính
+    // luôn theo xưởng đó (trừ tồn kho Phôi Phú An). Lượt KHSX "chọn xưởng -> tính lại" (reworkForWorkshop) gửi kèm workshopId.
+    if (dto.workshopId == null) {
+      const machine =
+        dto.solverMachine ??
+        (
+          await this.prisma.systemConfig.findUniqueOrThrow({
+            where: { id: SYSTEM_CONFIG_ID },
+            select: { solverMachine: true },
+          })
+        ).solverMachine;
+      if (machine !== SolverMachine.tu_dong) {
+        const phuAn = await this.prisma.workshop.findUnique({
+          where: { code: LASER_WORKSHOP_CODE },
+          select: { id: true, isActive: true },
+        });
+        if (!phuAn?.isActive) {
+          throw new BadRequestException(
+            'Không tìm thấy Xưởng Phú An (xưởng có MC Laser) - báo Admin kiểm tra danh sách xưởng',
+          );
+        }
+        dto = { ...dto, workshopId: phuAn.id.toString() };
       }
-      dto = { ...dto, workshopId: callerWs.id.toString() };
     }
     // Xưởng của lượt tính (13/11/2026): KHSX chọn TRƯỚC khi bấm Tính, lệnh tạo ra mang sẵn xưởng
     // này; cũng quyết định luật
@@ -1028,19 +1006,6 @@ export class CuttingProposalsService implements OnApplicationBootstrap {
         if (want < it.quantity) partial[it.id.toString()] = want;
       }
       if (Object.keys(partial).length > 0) options[PARTIAL_QUANTITIES_KEY] = partial;
-      if (callerWs) {
-        const notMine = items.filter((i) => i.workshopId !== callerWs.id);
-        if (notMine.length > 0) {
-          const labels = notMine
-            .map((i) => skuLabel(i.mfgProduct.factoryCode, i.salesOrder?.orderCode))
-            .join(', ');
-          throw new ConflictException(
-            notMine.some((i) => i.workshopId == null)
-              ? `KHSX chưa chọn xưởng cho SKU: ${labels} - nhờ KHSX chọn xưởng trước khi tính`
-              : `SKU thuộc xưởng khác, không tính ở ${callerWs.name ?? 'xưởng của bạn'} được: ${labels}`,
-          );
-        }
-      }
       await this.assertNoPendingSiblingPart(tx, items);
       // LUẬT GỘP (2026-10-24, quản lý: "chỉ được gom các lệnh cách nhau khoảng 3 ngày đổ lại", "sẽ kiểm soát lúc lên kế hoạch") -
       // chặn ngay lúc KHSX bấm Tính, trước khi tốn một lượt giải. Xem merge-rules.util.
@@ -1248,22 +1213,7 @@ export class CuttingProposalsService implements OnApplicationBootstrap {
    * nền - phải đợi xong. "Xoá" = gỡ dòng ghim SKU (CuttingProposalItem) + đánh SUPERSEDED: bản ghi phương án giữ lại làm
    * lịch sử/audit (bảng dòng cắt con không cascade), nhưng biến khỏi mọi danh sách và các SKU được thả để tính lại.
    */
-  /** Gói 1: QLSX chỉ xoá / huỷ / thấy lượt tính trước-PI của xưởng mình (lượt cũ không ghi xưởng thì ai cũng xử lý được). */
-  private async assertDraftOfCallerWorkshop(
-    solverOptions: unknown,
-    actorUserId: string | null | undefined,
-  ): Promise<void> {
-    const ws = await this.callerWorkshop(actorUserId);
-    if (!ws) return;
-    const own = draftWorkshopIdOf(solverOptions);
-    if (own != null && own !== ws.id) {
-      throw new ForbiddenException(
-        `Lượt tính này của xưởng khác - bạn phụ trách ${ws.name ?? 'xưởng khác'}, chỉ xử lý được lượt của xưởng mình`,
-      );
-    }
-  }
-
-  async discardBatchSolve(id: string, actorUserId?: string): Promise<void> {
+  async discardBatchSolve(id: string): Promise<void> {
     const bigId = parseBigIntId(id);
     const proposal = await this.prisma.cuttingProposal.findUnique({
       where: { id: bigId },
@@ -1282,7 +1232,6 @@ export class CuttingProposalsService implements OnApplicationBootstrap {
         'Phương án này đã được dùng cho một lệnh sản xuất - không xoá ở đây được',
       );
     }
-    await this.assertDraftOfCallerWorkshop(proposal.solverOptions, actorUserId);
     // CS4 19/11: CALCULATING quá hạn ("Nghi treo" - BE dừng giữa lúc giải) xoá được như DRAFT/FAILED. Trước đây từ chối
     // mọi CALCULATING nên thẻ ma nằm mãi khi SKU đã được gom sang lượt khác (Tính lại cũng 409).
     // (30/11/2026) Thẻ mồ côi (CALCULATING mà không nằm trong hàng đợi của tiến trình này) xoá được ngay, không chờ quá hạn.
@@ -1348,7 +1297,6 @@ export class CuttingProposalsService implements OnApplicationBootstrap {
         'Phương án này thuộc một lệnh sản xuất - không huỷ ở màn "Kết quả đã tính" được',
       );
     }
-    await this.assertDraftOfCallerWorkshop(proposal.solverOptions, actorUserId);
     if (proposal.status !== CuttingProposalStatus.CALCULATING) {
       throw new ConflictException('Lượt này không còn đang tính (đã xong hoặc đã huỷ) - tải lại');
     }
@@ -1504,89 +1452,82 @@ export class CuttingProposalsService implements OnApplicationBootstrap {
   }
 
   /**
-   * Gói 1 đổi cách làm (anh Nhân 08/12/2026, câu 3a): KHSX chọn xưởng cho dòng SKU đang chờ, QLSX xưởng đó mới thấy / tính được.
-   * Chỉ dòng chưa gom lệnh, chưa huỷ. Đổi xưởng của SKU đang nằm trong nháp của xưởng khác thì nháp đó tự huỷ (tính cho máy / kho
-   * Phôi xưởng cũ, không dùng được ở xưởng mới) và QLSX xưởng cũ nhận tin. `workshopId` null = bỏ chọn xưởng.
+   * Luồng mới 08/12/2026 (anh Nhân 16:04, câu 2b): phương án QLSX tính bằng MC Tự động chưa có xưởng; KHSX chọn xưởng thì phần mềm
+   * TÍNH LẠI đúng tổ hợp đó (cùng SKU, cùng số bộ, cùng chế độ cắt) theo xưởng KHSX chọn - trừ đoạn tồn + cây lẻ của kho Phôi xưởng đó,
+   * không để mua dư. Phương án cũ (chưa có xưởng) bị thay. Chỉ phương án đã có xưởng mới tạo lệnh được (ProductionInvoicesService).
+   * Lượt mới ghi người bấm = KHSX (KHSX nhận tin khi tính xong).
    */
-  async assignWorkshopForBatch(
-    productionInvoiceItemIds: string[],
-    workshopId: string | null,
+  async reworkForWorkshop(
+    id: string,
+    workshopId: string,
     actorUserId: string,
-  ): Promise<{ updated: number; cancelledDrafts: number }> {
-    const itemIds = [...new Set(productionInvoiceItemIds.map((id) => parseBigIntId(id)))].sort(
-      (a, b) => (a < b ? -1 : a > b ? 1 : 0),
-    );
-    if (itemIds.length === 0) throw new BadRequestException('Chưa chọn SKU nào');
-    let target: { id: bigint; name: string } | null = null;
-    if (workshopId != null && workshopId !== '') {
-      const ws = await this.prisma.workshop.findUnique({
-        where: { id: parseBigIntId(workshopId) },
-        select: { id: true, name: true, isActive: true },
-      });
-      if (!ws || !ws.isActive) {
-        throw new BadRequestException(`Xưởng ${workshopId} không tồn tại hoặc đã ngừng hoạt động`);
-      }
-      target = { id: ws.id, name: ws.name };
-    }
-    const { updated, cancelled, labels } = await this.prisma.$transaction(async (tx) => {
-      // Cùng khoá với Tính phương án cắt - không đổi xưởng giữa lúc QLSX đang bấm Tính các SKU này.
-      for (const id of itemIds) await lockBusinessKey(tx, `cutting-batch-solve:${id}`);
-      const items = await tx.productionInvoiceItem.findMany({
-        where: { id: { in: itemIds } },
-        select: {
-          id: true,
-          productionInvoiceId: true,
-          prodApprovalStatus: true,
-          cancelledAt: true,
-          workshopId: true,
-          mfgProduct: { select: { factoryCode: true } },
-          salesOrder: { select: { orderCode: true } },
-        },
-      });
-      if (items.length !== itemIds.length) {
-        const found = new Set(items.map((i) => i.id));
-        throw new NotFoundException(
-          `Không tìm thấy SKU: ${itemIds.filter((id) => !found.has(id)).join(', ')}`,
-        );
-      }
-      const label = (i: (typeof items)[number]) =>
-        skuLabel(i.mfgProduct.factoryCode, i.salesOrder?.orderCode);
-      const locked = items.filter(
-        (i) =>
-          i.cancelledAt != null ||
-          i.productionInvoiceId != null ||
-          i.prodApprovalStatus === ProdApprovalStatus.APPROVED,
-      );
-      if (locked.length > 0) {
-        throw new ConflictException(
-          `SKU đã lên lệnh hoặc đã huỷ thì không chọn xưởng ở đây được (lệnh đã tạo đổi xưởng ở màn Lệnh sản xuất): ${locked
-            .map(label)
-            .join(', ')}`,
-        );
-      }
-      const { count } = await tx.productionInvoiceItem.updateMany({
-        where: { id: { in: itemIds }, productionInvoiceId: null, cancelledAt: null },
-        data: { workshopId: target?.id ?? null },
-      });
-      const cancelledDrafts: CancelledDraft[] = [];
-      for (const d of await this.findOpenDraftsInTx(tx, itemIds)) {
-        if (target && draftWorkshopIdOf(d.solverOptions) === target.id) continue;
-        const c = await this.supersedeDraftInTx(tx, d);
-        if (c) cancelledDrafts.push(c);
-      }
-      return { updated: count, cancelled: cancelledDrafts, labels: items.map(label) };
+  ): Promise<CuttingProposalResponseDto> {
+    const bigId = parseBigIntId(id);
+    const p = await this.prisma.cuttingProposal.findUnique({
+      where: { id: bigId },
+      select: {
+        status: true,
+        productionOrderId: true,
+        productionInvoiceId: true,
+        solverOptions: true,
+        items: { select: { productionInvoiceItemId: true, quantity: true } },
+      },
     });
+    if (!p) throw new NotFoundException(`Không tìm thấy phương án cắt ${id}`);
+    if (p.productionOrderId != null || p.productionInvoiceId != null) {
+      throw new ConflictException('Phương án này đã được dùng tạo lệnh');
+    }
+    if (p.status !== CuttingProposalStatus.DRAFT) {
+      throw new ConflictException(
+        'Phương án này chưa tính xong hoặc không còn dùng được - tải lại',
+      );
+    }
+    if (draftWorkshopIdOf(p.solverOptions) != null) {
+      throw new ConflictException('Phương án này đã tính theo xưởng - tạo lệnh luôn được');
+    }
+    const opts = (p.solverOptions as Record<string, unknown> | null) ?? {};
+    const partial = partialQuantitiesOf(opts);
+    const pick = <K extends keyof RequestCuttingBatchDto>(k: K) =>
+      opts[k] != null ? { [k]: opts[k] as RequestCuttingBatchDto[K] } : {};
+    const dto: RequestCuttingBatchDto = {
+      productionInvoiceItemIds: p.items.map((i) => i.productionInvoiceItemId.toString()),
+      workshopId,
+      ...pick('solverMaxWastePctOverride'),
+      ...pick('solverAllowCustomLength'),
+      ...pick('solverMachine'),
+      ...pick('solverOverrideReason'),
+      ...pick('solverStockLengthsByMaterial'),
+      ...pick('solverTimeLimitSecondsOverride'),
+      ...(partial.size > 0
+        ? {
+            quantities: p.items
+              .filter((i) => partial.has(i.productionInvoiceItemId.toString()))
+              .map((i) => ({
+                productionInvoiceItemId: i.productionInvoiceItemId.toString(),
+                quantity: i.quantity,
+              })),
+          }
+        : {}),
+    };
+    const created = await this.requestForBatch(dto, actorUserId);
+    // Phương án chưa có xưởng không dùng tạo lệnh được nữa - thay bằng lượt mới (lượt mới tính hỏng thì KHSX chọn xưởng lại trên
+    // lượt cũ không được nữa: báo QLSX tính lại).
+    await this.prisma.$transaction(async (tx) => {
+      const old = (
+        await this.findOpenDraftsInTx(
+          tx,
+          p.items.map((i) => i.productionInvoiceItemId),
+        )
+      ).find((d) => d.id === bigId);
+      if (old) await this.supersedeDraftInTx(tx, old, { reworkedAs: created.id });
+    });
+    await this.resolveDraftReady(bigId);
     this.invalidateBatchContext();
-    this.publishRealtime('CUTTING_PROPOSAL', itemIds[0], 'UPDATED', actorUserId);
-    await this.afterDraftsCancelled(
-      cancelled,
-      `KHSX đổi xưởng của ${labels.join(', ')} sang ${target?.name ?? '(chưa chọn xưởng)'}`,
-      actorUserId,
-    );
-    return { updated, cancelledDrafts: cancelled.length };
+    return created;
   }
 
   /**
+   * Gói 1 (anh Nhân 08/12/2026, câu 2a): KHSX thấy phương án QLSX tính chưa ổn  /**
    * Gói 1 (anh Nhân 08/12/2026, câu 2a): KHSX thấy phương án QLSX tính chưa ổn (hao cao, sai máy, sai chiều dài cây) thì bấm "Trả lại"
    * kèm lý do: nháp huỷ (SKU về danh sách chờ của QLSX), lý do ghi vào solverOptions.returnReason, QLSX đã tính nhận tin để tính lại.
    */
@@ -1835,11 +1776,9 @@ export class CuttingProposalsService implements OnApplicationBootstrap {
       where: { id: SYSTEM_CONFIG_ID },
       select: { solverMaxWastePercentage: true },
     });
-    // Gói 1: QLSX chỉ thấy lượt tính của xưởng mình; KHSX / Sếp / Admin thấy mọi xưởng.
-    const ws = await this.callerWorkshop(actorUserId);
+    void actorUserId; // luồng mới 08/12: mọi QLSX / KHSX thấy mọi lượt tính
     const rows = await this.prisma.cuttingProposal.findMany({
       where: {
-        ...(ws ? { solverOptions: { path: ['workshopId'], equals: ws.id.toString() } } : {}),
         productionOrderId: null,
         productionInvoiceId: null,
         items: { some: {} },
@@ -3661,13 +3600,10 @@ export class CuttingProposalsService implements OnApplicationBootstrap {
     return entry.promise;
   }
 
-  /** Bản dữ liệu gộp đợt cắt theo người gọi: QLSX chỉ còn SKU KHSX đã chọn cho xưởng mình (gói 1, 08/12/2026). */
+  /** Luồng mới 08/12/2026: mọi QLSX thấy mọi SKU chưa lên lệnh (QLSX tính không theo xưởng). Giữ tham số để route không đổi. */
   private async scopedBatchContext(actorUserId?: string) {
-    const [ctx, ws] = await Promise.all([
-      this.loadBatchContextCached(),
-      this.callerWorkshop(actorUserId),
-    ]);
-    return this.scopeBatchContext(ctx, ws?.id ?? null);
+    void actorUserId;
+    return this.loadBatchContextCached();
   }
 
   /** Gọi sau mọi thao tác ghi của service (và khi phát realtime) để lần đọc kế tiếp không dùng bản nhớ cũ. */

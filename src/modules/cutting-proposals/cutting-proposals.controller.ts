@@ -7,7 +7,6 @@ import {
   HttpCode,
   HttpStatus,
   Param,
-  Patch,
   Post,
   Query,
 } from '@nestjs/common';
@@ -26,7 +25,7 @@ import { BUSINESS_ROLES, DEFAULT_ROLES } from '../../common/constants/roles.cons
 import { parseBigIntId } from '../../common/utils/parse-bigint-id.util';
 import { CuttingProposalsService } from './cutting-proposals.service';
 import { RequestCuttingBatchDto } from './dto/request-cutting-batch.dto';
-import { AssignBatchWorkshopDto, ReturnBatchSolveDto } from './dto/khsx-cutting-batch.dto';
+import { ReturnBatchSolveDto, ReworkForWorkshopDto } from './dto/khsx-cutting-batch.dto';
 
 const VIEW = { module: PERMISSION_MODULES.CUTTING_PROPOSAL, action: PermissionAction.VIEW };
 const CREATE = { module: PERMISSION_MODULES.CUTTING_PROPOSAL, action: PermissionAction.CREATE };
@@ -179,8 +178,8 @@ export class CuttingProposalsController {
   @HttpCode(HttpStatus.NO_CONTENT)
   @RequirePermissions(CREATE)
   @RequireRole(BUSINESS_ROLES.PRODUCTION_MANAGER)
-  discardBatchSolve(@Param('id') id: string, @CurrentUser('id') userId: string) {
-    return this.cuttingProposalsService.discardBatchSolve(id, userId);
+  discardBatchSolve(@Param('id') id: string) {
+    return this.cuttingProposalsService.discardBatchSolve(id);
   }
 
   /**
@@ -195,16 +194,16 @@ export class CuttingProposalsController {
     return this.cuttingProposalsService.cancelBatchSolve(id, userId);
   }
 
-  /** Gói 1 (anh Nhân 08/12/2026, câu 3a): KHSX chọn xưởng cho dòng SKU đang chờ - QLSX xưởng đó mới thấy / tính được. */
-  @Patch('cutting-batch-items/workshop')
+  /** Luồng mới 08/12/2026 (anh Nhân câu 2b): KHSX chọn xưởng cho phương án MC Tự động chưa có xưởng -> phần mềm tính lại theo xưởng. */
+  @Post('cutting-batch-solves/:id/rework-for-workshop')
   @RequirePermissions(CREATE)
-  @RequireRole(BUSINESS_ROLES.PRODUCTION_PLANNER, DEFAULT_ROLES.ADMIN)
-  assignBatchWorkshop(@Body() dto: AssignBatchWorkshopDto, @CurrentUser('id') userId: string) {
-    return this.cuttingProposalsService.assignWorkshopForBatch(
-      dto.productionInvoiceItemIds,
-      dto.workshopId ?? null,
-      userId,
-    );
+  @RequireRole(BUSINESS_ROLES.PRODUCTION_PLANNER)
+  reworkForWorkshop(
+    @Param('id') id: string,
+    @Body() dto: ReworkForWorkshopDto,
+    @CurrentUser('id') userId: string,
+  ) {
+    return this.cuttingProposalsService.reworkForWorkshop(id, dto.workshopId, userId);
   }
 
   /** Gói 1 (câu 2a): KHSX "Trả lại" phương án QLSX tính kèm lý do - nháp huỷ, QLSX nhận tin tính lại. */

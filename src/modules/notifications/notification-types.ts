@@ -890,8 +890,6 @@ export interface PiCuttingRecheckNotificationParams {
   fromWorkshop: string | null;
   /** Xưởng mới. */
   toWorkshop: string;
-  /** Gói 1 (08/12/2026): QLSX gắn xưởng mới - người kiểm lại phương án. Rỗng/thiếu = báo mọi QLSX. */
-  qlsxUserIds?: string[];
 }
 
 // Phần A – Đợt 10a (YC5): booking sắp đến hạn (lấy cont / CUT OFF) mà chưa đủ hàng. `entityId` = bookingId.
@@ -2344,7 +2342,7 @@ const notificationTypeDefinitions = {
       if (p.steelCount)
         parts.push(
           p.steelWaiting
-            ? `Sắt (${p.steelCount} dòng): chờ QLSX xưởng mới bấm "Đã kiểm" phương án cắt rồi mới lập phiếu.`
+            ? `Sắt (${p.steelCount} dòng): chờ KHSX bấm "Đã kiểm" phương án cắt rồi mới lập phiếu.`
             : `Sắt (${p.steelCount} dòng): lập phiếu chuyển được ngay.`,
         );
       parts.push('Lập phiếu ở "Xuất theo đơn hàng".');
@@ -2648,15 +2646,14 @@ const notificationTypeDefinitions = {
     message: (p: PiCuttingRecheckNotificationParams) =>
       `Lệnh đổi xưởng ${p.fromWorkshop ?? '(chưa có)'} → ${p.toWorkshop}. Vào Tối ưu cắt sắt xem lại phương án cắt rồi bấm "Đã kiểm" - chưa bấm thì Sếp chưa duyệt được và kho chưa được chuyển / xuất sắt cho lệnh này.`,
     link: (p: PiCuttingRecheckNotificationParams) => ({
-      module: 'production',
-      page: 'toi-uu-cat-sat',
+      module: 'production_plan',
+      page: 'gom-cat',
       params: { focus: `PI_CODE:${rawPiCode(p)}` },
     }),
-    // Gói 1 (anh Nhân 08/12/2026, câu 5a): QLSX xưởng mới kiểm, không còn KHSX.
-    recipients: (p: PiCuttingRecheckNotificationParams) =>
-      p.qlsxUserIds && p.qlsxUserIds.length > 0
-        ? { userIds: p.qlsxUserIds }
-        : { roles: [BUSINESS_ROLES.PRODUCTION_MANAGER] },
+    // 08/12/2026: anh Bảo chốt giữ KHSX kiểm (gói 1 từng chuyển sang QLSX xưởng mới).
+    recipients: () => ({
+      roles: [BUSINESS_ROLES.PRODUCTION_PLANNER],
+    }),
   } satisfies NotificationTypeDef<PiCuttingRecheckNotificationParams>,
   // ─── Người B – Đợt 10b (YC5 5.5-5.7): kho thành phẩm xuất hàng theo booking ─────────────────────────────────────────────
   /** Sales xác nhận booking -> thủ kho thành phẩm của kho gom hàng biết có cont cần đóng. Tự đóng khi kho xác nhận xuất / booking huỷ. */

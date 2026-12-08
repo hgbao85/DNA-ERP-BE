@@ -27,7 +27,7 @@ import {
 import { Paginated } from '../../common/dto/paginated-response.dto';
 import { PaginationQueryDto } from '../../common/dto/pagination-query.dto';
 import { AppClsStore } from '../../common/interfaces/cls-store.interface';
-import { BUSINESS_ROLES, DEFAULT_ROLES } from '../../common/constants/roles.constant';
+import { DEFAULT_ROLES } from '../../common/constants/roles.constant';
 import {
   assertFinishedGoodsKeeper,
   isFinishedGoodsKeeper,
@@ -701,6 +701,21 @@ export class ProductionInvoicesService implements OnModuleInit {
   }
 
   /**
+   * Luồng mới 08/12/2026: QLSX tính không theo xưởng (trừ MC Laser = Xưởng Phú An), KHSX chọn xưởng
+   * rồi phần mềm tính lại theo xưởng đó (trừ đoạn tồn + cây lẻ của xưởng) - nên phương án tạo lệnh
+   * PHẢI đã có xưởng. Chưa có / xưởng đã ngừng -> 400 bảo KHSX chọn xưởng, tính lại trước.
+   */
+  private async requireProposalWorkshopId(solverOptions: unknown): Promise<bigint> {
+    const id = await this.resolveProposalWorkshopId(solverOptions);
+    if (id === null) {
+      throw new BadRequestException(
+        'Phương án cắt này chưa có xưởng - chọn xưởng rồi bấm "Tính lại theo xưởng", sau đó mới tạo lệnh',
+      );
+    }
+    return id;
+  }
+
+  /**
    * 13/11/2026: lệnh có phương án cắt (đã tính xong, chưa huỷ) được tính cho một xưởng -> gửi QLSX
    * phải đúng xưởng đó (400).
    * Lệnh cũ (phương án không ghi xưởng) hoặc DTO không gửi xưởng: không chặn. Gửi đúng xưởng dòng
@@ -769,16 +784,12 @@ export class ProductionInvoicesService implements OnModuleInit {
     return true;
   }
 
-  /**
-   * Thông báo "cần kiểm lại phương án cắt" - best-effort (lỗi chỉ log). Gói 1 đổi cách làm (anh Nhân 08/12/2026, câu 5a): báo QLSX
-   * của XƯỞNG MỚI (người tính là người kiểm); xưởng mới chưa có QLSX gắn xưởng thì báo mọi QLSX.
-   */
+  /** Thông báo "cần kiểm lại phương án cắt" cho KHSX - best-effort (lỗi chỉ log). */
   private async emitCuttingRecheckRequired(
     pi: PIWithRefs,
     fromWorkshop: string | null,
     toWorkshop: string,
     actorUserId: string,
-    toWorkshopId: bigint,
   ): Promise<void> {
     // Đổi xưởng nhiều lần: đóng bản còn mở trước để KHSX chỉ thấy 1 nhắc (như PI_SENT_TO_QLSX). Lỗi đóng chỉ log.
     try {
@@ -801,17 +812,6 @@ export class ProductionInvoicesService implements OnModuleInit {
           displayCode: lenhDisplayCode(pi, pi.items),
           fromWorkshop,
           toWorkshop,
-          qlsxUserIds: (
-            await this.prisma.user.findMany({
-              where: {
-                workshopId: toWorkshopId,
-                isActive: true,
-                deletedAt: null,
-                roles: { some: { role: { name: BUSINESS_ROLES.PRODUCTION_MANAGER } } },
-              },
-              select: { id: true },
-            })
-          ).map((u) => u.id),
         },
       });
     } catch (error) {
@@ -835,13 +835,7 @@ export class ProductionInvoicesService implements OnModuleInit {
       const flagged = await this.flagCuttingRecheckOnWorkshopChange(this.prisma, pi.id);
       if (!flagged) return;
       const from = items.find((it) => it.workshop && it.workshopId !== newWorkshop.id)?.workshop;
-      await this.emitCuttingRecheckRequired(
-        pi,
-        from?.name ?? null,
-        newWorkshop.name,
-        actorUserId,
-        newWorkshop.id,
-      );
+      await this.emitCuttingRecheckRequired(pi, from?.name ?? null, newWorkshop.name, actorUserId);
     } catch (error) {
       this.logger.error(
         `Failed to flag cutting recheck after send-to-boss (PI ${pi.id}): ${(error as Error).message}`,
@@ -856,7 +850,7 @@ export class ProductionInvoicesService implements OnModuleInit {
   private assertNoCuttingRecheckPending(pi: PIWithRefs): void {
     if (pi.cuttingRecheckRequired) {
       throw new ConflictException(
-        `Lệnh ${lenhDisplayCode(pi, pi.items)} vừa đổi xưởng - chờ QLSX xưởng mới kiểm lại phương án cắt (bấm "Đã kiểm" ở Tối ưu cắt sắt) rồi mới duyệt được.`,
+        `Lệnh ${lenhDisplayCode(pi, pi.items)} vừa đổi xưởng - chờ KHSX kiểm lại phương án cắt (bấm "Đã kiểm" ở Tối ưu cắt sắt) rồi mới duyệt được.`,
       );
     }
   }
@@ -892,7 +886,7 @@ export class ProductionInvoicesService implements OnModuleInit {
       solver,
       proposal.id,
     );
-    const proposalWorkshopId = await this.resolveProposalWorkshopId(proposal.solverOptions);
+    const proposalWorkshopId = await this.requireProposalWorkshopId(proposal.solverOptions);
 
     const mergedId = await this.prisma.$transaction(async (tx) => {
       const items = await tx.productionInvoiceItem.findMany({
@@ -1050,7 +1044,7 @@ export class ProductionInvoicesService implements OnModuleInit {
     };
     solver.solverMachine ??= proposal.usedMachine ?? undefined;
     const overrideEvidence = await this.buildOverrideEvidence([itemId], solver, proposal.id);
-    const proposalWorkshopId = await this.resolveProposalWorkshopId(proposal.solverOptions);
+    const proposalWorkshopId = await this.requireProposalWorkshopId(proposal.solverOptions);
     const item = await this.prisma.productionInvoiceItem.findUnique({
       where: { id: bigId },
       include: { mfgProduct: { select: { factoryCode: true } } },
@@ -1643,7 +1637,6 @@ export class ProductionInvoicesService implements OnModuleInit {
         pi.items.find((it) => it.workshop)?.workshop?.name ?? null,
         workshop.name,
         actorUserId,
-        workshop.id,
       );
     }
     // Đổi lúc còn chờ QLSX: phát lại "lệnh chờ QLSX" để QLSX xưởng MỚI nhận (đóng bản cũ trước vì dedupeKey trùng).
@@ -1668,17 +1661,9 @@ export class ProductionInvoicesService implements OnModuleInit {
   }
 
   /** Phần A: danh sách lệnh đang bật cờ "cần kiểm lại phương án cắt", mới bật nhất trước. */
-  async listCuttingRecheckPending(
-    actorUserId?: string,
-  ): Promise<CuttingRecheckPendingResponseDto[]> {
-    // Gói 1 (câu 5a): QLSX chỉ thấy lệnh của xưởng mình; KHSX / Sếp / Admin thấy hết.
-    const scope = await this.workshopScope.getScope(actorUserId);
-    const own = scope.workshopId;
+  async listCuttingRecheckPending(): Promise<CuttingRecheckPendingResponseDto[]> {
     const rows = await this.prisma.productionInvoice.findMany({
-      where: {
-        cuttingRecheckRequired: true,
-        ...(own != null ? { items: { some: { workshopId: own } } } : {}),
-      },
+      where: { cuttingRecheckRequired: true },
       orderBy: { cuttingRecheckRequiredAt: 'desc' },
       include: { items: { include: { workshop: true } } },
     });
@@ -1701,12 +1686,6 @@ export class ProductionInvoicesService implements OnModuleInit {
   ): Promise<ProductionInvoiceResponseDto> {
     const pi = await this.findOneOrThrow(piId);
     const displayCode = lenhDisplayCode(pi, pi.items);
-    // Gói 1 (câu 5a): QLSX xưởng mới kiểm - QLSX xưởng khác không bấm được.
-    this.workshopScope.assertCanManage(
-      await this.workshopScope.getScope(actorUserId),
-      pi.items.map((it) => it.workshopId),
-      `lệnh ${displayCode}`,
-    );
     const { count } = await this.prisma.productionInvoice.updateMany({
       where: { id: pi.id, cuttingRecheckRequired: true },
       data: {
@@ -2356,6 +2335,126 @@ export class ProductionInvoicesService implements OnModuleInit {
       await this.flagRecheckAfterSendToBoss(pi, targets, workshop, actorUserId);
     }
     // Phần A – Đợt 3 (V4-5): báo KHSX nếu xưởng chọn làm số ngày khác xưởng đã dùng để đề xuất mốc.
+    await this.notifyTimelineReplanIfNeeded(pi, targets, workshop, actorUserId);
+    const targetIds = new Set(targets.map((it) => it.id.toString()));
+    const stillWaitingQlsx = pi.items.some(
+      (it) =>
+        !targetIds.has(it.id.toString()) &&
+        it.prodApprovalStatus === ProdApprovalStatus.WAITING_QLSX,
+    );
+    if (!stillWaitingQlsx) {
+      await this.resolvePiNotifications('PRODUCTION_INVOICE', pi.id, ['PI_SENT_TO_QLSX']);
+    }
+    const waitingBoss =
+      pi.items.filter(
+        (it) =>
+          !targetIds.has(it.id.toString()) &&
+          it.prodApprovalStatus === ProdApprovalStatus.WAITING_BOSS,
+      ).length + targets.length;
+    await this.notifyPi(
+      'PI_SENT_TO_BOSS',
+      pi.id,
+      { piCode: pi.code, count: waitingBoss },
+      `PI_SENT_TO_BOSS:${pi.id}`,
+      actorUserId,
+    );
+    return this.findOne(piId);
+  }
+
+  /**
+   * Luồng mới 08/12/2026 (anh Nhân duyệt): bỏ bước QLSX duyệt lệnh - KHSX nhập số LSX, chọn kho thành phẩm rồi gửi THẲNG
+   * Sếp. Xưởng đã chốt từ phương án cắt (MC Laser = Phú An, MC Tự động thì KHSX chọn xưởng rồi tính lại) nên ở đây chỉ
+   * đọc lại xưởng của dòng lệnh; gửi xưởng khác xưởng đang giữ -> 400 (đổi xưởng thì tính lại phương án).
+   * Nhận SKU chưa gửi / bị trả lại / còn kẹt "chờ QLSX" (gửi theo luồng cũ trước ngày đổi). Cả lượt hoặc không gì cả.
+   */
+  async sendBatchToBossByPlanner(
+    piId: string,
+    warehouseCode: string,
+    warehouseName: string,
+    workshopId: string | undefined,
+    actorUserId: string,
+    itemIds?: string[],
+  ): Promise<ProductionInvoiceResponseDto> {
+    const pi = await this.findOneOrThrow(piId);
+    const selected = itemIds ? new Set(itemIds) : null;
+    const sendable: (ProdApprovalStatus | null)[] = [
+      null,
+      ProdApprovalStatus.REJECTED,
+      ProdApprovalStatus.WAITING_QLSX,
+    ];
+    const targets = pi.items.filter(
+      (it) =>
+        sendable.includes(it.prodApprovalStatus) &&
+        (selected === null || selected.has(it.id.toString())),
+    );
+    if (targets.length === 0) {
+      throw new ConflictException(
+        `${pi.code} không còn SKU nào ở trạng thái gửi được (chưa gửi / bị trả lại)`,
+      );
+    }
+    const missingLsx = targets.filter((it) => !it.lsxCode);
+    if (missingLsx.length > 0) {
+      throw new BadRequestException(
+        `Chưa nhập số LSX cho SKU ${missingLsx
+          .map((it) => it.mfgProduct.factoryCode)
+          .join(', ')} - nhập ở ô 'Số LSX' rồi gửi lại`,
+      );
+    }
+    const held = targets.find((it) => it.workshopId !== null)?.workshopId ?? null;
+    const sentId = workshopId?.trim() ? parseBigIntId(workshopId) : null;
+    if (held !== null && sentId !== null && sentId !== held) {
+      throw new BadRequestException(
+        'Không đổi xưởng lúc gửi Sếp - lệnh đã có xưởng theo phương án cắt; cần xưởng khác thì báo Admin tính lại phương án',
+      );
+    }
+    const workshopParam = (held ?? sentId)?.toString();
+    if (!workshopParam) {
+      throw new BadRequestException(
+        'Lệnh chưa có xưởng - chọn xưởng cho phương án cắt (Tính lại theo xưởng) rồi mới gửi Sếp',
+      );
+    }
+    await this.assertSendWorkshopMatchesProposal(pi, workshopParam);
+    const workshop = await this.resolveWorkshopForSend(
+      pi,
+      targets.map((it) => it.id),
+      workshopParam,
+    );
+    // Tính cắt nháp câu 4: tồn đổi từ lúc tính (cây lẻ / đoạn tồn bị lệnh khác lấy) thì chặn ngay lúc gửi Sếp.
+    await this.assertPreSolvedStockForSend(pi.id, workshop.id);
+    // Phần A – Đợt 3 (Q2): mốc còn trống tự lưu ngày đề xuất (trước đây chạy lúc KHSX gửi QLSX).
+    await this.autofillSuggestedDeadlines(pi, targets);
+
+    const now = new Date();
+    const data = {
+      prodApprovalStatus: ProdApprovalStatus.WAITING_BOSS,
+      requestedAt: now,
+      requestedById: actorUserId,
+      rejectReason: null,
+      warehouseCode,
+      warehouseName,
+      workshopId: workshop.id,
+      qlsxAt: now,
+      qlsxById: actorUserId,
+    };
+    await this.prisma.$transaction(async (tx) => {
+      const { count } = await tx.productionInvoiceItem.updateMany({
+        where: {
+          productionInvoiceId: pi.id,
+          OR: targets.map((t) => ({
+            id: t.id,
+            workshopId: t.workshopId,
+            prodApprovalStatus: t.prodApprovalStatus,
+          })),
+        },
+        data,
+      });
+      if (count !== targets.length) {
+        throw new ConflictException(this.sendToBossConflictMessage(pi));
+      }
+    });
+    for (const item of targets) {
+      await this.auditItemApprovalTransition(item, { ...item, ...data });
+    }
     await this.notifyTimelineReplanIfNeeded(pi, targets, workshop, actorUserId);
     const targetIds = new Set(targets.map((it) => it.id.toString()));
     const stillWaitingQlsx = pi.items.some(

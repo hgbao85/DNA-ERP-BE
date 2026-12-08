@@ -189,6 +189,26 @@ export class ProductionInvoicesController {
     return this.productionInvoicesService.sendBatchToQlsx(id, userId, dto.itemIds, dto.workshopId);
   }
 
+  /** Luồng mới 08/12/2026: KHSX gửi THẲNG Sếp (bỏ bước QLSX duyệt lệnh), kèm kho thành phẩm chung cho lần gửi.
+   *  Xem ProductionInvoicesService.sendBatchToBossByPlanner(). */
+  @Post(':id/khsx-send-to-boss-batch')
+  @RequirePermissions(UPDATE)
+  @RequireRole(BUSINESS_ROLES.PRODUCTION_PLANNER)
+  sendBatchToBossByPlanner(
+    @Param('id') id: string,
+    @Body() dto: SendBatchToBossDto,
+    @CurrentUser('id') userId: string,
+  ) {
+    return this.productionInvoicesService.sendBatchToBossByPlanner(
+      id,
+      dto.warehouseCode,
+      dto.warehouseName,
+      dto.workshopId,
+      userId,
+      dto.itemIds,
+    );
+  }
+
   // ─── QLSX (mfgRole = PRODUCTION_MANAGER) ────────────────────────────────────
 
   @Post(':id/items/:itemId/send-to-boss')
@@ -248,23 +268,16 @@ export class ProductionInvoicesController {
   /** Phần A: danh sách lệnh đang cần kiểm lại phương án cắt (đổi xưởng sau khi phương án đã duyệt). 2 segment để không bị ':id' nuốt. */
   @Get('cutting-recheck/pending')
   @RequirePermissions(VIEW)
-  @RequireRole(
-    BUSINESS_ROLES.PRODUCTION_MANAGER,
-    BUSINESS_ROLES.PRODUCTION_PLANNER,
-    DEFAULT_ROLES.ADMIN,
-    BUSINESS_ROLES.BOSS,
-  )
-  listCuttingRecheckPending(@CurrentUser('id') userId: string) {
-    return this.productionInvoicesService.listCuttingRecheckPending(userId);
+  @RequireRole(BUSINESS_ROLES.PRODUCTION_PLANNER, DEFAULT_ROLES.ADMIN, BUSINESS_ROLES.BOSS)
+  listCuttingRecheckPending() {
+    return this.productionInvoicesService.listCuttingRecheckPending();
   }
 
-  /** Phần A: bấm "Đã kiểm" phương án cắt sau khi lệnh đổi xưởng - tắt cờ, không tự tính lại. Gói 1 (anh Nhân 08/12/2026, câu 5a):
-   *  QLSX xưởng mới kiểm (người tính là người kiểm), không còn là KHSX. */
+  /** Phần A: KHSX bấm "Đã kiểm" phương án cắt sau khi lệnh đổi xưởng - tắt cờ, không tự tính lại. 08/12/2026: gói 1 từng chuyển
+   *  việc này sang QLSX xưởng mới, anh Bảo chốt giữ cho KHSX như cũ. */
   @Post(':id/cutting-recheck/confirm')
-  // QLSX có PRODUCTION_INVOICE:APPROVE (cùng quyền QLSX gửi Sếp / từ chối lệnh), không có UPDATE - dùng APPROVE để khỏi phải thêm
-  // quyền vào DB. Vai vẫn khoá ở @RequireRole bên dưới.
-  @RequirePermissions(APPROVE)
-  @RequireRole(BUSINESS_ROLES.PRODUCTION_MANAGER, DEFAULT_ROLES.ADMIN)
+  @RequirePermissions(UPDATE)
+  @RequireRole(BUSINESS_ROLES.PRODUCTION_PLANNER, DEFAULT_ROLES.ADMIN)
   confirmCuttingRecheck(@Param('id') id: string, @CurrentUser('id') userId: string) {
     return this.productionInvoicesService.confirmCuttingRecheck(id, userId);
   }

@@ -1,35 +1,12 @@
-import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import {
-  ArrayMaxSize,
-  ArrayMinSize,
-  ArrayUnique,
-  IsArray,
-  IsNotEmpty,
-  IsOptional,
-  IsString,
-  MaxLength,
-} from 'class-validator';
+import { ApiProperty } from '@nestjs/swagger';
+import { IsNotEmpty, IsString, MaxLength } from 'class-validator';
 
-/** Gói 1 đổi cách làm (anh Nhân 08/12/2026, câu 3a): KHSX chọn xưởng cho các dòng SKU đang chờ trước khi QLSX tính. */
-export class AssignBatchWorkshopDto {
-  @ApiProperty({
-    type: [String],
-    description: 'ProductionInvoiceItem.id của các SKU chưa gom lệnh',
-  })
-  @IsArray()
-  @ArrayMinSize(1)
-  @ArrayMaxSize(500)
-  @ArrayUnique()
-  @IsString({ each: true })
-  productionInvoiceItemIds!: string[];
-
-  @ApiPropertyOptional({
-    nullable: true,
-    description: 'Workshop.id; null / bỏ trống = bỏ chọn xưởng',
-  })
-  @IsOptional()
+/** Luồng mới 08/12/2026: KHSX chọn xưởng cho phương án MC Tự động chưa có xưởng -> phần mềm tính lại theo xưởng đó. */
+export class ReworkForWorkshopDto {
+  @ApiProperty({ description: 'Workshop.id xưởng KHSX chọn' })
   @IsString()
-  workshopId?: string | null;
+  @IsNotEmpty({ message: 'Chọn xưởng' })
+  workshopId!: string;
 }
 
 /** Gói 1 (câu 2a): KHSX "Trả lại" phương án QLSX tính, bắt buộc ghi lý do. */

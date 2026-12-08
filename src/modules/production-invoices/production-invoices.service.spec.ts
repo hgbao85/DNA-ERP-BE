@@ -343,7 +343,10 @@ describe('ProductionInvoicesService', () => {
       getProposalLineWaste: jest.fn().mockResolvedValue([]),
       // Luồng "Solve trước → tạo PI" (2026-09-30): mặc định cổng cho qua với phương án 1000, thông số
       // cắt rỗng; PI mặc định KHÔNG có phương án tính sẵn (đường duyệt cũ) - test luồng mới tự override.
-      assertReadyForInvoice: jest.fn().mockResolvedValue({ id: 1000n, solverOptions: {} }),
+      // Luồng mới 08/12/2026: phương án tạo lệnh phải có xưởng - mặc định xưởng 3 (Phú An).
+      assertReadyForInvoice: jest
+        .fn()
+        .mockResolvedValue({ id: 1000n, solverOptions: { workshopId: '3' } }),
       attachToInvoice: jest.fn().mockResolvedValue(undefined),
       findPreSolvedForInvoice: jest.fn().mockResolvedValue(null),
       assertReadyForApproval: jest
@@ -808,6 +811,7 @@ describe('ProductionInvoicesService', () => {
       cuttingProposalsService.assertReadyForInvoice.mockResolvedValue({
         id: 1000n,
         solverOptions: {
+          workshopId: '3',
           solverMaxWastePctOverride: 15,
           solverOverrideReason: 'PO gấp',
           solverStockLengthsByMaterial: { '7': 6000, '8': 6000, '9': 5800 },
@@ -867,7 +871,11 @@ describe('ProductionInvoicesService', () => {
       ]);
       cuttingProposalsService.assertReadyForInvoice.mockResolvedValue({
         id: 1000n,
-        solverOptions: { solverMaxWastePctOverride: 100, solverOverrideReason: 'PO gấp' },
+        solverOptions: {
+          workshopId: '3',
+          solverMaxWastePctOverride: 100,
+          solverOverrideReason: 'PO gấp',
+        },
       });
 
       await service.mergeItems(
@@ -978,7 +986,7 @@ describe('ProductionInvoicesService', () => {
         requestedById: null,
         warehouseCode: null,
         warehouseName: null,
-        workshopId: null, // Phần A – Đợt 2 (lsxCode KHÔNG bị xoá)
+        workshopId: 3n, // luồng mới 08/12/2026: xưởng của phương án (lsxCode KHÔNG bị xoá)
         qlsxAt: null,
         qlsxById: null,
         decidedAt: null,
@@ -1083,7 +1091,7 @@ describe('ProductionInvoicesService', () => {
 
       cuttingProposalsService.assertReadyForInvoice.mockResolvedValueOnce({
         id: 1000n,
-        solverOptions: {},
+        solverOptions: { workshopId: '3' },
         usedMachine: 'tu_dong',
       });
       await service.mergeItems(
@@ -1098,7 +1106,7 @@ describe('ProductionInvoicesService', () => {
 
       cuttingProposalsService.assertReadyForInvoice.mockResolvedValueOnce({
         id: 1000n,
-        solverOptions: { solverMachine: 'laser' },
+        solverOptions: { workshopId: '3', solverMachine: 'laser' },
         usedMachine: 'laser',
       });
       await service.mergeItems(
@@ -1121,6 +1129,7 @@ describe('ProductionInvoicesService', () => {
       cuttingProposalsService.assertReadyForInvoice.mockResolvedValueOnce({
         id: 1000n,
         solverOptions: {
+          workshopId: '3',
           solverMaxWastePctOverride: 5,
           solverAllowCustomLength: false,
           solverMachine: 'tu_dong',
@@ -1230,13 +1239,13 @@ describe('ProductionInvoicesService', () => {
       // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access -- jest.Mock.calls typing
       const updated = prisma.productionInvoiceItem.updateMany.mock.calls[0][0] as {
         where: { id: bigint; productionInvoiceId: null };
-        data: { productionInvoiceId: bigint; workshopId: null };
+        data: { productionInvoiceId: bigint; workshopId: bigint | null };
       };
       // CS5 19/11: ghi có điều kiện "vẫn chưa gom"
       expect(updated.where).toEqual({ id: 20n, productionInvoiceId: null });
       expect(updated.data.productionInvoiceId).toBe(60n);
-      // Phần A – Đợt 2: xưởng reset cùng warehouseCode, lsxCode giữ
-      expect(updated.data.workshopId).toBeNull();
+      // Luồng mới 08/12/2026: dòng mang sẵn xưởng của phương án (bắt buộc có); lsxCode giữ
+      expect(updated.data.workshopId).toBe(3n);
       expect(updated.data).not.toHaveProperty('lsxCode');
     });
 
@@ -1295,7 +1304,7 @@ describe('ProductionInvoicesService', () => {
       );
       cuttingProposalsService.assertReadyForInvoice.mockResolvedValueOnce({
         id: 1000n,
-        solverOptions: {},
+        solverOptions: { workshopId: '3' },
         usedMachine: 'tu_dong',
       });
 
@@ -1324,6 +1333,7 @@ describe('ProductionInvoicesService', () => {
       cuttingProposalsService.assertReadyForInvoice.mockResolvedValueOnce({
         id: 1000n,
         solverOptions: {
+          workshopId: '3',
           solverMaxWastePctOverride: 5,
           solverAllowCustomLength: false,
           solverMachine: 'laser',
@@ -1867,6 +1877,104 @@ describe('ProductionInvoicesService', () => {
       await expect(
         service.sendBatchToBoss('7', 'thanh-pham', 'Kho thành phẩm', '3', 'user-qlsx'),
       ).rejects.toThrow(ConflictException);
+      expect(prisma.productionInvoiceItem.updateMany).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('Luồng mới 08/12/2026: sendBatchToBossByPlanner (KHSX gửi thẳng Sếp)', () => {
+    it('SKU chưa gửi / bị trả lại / kẹt chờ QLSX -> WAITING_BOSS 1 lượt, xưởng lấy từ dòng lệnh, kho TP chung', async () => {
+      prisma.productionInvoice.findUnique.mockResolvedValue(
+        pi({
+          items: [
+            piItem({ id: 20n, prodApprovalStatus: null, workshopId: 3n }),
+            piItem({ id: 21n, prodApprovalStatus: 'REJECTED', workshopId: 3n }),
+            piItem({ id: 22n, prodApprovalStatus: 'WAITING_QLSX', workshopId: 3n }),
+            piItem({ id: 23n, prodApprovalStatus: 'APPROVED', workshopId: 3n }), // bỏ qua
+          ],
+        }),
+      );
+      prisma.productionInvoiceItem.updateMany.mockResolvedValue({ count: 3 });
+
+      await service.sendBatchToBossByPlanner(
+        '7',
+        'thanh-pham',
+        'Kho thành phẩm',
+        undefined,
+        'user-khsx',
+      );
+
+      expect(prisma.productionInvoiceItem.updateMany).toHaveBeenCalledWith({
+        where: {
+          productionInvoiceId: 7n,
+          OR: [
+            { id: 20n, workshopId: 3n, prodApprovalStatus: null },
+            { id: 21n, workshopId: 3n, prodApprovalStatus: 'REJECTED' },
+            { id: 22n, workshopId: 3n, prodApprovalStatus: 'WAITING_QLSX' },
+          ],
+        },
+        data: expect.objectContaining({
+          prodApprovalStatus: 'WAITING_BOSS',
+          warehouseCode: 'thanh-pham',
+          warehouseName: 'Kho thành phẩm',
+          workshopId: 3n,
+          requestedById: 'user-khsx',
+          qlsxById: 'user-khsx',
+          rejectReason: null,
+        }) as unknown,
+      });
+      expect(prisma.auditLog.create).toHaveBeenCalledTimes(3);
+      expect(notificationsService.emit).toHaveBeenCalledWith('PI_SENT_TO_BOSS', expect.anything());
+    });
+
+    it('gửi xưởng khác xưởng lệnh đang giữ -> 400, không ghi', async () => {
+      prisma.productionInvoice.findUnique.mockResolvedValue(
+        pi({ items: [piItem({ id: 20n, prodApprovalStatus: null, workshopId: 3n })] }),
+      );
+      await expect(
+        service.sendBatchToBossByPlanner('7', 'tp', 'Kho TP', '4', 'user-khsx'),
+      ).rejects.toThrow(/Không đổi xưởng lúc gửi Sếp/);
+      expect(prisma.productionInvoiceItem.updateMany).not.toHaveBeenCalled();
+    });
+
+    it('lệnh chưa có xưởng và không gửi xưởng -> 400 bảo chọn xưởng cho phương án', async () => {
+      prisma.productionInvoice.findUnique.mockResolvedValue(
+        pi({ items: [piItem({ id: 20n, prodApprovalStatus: null, workshopId: null })] }),
+      );
+      await expect(
+        service.sendBatchToBossByPlanner('7', 'tp', 'Kho TP', undefined, 'user-khsx'),
+      ).rejects.toThrow(/chưa có xưởng/);
+    });
+
+    it('thiếu số LSX -> 400 liệt kê SKU', async () => {
+      prisma.productionInvoice.findUnique.mockResolvedValue(
+        pi({
+          items: [piItem({ id: 20n, prodApprovalStatus: null, workshopId: 3n, lsxCode: null })],
+        }),
+      );
+      await expect(
+        service.sendBatchToBossByPlanner('7', 'tp', 'Kho TP', undefined, 'user-khsx'),
+      ).rejects.toThrow(/Chưa nhập số LSX/);
+    });
+
+    it('tồn đã đổi từ lúc tính nháp -> chặn trước khi ghi', async () => {
+      prisma.productionInvoice.findUnique.mockResolvedValue(
+        pi({ items: [piItem({ id: 20n, prodApprovalStatus: null, workshopId: 3n })] }),
+      );
+      cuttingProposalsService.findPreSolvedForInvoice.mockResolvedValue({
+        id: 1000n,
+        status: 'DRAFT',
+      });
+      cuttingProposalsService.assertPreSolvedStockStillAvailable.mockRejectedValueOnce(
+        new ConflictException('tồn đổi'),
+      );
+      await expect(
+        service.sendBatchToBossByPlanner('7', 'tp', 'Kho TP', undefined, 'user-khsx'),
+      ).rejects.toThrow('tồn đổi');
+      expect(cuttingProposalsService.assertPreSolvedStockStillAvailable).toHaveBeenCalledWith(
+        1000n,
+        7n,
+        3n,
+      );
       expect(prisma.productionInvoiceItem.updateMany).not.toHaveBeenCalled();
     });
   });
@@ -3702,7 +3810,6 @@ describe('ProductionInvoicesService', () => {
           fromWorkshop: 'Phú An',
           toWorkshop: 'Mỹ Yến',
           // Gói 1 (08/12/2026, câu 5a): QLSX gắn xưởng mới kiểm lại (mock: chưa có ai -> báo mọi QLSX).
-          qlsxUserIds: [],
         },
       });
     });
@@ -4118,38 +4225,43 @@ describe('ProductionInvoicesService', () => {
         expect(movedData().workshopId).toBe(3n);
       });
 
-      it('mergeItems: xưởng đã ngừng dùng / không tồn tại / phương án cũ không có xưởng -> workshopId null như cũ', async () => {
+      it('Luồng mới 08/12/2026: xưởng đã ngừng dùng / không tồn tại / phương án chưa có xưởng -> 400 bảo KHSX chọn xưởng + tính lại, không tạo lệnh', async () => {
+        const run = () =>
+          service.mergeItems(
+            { productionInvoiceItemIds: ['20', '21'], cuttingProposalId: '1000' },
+            'user-khsx',
+          );
         cuttingProposalsService.assertReadyForInvoice.mockResolvedValueOnce({
           id: 1000n,
           solverOptions: { workshopId: '3' },
         });
         prisma.workshop.findUnique.mockResolvedValueOnce({ ...workshopPA, isActive: false });
-        await service.mergeItems(
-          { productionInvoiceItemIds: ['20', '21'], cuttingProposalId: '1000' },
-          'user-khsx',
-        );
-        expect(movedData().workshopId).toBeNull();
+        await expect(run()).rejects.toThrow(/chưa có xưởng.*Tính lại theo xưởng/);
 
-        prisma.productionInvoiceItem.updateMany.mockClear();
         cuttingProposalsService.assertReadyForInvoice.mockResolvedValueOnce({
           id: 1000n,
           solverOptions: { workshopId: '99' },
         });
         prisma.workshop.findUnique.mockResolvedValueOnce(null);
-        await service.mergeItems(
-          { productionInvoiceItemIds: ['20', '21'], cuttingProposalId: '1000' },
-          'user-khsx',
-        );
-        expect(movedData().workshopId).toBeNull();
+        await expect(run()).rejects.toThrow(BadRequestException);
 
-        prisma.productionInvoiceItem.updateMany.mockClear();
-        prisma.workshop.findUnique.mockClear();
-        await service.mergeItems(
-          { productionInvoiceItemIds: ['20', '21'], cuttingProposalId: '1000' },
-          'user-khsx',
+        cuttingProposalsService.assertReadyForInvoice.mockResolvedValueOnce({
+          id: 1000n,
+          solverOptions: {},
+        });
+        await expect(run()).rejects.toThrow(BadRequestException);
+        expect(prisma.productionInvoiceItem.updateMany).not.toHaveBeenCalled();
+      });
+
+      it('Luồng mới 08/12/2026: claimSolo phương án chưa có xưởng -> 400, không tạo lệnh', async () => {
+        cuttingProposalsService.assertReadyForInvoice.mockResolvedValueOnce({
+          id: 1000n,
+          solverOptions: { solverMachine: 'tu_dong' },
+        });
+        await expect(service.claimSolo('20', { cuttingProposalId: '1000' })).rejects.toThrow(
+          /chưa có xưởng/,
         );
-        expect(movedData().workshopId).toBeNull();
-        expect(prisma.workshop.findUnique).not.toHaveBeenCalled();
+        expect(prisma.productionInvoice.create).not.toHaveBeenCalled();
       });
 
       it('claimSolo: dòng mang sẵn xưởng của phương án', async () => {
@@ -4311,7 +4423,7 @@ describe('ProductionInvoicesService', () => {
 
     describe('Sếp không duyệt được lệnh đang có cờ kiểm lại', () => {
       const RECHECK_MSG =
-        'vừa đổi xưởng - chờ QLSX xưởng mới kiểm lại phương án cắt (bấm "Đã kiểm" ở Tối ưu cắt sắt) rồi mới duyệt được.';
+        'vừa đổi xưởng - chờ KHSX kiểm lại phương án cắt (bấm "Đã kiểm" ở Tối ưu cắt sắt) rồi mới duyệt được.';
 
       it('approveItem: cờ bật -> 409 trước mọi tác dụng phụ (không ghi, không tạo lệnh SX, không giữ chỗ/đề xuất mua)', async () => {
         prisma.productionInvoice.findUnique.mockResolvedValue(
