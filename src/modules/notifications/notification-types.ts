@@ -2344,7 +2344,7 @@ const notificationTypeDefinitions = {
       if (p.steelCount)
         parts.push(
           p.steelWaiting
-            ? `Sắt (${p.steelCount} dòng): chờ KHSX bấm "Đã kiểm" phương án cắt rồi mới lập phiếu.`
+            ? `Sắt (${p.steelCount} dòng): chờ QLSX xưởng mới bấm "Đã kiểm" phương án cắt rồi mới lập phiếu.`
             : `Sắt (${p.steelCount} dòng): lập phiếu chuyển được ngay.`,
         );
       parts.push('Lập phiếu ở "Xuất theo đơn hàng".');

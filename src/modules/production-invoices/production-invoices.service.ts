@@ -856,7 +856,7 @@ export class ProductionInvoicesService implements OnModuleInit {
   private assertNoCuttingRecheckPending(pi: PIWithRefs): void {
     if (pi.cuttingRecheckRequired) {
       throw new ConflictException(
-        `Lệnh ${lenhDisplayCode(pi, pi.items)} vừa đổi xưởng - chờ KHSX kiểm lại phương án cắt (bấm "Đã kiểm" ở Tối ưu cắt sắt) rồi mới duyệt được.`,
+        `Lệnh ${lenhDisplayCode(pi, pi.items)} vừa đổi xưởng - chờ QLSX xưởng mới kiểm lại phương án cắt (bấm "Đã kiểm" ở Tối ưu cắt sắt) rồi mới duyệt được.`,
       );
     }
   }

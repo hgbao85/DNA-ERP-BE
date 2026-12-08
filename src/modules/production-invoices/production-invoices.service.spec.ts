@@ -4309,7 +4309,7 @@ describe('ProductionInvoicesService', () => {
 
     describe('Sếp không duyệt được lệnh đang có cờ kiểm lại', () => {
       const RECHECK_MSG =
-        'vừa đổi xưởng - chờ KHSX kiểm lại phương án cắt (bấm "Đã kiểm" ở Tối ưu cắt sắt) rồi mới duyệt được.';
+        'vừa đổi xưởng - chờ QLSX xưởng mới kiểm lại phương án cắt (bấm "Đã kiểm" ở Tối ưu cắt sắt) rồi mới duyệt được.';
 
       it('approveItem: cờ bật -> 409 trước mọi tác dụng phụ (không ghi, không tạo lệnh SX, không giữ chỗ/đề xuất mua)', async () => {
         prisma.productionInvoice.findUnique.mockResolvedValue(
