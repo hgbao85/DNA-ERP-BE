@@ -114,6 +114,7 @@ describe('ProductionInvoicesService', () => {
     auditLog: { create: jest.Mock };
     systemConfig: { findUniqueOrThrow: jest.Mock };
     user: { findMany: jest.Mock };
+    transferCheckKcsDefect: { groupBy: jest.Mock };
     $transaction: jest.Mock;
     $executeRaw: jest.Mock;
     $queryRaw: jest.Mock;
@@ -301,6 +302,7 @@ describe('ProductionInvoicesService', () => {
           .mockResolvedValue({ solverMergeWindowDays: 3, solverMergeMaxSkus: 5, lsxPrefixes: [] }),
       },
       user: { findMany: jest.fn().mockResolvedValue([]) },
+      transferCheckKcsDefect: { groupBy: jest.fn().mockResolvedValue([]) },
       $transaction: jest.fn((cb: (tx: unknown) => unknown) => Promise.resolve(cb(prisma))),
       $executeRaw: jest.fn(),
       // LS4 19/11: khoá + kiểm lại dòng chưa duyệt trong giao dịch sửa mốc - mặc định không dòng nào vừa được duyệt.

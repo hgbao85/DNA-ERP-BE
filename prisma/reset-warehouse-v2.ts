@@ -29,6 +29,7 @@ const TABLES = [
   'weaving_receipts',
   'transfer_check_results',
   'transfer_check_defects',
+  'transfer_check_kcs_defects',
   'cut_pattern_segments',
   'cut_bundles',
   'cutting_proposal_pattern_segments',

@@ -3312,43 +3312,51 @@ export class ProductionInvoicesService implements OnModuleInit {
       item.mfgProduct.factoryCode,
     );
 
-    const [bomPieces, results, receiptSums, transferSums, wovenInSums] = await Promise.all([
-      this.prisma.bomPiece.findMany({
-        where: { bomRevisionId: productionOrder.bomRevisionId },
-        include: { piece: true },
-      }),
-      this.prisma.transferCheckResult.findMany({
-        where: { productionInvoiceItemId: item.id },
-        include: { defects: true },
-      }),
-      // Nguồn thật cho readyQty - SUM WeavingReceipt.qty theo mảnh, mọi điểm đan cộng lại (đúng
-      // cách hàm này không phân biệt điểm đan). Xem WeavingIssuesModule.
-      this.prisma.weavingReceipt.groupBy({
-        by: ['pieceId'],
-        where: { productionOrderId: productionOrder.id },
-        _sum: { qty: true },
-      }),
-      // Mảnh không đan (Pat, Chân nhôm...) về kho qua phiếu chuyển kho nội bộ đã xác nhận.
-      this.prisma.warehouseTransferPieceItem.groupBy({
-        by: ['pieceId'],
-        where: {
-          productionOrderId: productionOrder.id,
-          transfer: { status: TransferStatus.CONFIRMED, ...PIECE_TRANSFER_LEAVES_FRAME },
-        },
-        _sum: { quantity: true },
-      }),
-      // Huỷ lệnh đợt 2 - Q6: khung đã đan chuyển từ SKU đã huỷ sang SKU này coi như đã nhận đan.
-      this.prisma.cancelledGoodsTransfer.groupBy({
-        by: ['pieceId'],
-        // Nghiệp vụ 26/11 câu 1: khung lấy khác kho chỉ đếm khi thủ kho nơi nhận đã xác nhận.
-        where: {
-          targetItemId: item.id,
-          kind: CancelledGoodsKind.WOVEN,
-          ...WOVEN_TRANSFER_RECEIVED,
-        },
-        _sum: { qty: true },
-      }),
-    ]);
+    const [bomPieces, results, receiptSums, transferSums, wovenInSums, kcsDefects] =
+      await Promise.all([
+        this.prisma.bomPiece.findMany({
+          where: { bomRevisionId: productionOrder.bomRevisionId },
+          include: { piece: true },
+        }),
+        this.prisma.transferCheckResult.findMany({
+          where: { productionInvoiceItemId: item.id },
+          include: { defects: true },
+        }),
+        // Nguồn thật cho readyQty - SUM WeavingReceipt.qty theo mảnh, mọi điểm đan cộng lại (đúng
+        // cách hàm này không phân biệt điểm đan). Xem WeavingIssuesModule.
+        this.prisma.weavingReceipt.groupBy({
+          by: ['pieceId'],
+          where: { productionOrderId: productionOrder.id },
+          _sum: { qty: true },
+        }),
+        // Mảnh không đan (Pat, Chân nhôm...) về kho qua phiếu chuyển kho nội bộ đã xác nhận.
+        this.prisma.warehouseTransferPieceItem.groupBy({
+          by: ['pieceId'],
+          where: {
+            productionOrderId: productionOrder.id,
+            transfer: { status: TransferStatus.CONFIRMED, ...PIECE_TRANSFER_LEAVES_FRAME },
+          },
+          _sum: { quantity: true },
+        }),
+        // Huỷ lệnh đợt 2 - Q6: khung đã đan chuyển từ SKU đã huỷ sang SKU này coi như đã nhận đan.
+        this.prisma.cancelledGoodsTransfer.groupBy({
+          by: ['pieceId'],
+          // Nghiệp vụ 26/11 câu 1: khung lấy khác kho chỉ đếm khi thủ kho nơi nhận đã xác nhận.
+          where: {
+            targetItemId: item.id,
+            kind: CancelledGoodsKind.WOVEN,
+            ...WOVEN_TRANSFER_RECEIVED,
+          },
+          _sum: { qty: true },
+        }),
+        // Gói 1 (08/12/2026): mảnh lỗi KCS chuyền kiểm ghi ở màn riêng (dòng chưa huỷ).
+        this.prisma.transferCheckKcsDefect.groupBy({
+          by: ['pieceId'],
+          where: { productionInvoiceItemId: item.id, cancelledAt: null },
+          _sum: { qty: true },
+        }),
+      ]);
+    const kcsByPiece = new Map(kcsDefects.map((d) => [d.pieceId.toString(), d._sum.qty ?? 0]));
 
     const receivedByPiece = new Map<string, number>(
       receiptSums.map((r) => [r.pieceId.toString(), r._sum.qty ?? 0]),
@@ -3371,7 +3379,11 @@ export class ProductionInvoicesService implements OnModuleInit {
         readyQty:
           (bp.isWoven ? receivedByPiece : transferredByPiece).get(bp.pieceId.toString()) ?? 0,
         checkedQty: pieceResults.reduce((sum, r) => sum + r.checkedQty, 0),
-        defectCount: pieceResults.reduce((sum, r) => sum + r.defects.length, 0),
+        defectCount:
+          pieceResults.reduce((sum, r) => sum + r.defects.length, 0) +
+          (kcsByPiece.get(bp.pieceId.toString()) ?? 0),
+        kcsDefectQty: kcsByPiece.get(bp.pieceId.toString()) ?? 0,
+        isWoven: bp.isWoven,
       });
     });
   }
@@ -3399,41 +3411,50 @@ export class ProductionInvoicesService implements OnModuleInit {
     const revisionIds = [...new Set(orders.map((o) => o.bomRevisionId))];
     const orderIds = orders.map((o) => o.id);
 
-    const [bomPieces, results, receiptSums, transferSums, wovenInSums] = await Promise.all([
-      this.prisma.bomPiece.findMany({
-        where: { bomRevisionId: { in: revisionIds } },
-        include: { piece: true },
-      }),
-      this.prisma.transferCheckResult.findMany({
-        where: { productionInvoiceItemId: { in: itemBigIds } },
-        include: { defects: true },
-      }),
-      // Nhóm theo CẢ pieceId lẫn productionOrderId - khác bản đơn (1 order/lần nên chỉ cần
-      // pieceId) vì ở đây nhiều order trộn chung 1 query.
-      this.prisma.weavingReceipt.groupBy({
-        by: ['pieceId', 'productionOrderId'],
-        where: { productionOrderId: { in: orderIds } },
-        _sum: { qty: true },
-      }),
-      this.prisma.warehouseTransferPieceItem.groupBy({
-        by: ['pieceId', 'productionOrderId'],
-        where: {
-          productionOrderId: { in: orderIds },
-          transfer: { status: TransferStatus.CONFIRMED, ...PIECE_TRANSFER_LEAVES_FRAME },
-        },
-        _sum: { quantity: true },
-      }),
-      // Huỷ lệnh đợt 2 - Q6: khung đã đan chuyển từ SKU đã huỷ sang.
-      this.prisma.cancelledGoodsTransfer.groupBy({
-        by: ['pieceId', 'targetItemId'],
-        where: {
-          targetItemId: { in: itemBigIds },
-          kind: CancelledGoodsKind.WOVEN,
-          ...WOVEN_TRANSFER_RECEIVED,
-        },
-        _sum: { qty: true },
-      }),
-    ]);
+    const [bomPieces, results, receiptSums, transferSums, wovenInSums, kcsDefects] =
+      await Promise.all([
+        this.prisma.bomPiece.findMany({
+          where: { bomRevisionId: { in: revisionIds } },
+          include: { piece: true },
+        }),
+        this.prisma.transferCheckResult.findMany({
+          where: { productionInvoiceItemId: { in: itemBigIds } },
+          include: { defects: true },
+        }),
+        // Nhóm theo CẢ pieceId lẫn productionOrderId - khác bản đơn (1 order/lần nên chỉ cần
+        // pieceId) vì ở đây nhiều order trộn chung 1 query.
+        this.prisma.weavingReceipt.groupBy({
+          by: ['pieceId', 'productionOrderId'],
+          where: { productionOrderId: { in: orderIds } },
+          _sum: { qty: true },
+        }),
+        this.prisma.warehouseTransferPieceItem.groupBy({
+          by: ['pieceId', 'productionOrderId'],
+          where: {
+            productionOrderId: { in: orderIds },
+            transfer: { status: TransferStatus.CONFIRMED, ...PIECE_TRANSFER_LEAVES_FRAME },
+          },
+          _sum: { quantity: true },
+        }),
+        // Huỷ lệnh đợt 2 - Q6: khung đã đan chuyển từ SKU đã huỷ sang.
+        this.prisma.cancelledGoodsTransfer.groupBy({
+          by: ['pieceId', 'targetItemId'],
+          where: {
+            targetItemId: { in: itemBigIds },
+            kind: CancelledGoodsKind.WOVEN,
+            ...WOVEN_TRANSFER_RECEIVED,
+          },
+          _sum: { qty: true },
+        }),
+        this.prisma.transferCheckKcsDefect.groupBy({
+          by: ['productionInvoiceItemId', 'pieceId'],
+          where: { productionInvoiceItemId: { in: itemBigIds }, cancelledAt: null },
+          _sum: { qty: true },
+        }),
+      ]);
+    const kcsByItemPiece = new Map(
+      kcsDefects.map((d) => [`${d.productionInvoiceItemId}:${d.pieceId}`, d._sum.qty ?? 0]),
+    );
 
     const bomPiecesByRevision = new Map<string, typeof bomPieces>();
     for (const bp of bomPieces) {
@@ -3475,7 +3496,11 @@ export class ProductionInvoicesService implements OnModuleInit {
               `${order.id}:${bp.pieceId}`,
             ) ?? 0,
           checkedQty: pieceResults.reduce((sum, r) => sum + r.checkedQty, 0),
-          defectCount: pieceResults.reduce((sum, r) => sum + r.defects.length, 0),
+          defectCount:
+            pieceResults.reduce((sum, r) => sum + r.defects.length, 0) +
+            (kcsByItemPiece.get(`${order.productionInvoiceItemId}:${bp.pieceId}`) ?? 0),
+          kcsDefectQty: kcsByItemPiece.get(`${order.productionInvoiceItemId}:${bp.pieceId}`) ?? 0,
+          isWoven: bp.isWoven,
         });
       });
     }
