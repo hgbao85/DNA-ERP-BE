@@ -27,7 +27,7 @@ import {
 import { Paginated } from '../../common/dto/paginated-response.dto';
 import { PaginationQueryDto } from '../../common/dto/pagination-query.dto';
 import { AppClsStore } from '../../common/interfaces/cls-store.interface';
-import { DEFAULT_ROLES } from '../../common/constants/roles.constant';
+import { BUSINESS_ROLES, DEFAULT_ROLES } from '../../common/constants/roles.constant';
 import {
   assertFinishedGoodsKeeper,
   isFinishedGoodsKeeper,
@@ -769,12 +769,16 @@ export class ProductionInvoicesService implements OnModuleInit {
     return true;
   }
 
-  /** Thông báo "cần kiểm lại phương án cắt" cho KHSX - best-effort (lỗi chỉ log). */
+  /**
+   * Thông báo "cần kiểm lại phương án cắt" - best-effort (lỗi chỉ log). Gói 1 đổi cách làm (anh Nhân 08/12/2026, câu 5a): báo QLSX
+   * của XƯỞNG MỚI (người tính là người kiểm); xưởng mới chưa có QLSX gắn xưởng thì báo mọi QLSX.
+   */
   private async emitCuttingRecheckRequired(
     pi: PIWithRefs,
     fromWorkshop: string | null,
     toWorkshop: string,
     actorUserId: string,
+    toWorkshopId: bigint,
   ): Promise<void> {
     // Đổi xưởng nhiều lần: đóng bản còn mở trước để KHSX chỉ thấy 1 nhắc (như PI_SENT_TO_QLSX). Lỗi đóng chỉ log.
     try {
@@ -797,6 +801,17 @@ export class ProductionInvoicesService implements OnModuleInit {
           displayCode: lenhDisplayCode(pi, pi.items),
           fromWorkshop,
           toWorkshop,
+          qlsxUserIds: (
+            await this.prisma.user.findMany({
+              where: {
+                workshopId: toWorkshopId,
+                isActive: true,
+                deletedAt: null,
+                roles: { some: { role: { name: BUSINESS_ROLES.PRODUCTION_MANAGER } } },
+              },
+              select: { id: true },
+            })
+          ).map((u) => u.id),
         },
       });
     } catch (error) {
@@ -820,7 +835,13 @@ export class ProductionInvoicesService implements OnModuleInit {
       const flagged = await this.flagCuttingRecheckOnWorkshopChange(this.prisma, pi.id);
       if (!flagged) return;
       const from = items.find((it) => it.workshop && it.workshopId !== newWorkshop.id)?.workshop;
-      await this.emitCuttingRecheckRequired(pi, from?.name ?? null, newWorkshop.name, actorUserId);
+      await this.emitCuttingRecheckRequired(
+        pi,
+        from?.name ?? null,
+        newWorkshop.name,
+        actorUserId,
+        newWorkshop.id,
+      );
     } catch (error) {
       this.logger.error(
         `Failed to flag cutting recheck after send-to-boss (PI ${pi.id}): ${(error as Error).message}`,
@@ -1622,6 +1643,7 @@ export class ProductionInvoicesService implements OnModuleInit {
         pi.items.find((it) => it.workshop)?.workshop?.name ?? null,
         workshop.name,
         actorUserId,
+        workshop.id,
       );
     }
     // Đổi lúc còn chờ QLSX: phát lại "lệnh chờ QLSX" để QLSX xưởng MỚI nhận (đóng bản cũ trước vì dedupeKey trùng).
@@ -1646,9 +1668,17 @@ export class ProductionInvoicesService implements OnModuleInit {
   }
 
   /** Phần A: danh sách lệnh đang bật cờ "cần kiểm lại phương án cắt", mới bật nhất trước. */
-  async listCuttingRecheckPending(): Promise<CuttingRecheckPendingResponseDto[]> {
+  async listCuttingRecheckPending(
+    actorUserId?: string,
+  ): Promise<CuttingRecheckPendingResponseDto[]> {
+    // Gói 1 (câu 5a): QLSX chỉ thấy lệnh của xưởng mình; KHSX / Sếp / Admin thấy hết.
+    const scope = await this.workshopScope.getScope(actorUserId);
+    const own = scope.workshopId;
     const rows = await this.prisma.productionInvoice.findMany({
-      where: { cuttingRecheckRequired: true },
+      where: {
+        cuttingRecheckRequired: true,
+        ...(own != null ? { items: { some: { workshopId: own } } } : {}),
+      },
       orderBy: { cuttingRecheckRequiredAt: 'desc' },
       include: { items: { include: { workshop: true } } },
     });
@@ -1671,6 +1701,12 @@ export class ProductionInvoicesService implements OnModuleInit {
   ): Promise<ProductionInvoiceResponseDto> {
     const pi = await this.findOneOrThrow(piId);
     const displayCode = lenhDisplayCode(pi, pi.items);
+    // Gói 1 (câu 5a): QLSX xưởng mới kiểm - QLSX xưởng khác không bấm được.
+    this.workshopScope.assertCanManage(
+      await this.workshopScope.getScope(actorUserId),
+      pi.items.map((it) => it.workshopId),
+      `lệnh ${displayCode}`,
+    );
     const { count } = await this.prisma.productionInvoice.updateMany({
       where: { id: pi.id, cuttingRecheckRequired: true },
       data: {

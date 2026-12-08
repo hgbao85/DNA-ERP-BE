@@ -7,6 +7,7 @@ import {
   HttpCode,
   HttpStatus,
   Param,
+  Patch,
   Post,
   Query,
 } from '@nestjs/common';
@@ -21,10 +22,11 @@ import { PaginationQueryDto } from '../../common/dto/pagination-query.dto';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { RequirePermissions } from '../../common/decorators/require-permissions.decorator';
 import { RequireRole } from '../../common/decorators/require-role.decorator';
-import { BUSINESS_ROLES } from '../../common/constants/roles.constant';
+import { BUSINESS_ROLES, DEFAULT_ROLES } from '../../common/constants/roles.constant';
 import { parseBigIntId } from '../../common/utils/parse-bigint-id.util';
 import { CuttingProposalsService } from './cutting-proposals.service';
 import { RequestCuttingBatchDto } from './dto/request-cutting-batch.dto';
+import { AssignBatchWorkshopDto, ReturnBatchSolveDto } from './dto/khsx-cutting-batch.dto';
 
 const VIEW = { module: PERMISSION_MODULES.CUTTING_PROPOSAL, action: PermissionAction.VIEW };
 const CREATE = { module: PERMISSION_MODULES.CUTTING_PROPOSAL, action: PermissionAction.CREATE };
@@ -42,8 +44,11 @@ export class CuttingProposalsController {
    * runSolverAndSave/approve) - không cần gọi endpoint approve() dưới đây trong luồng bình
    * thường, endpoint đó chỉ còn là lối thủ công dự phòng khi auto-duyệt lỗi.
    */
+  // Gói 1 đổi cách làm (08/12/2026, mục 7): trước đây không khoá theo vai - QLSX/KHSX gọi thẳng được để thay phương án Sếp đã
+  // duyệt (màn không có nút). Chỉ Admin xử lý sự cố.
   @Post('production-orders/:id/cutting-proposals')
   @RequirePermissions(CREATE)
+  @RequireRole(DEFAULT_ROLES.ADMIN)
   requestProposal(
     @Param('id') id: string,
     @Headers('Idempotency-Key') idempotencyKey: string | undefined,
@@ -68,8 +73,11 @@ export class CuttingProposalsController {
    * gọi nhầm requestProposal() ở trên bằng productionOrderId=null (phương án neo PI gộp không có
    * ProductionOrder riêng) và luôn lỗi. Mirror y hệt requestProposal() cho nhánh PO, chỉ đổi neo.
    */
+  // Gói 1 đổi cách làm (08/12/2026, mục 7): trước đây không khoá theo vai - QLSX/KHSX gọi thẳng được để thay phương án Sếp đã
+  // duyệt (màn không có nút). Chỉ Admin xử lý sự cố.
   @Post('production-invoices/:id/cutting-proposals')
   @RequirePermissions(CREATE)
+  @RequireRole(DEFAULT_ROLES.ADMIN)
   requestProposalForInvoice(
     @Param('id') id: string,
     @Headers('Idempotency-Key') idempotencyKey: string | undefined,
@@ -103,21 +111,26 @@ export class CuttingProposalsController {
    */
   @Get('cutting-batch-suggestions')
   @RequirePermissions(VIEW)
-  getBatchSuggestions(@Query() query: BatchStockLengthsQueryDto) {
+  getBatchSuggestions(
+    @Query() query: BatchStockLengthsQueryDto,
+    @CurrentUser('id') userId: string,
+  ) {
     return this.cuttingProposalsService.getBatchSuggestions(
       query.stockLengthsByMaterial,
       query.solverMachine,
+      userId,
     );
   }
 
   /** Bảng chọn của KHSX: MỌI SKU chưa duyệt + tổ hợp hệ thống đề xuất (để FE tick sẵn). */
   @Get('cutting-batch-candidates')
   @RequirePermissions(VIEW)
-  getBatchCandidates(@Query() query: BatchStockLengthsQueryDto) {
+  getBatchCandidates(@Query() query: BatchStockLengthsQueryDto, @CurrentUser('id') userId: string) {
     return this.cuttingProposalsService.getBatchCandidates(
       query.stockLengthsByMaterial,
       query.solverMachine,
       query.deepVerify === true,
+      userId,
     );
   }
 
@@ -127,8 +140,8 @@ export class CuttingProposalsController {
    */
   @Post('cutting-batch-preview')
   @RequirePermissions(VIEW)
-  previewBatch(@Body() dto: PreviewCuttingBatchDto) {
-    return this.cuttingProposalsService.previewBatch(dto);
+  previewBatch(@Body() dto: PreviewCuttingBatchDto, @CurrentUser('id') userId: string) {
+    return this.cuttingProposalsService.previewBatch(dto, userId);
   }
 
   /**
@@ -137,8 +150,8 @@ export class CuttingProposalsController {
    */
   @Post('cutting-batch-fix-options')
   @RequirePermissions(VIEW)
-  getBatchFixOptions(@Body() dto: PreviewCuttingBatchDto) {
-    return this.cuttingProposalsService.getBatchFixOptions(dto);
+  getBatchFixOptions(@Body() dto: PreviewCuttingBatchDto, @CurrentUser('id') userId: string) {
+    return this.cuttingProposalsService.getBatchFixOptions(dto, userId);
   }
 
   /**
@@ -146,9 +159,10 @@ export class CuttingProposalsController {
    * đang tick TRƯỚC khi có lệnh sản xuất. Trả ngay proposal CALCULATING, tính nền; kết quả không tự
    * duyệt - KHSX tạo lệnh sản xuất từ đó qua POST /production-invoices/merge | items/:id/claim-solo.
    */
+  // Gói 1 (anh Nhân 08/12/2026, câu 1a): chỉ QLSX tính / xoá / huỷ lượt tính trước-PI; KHSX thôi tính.
   @Post('cutting-batch-solve')
   @RequirePermissions(CREATE)
-  @RequireRole(BUSINESS_ROLES.PRODUCTION_PLANNER)
+  @RequireRole(BUSINESS_ROLES.PRODUCTION_MANAGER)
   requestBatch(@Body() dto: RequestCuttingBatchDto, @CurrentUser('id') userId: string) {
     return this.cuttingProposalsService.requestForBatch(dto, userId);
   }
@@ -156,17 +170,17 @@ export class CuttingProposalsController {
   /** Tiến độ + kết quả các lượt tính trước-PI chưa được dùng (KHSX xem ở "Tối ưu cắt sắt"). */
   @Get('cutting-batch-solves')
   @RequirePermissions(VIEW)
-  getBatchSolves() {
-    return this.cuttingProposalsService.getBatchSolves();
+  getBatchSolves(@CurrentUser('id') userId: string) {
+    return this.cuttingProposalsService.getBatchSolves(userId);
   }
 
   /** Xoá 1 đợt tính trước-PI chưa dùng khỏi "Kết quả đã tính" (xem discardBatchSolve). */
   @Delete('cutting-batch-solves/:id')
   @HttpCode(HttpStatus.NO_CONTENT)
   @RequirePermissions(CREATE)
-  @RequireRole(BUSINESS_ROLES.PRODUCTION_PLANNER)
-  discardBatchSolve(@Param('id') id: string) {
-    return this.cuttingProposalsService.discardBatchSolve(id);
+  @RequireRole(BUSINESS_ROLES.PRODUCTION_MANAGER)
+  discardBatchSolve(@Param('id') id: string, @CurrentUser('id') userId: string) {
+    return this.cuttingProposalsService.discardBatchSolve(id, userId);
   }
 
   /**
@@ -176,9 +190,34 @@ export class CuttingProposalsController {
   @Post('cutting-batch-solves/:id/cancel')
   @HttpCode(HttpStatus.NO_CONTENT)
   @RequirePermissions(CREATE)
-  @RequireRole(BUSINESS_ROLES.PRODUCTION_PLANNER)
+  @RequireRole(BUSINESS_ROLES.PRODUCTION_MANAGER)
   cancelBatchSolve(@Param('id') id: string, @CurrentUser('id') userId: string) {
     return this.cuttingProposalsService.cancelBatchSolve(id, userId);
+  }
+
+  /** Gói 1 (anh Nhân 08/12/2026, câu 3a): KHSX chọn xưởng cho dòng SKU đang chờ - QLSX xưởng đó mới thấy / tính được. */
+  @Patch('cutting-batch-items/workshop')
+  @RequirePermissions(CREATE)
+  @RequireRole(BUSINESS_ROLES.PRODUCTION_PLANNER, DEFAULT_ROLES.ADMIN)
+  assignBatchWorkshop(@Body() dto: AssignBatchWorkshopDto, @CurrentUser('id') userId: string) {
+    return this.cuttingProposalsService.assignWorkshopForBatch(
+      dto.productionInvoiceItemIds,
+      dto.workshopId ?? null,
+      userId,
+    );
+  }
+
+  /** Gói 1 (câu 2a): KHSX "Trả lại" phương án QLSX tính kèm lý do - nháp huỷ, QLSX nhận tin tính lại. */
+  @Post('cutting-batch-solves/:id/return')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  @RequirePermissions(CREATE)
+  @RequireRole(BUSINESS_ROLES.PRODUCTION_PLANNER)
+  returnBatchSolve(
+    @Param('id') id: string,
+    @Body() dto: ReturnBatchSolveDto,
+    @CurrentUser('id') userId: string,
+  ) {
+    return this.cuttingProposalsService.returnBatchSolve(id, dto.reason, userId);
   }
 
   @Get('cutting-proposals/:id')
@@ -187,8 +226,11 @@ export class CuttingProposalsController {
     return this.cuttingProposalsService.findOne(id);
   }
 
+  // Gói 1 đổi cách làm (08/12/2026, mục 7): trước đây không khoá theo vai - QLSX/KHSX gọi thẳng được để thay phương án Sếp đã
+  // duyệt (màn không có nút). Chỉ Admin xử lý sự cố.
   @Post('cutting-proposals/:id/approve')
   @RequirePermissions(APPROVE)
+  @RequireRole(DEFAULT_ROLES.ADMIN)
   approve(@Param('id') id: string, @CurrentUser('id') userId: string) {
     return this.cuttingProposalsService.approve(id, userId);
   }

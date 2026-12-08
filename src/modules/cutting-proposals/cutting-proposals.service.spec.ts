@@ -15,6 +15,7 @@ import { NotificationsService } from '../notifications/notifications.service';
 import { CuttingProposalsService } from './cutting-proposals.service';
 import { RealtimeService } from '../../realtime/realtime.service';
 import { WorkshopWarehouseResolver } from '../stock/workshop-warehouse.util';
+import { WorkshopScopeService } from '../../common/workshop-scope/workshop-scope.service';
 
 describe('CuttingProposalsService', () => {
   let service: CuttingProposalsService;
@@ -5095,6 +5096,91 @@ describe('CuttingProposalsService', () => {
         expect(calls[1][0].data.solverOptions).toBeUndefined();
       });
 
+      describe('Gói 1 đổi cách làm (08/12/2026): chỉ QLSX tính, theo xưởng của QLSX', () => {
+        const scoped = (workshopId: bigint | null, workshopName = 'Xưởng Mỹ Yến') =>
+          new CuttingProposalsService(
+            prisma as unknown as PrismaServiceType,
+            solverClient as unknown as SolverClientService,
+            configService as unknown as ConfigService<AppConfig, true>,
+            stockReservationsService as unknown as StockReservationsService,
+            notificationsService as unknown as NotificationsService,
+            { publishEntityChanged: jest.fn() } as unknown as RealtimeService,
+            undefined,
+            {
+              getScope: jest.fn().mockResolvedValue({
+                workshopId,
+                workshopName: workshopId == null ? null : workshopName,
+                visibleWorkshopIds: workshopId == null ? null : [workshopId],
+              }),
+            } as unknown as WorkshopScopeService,
+          );
+        const item20 = (workshopId: bigint | null) => [
+          {
+            id: 20n,
+            mfgProductId: 2n,
+            quantity: 10,
+            productionInvoiceId: null,
+            prodApprovalStatus: null,
+            materialDeadline: null,
+            workshopId,
+            stages: [],
+            mfgProduct: { factoryCode: 'GHE-J55' },
+          },
+        ];
+
+        it('QLSX chưa gắn xưởng -> 403, chưa đụng DB', async () => {
+          await expect(
+            scoped(null).requestForBatch({ productionInvoiceItemIds: ['20'] }, 'u-qlsx'),
+          ).rejects.toThrow(/chưa gắn xưởng/);
+          expect(prisma.$transaction).not.toHaveBeenCalled();
+        });
+
+        it('gửi xưởng khác xưởng của QLSX -> 403', async () => {
+          await expect(
+            scoped(1n).requestForBatch(
+              { productionInvoiceItemIds: ['20'], workshopId: '2' },
+              'u-qlsx',
+            ),
+          ).rejects.toThrow(/chỉ tính được cho xưởng của mình/);
+        });
+
+        it('SKU KHSX chưa chọn xưởng / thuộc xưởng khác -> 409; đúng xưởng thì tính, xưởng lượt tính = xưởng QLSX', async () => {
+          prisma.workshop.findUnique.mockResolvedValue({ id: 1n, isActive: true, code: 'MY' });
+          prisma.productionInvoiceItem.findMany.mockResolvedValue(item20(null));
+          await expect(
+            scoped(1n).requestForBatch({ productionInvoiceItemIds: ['20'] }, 'u-qlsx'),
+          ).rejects.toThrow(/KHSX chưa chọn xưởng/);
+          prisma.productionInvoiceItem.findMany.mockResolvedValue(item20(2n));
+          await expect(
+            scoped(1n).requestForBatch({ productionInvoiceItemIds: ['20'] }, 'u-qlsx'),
+          ).rejects.toThrow(/thuộc xưởng khác/);
+          prisma.productionInvoiceItem.findMany.mockResolvedValue(item20(1n));
+          await scoped(1n).requestForBatch({ productionInvoiceItemIds: ['20'] }, 'u-qlsx');
+          expect(prisma.cuttingProposal.create).toHaveBeenLastCalledWith(
+            expect.objectContaining({
+              data: expect.objectContaining({ solverOptions: { workshopId: '1' } }) as unknown,
+            }),
+          );
+        });
+
+        it('QLSX chỉ thấy lượt tính của xưởng mình (lọc theo solverOptions.workshopId)', async () => {
+          prisma.cuttingProposal.findMany.mockResolvedValue([]);
+          await scoped(1n).getBatchSolves('u-qlsx');
+          expect(prisma.cuttingProposal.findMany).toHaveBeenLastCalledWith(
+            expect.objectContaining({
+              where: expect.objectContaining({
+                solverOptions: { path: ['workshopId'], equals: '1' },
+              }) as unknown,
+            }),
+          );
+          await service.getBatchSolves('u-khsx');
+          const last = prisma.cuttingProposal.findMany.mock.calls.at(-1) as [
+            { where: Record<string, unknown> },
+          ];
+          expect(last[0].where.solverOptions).toBeUndefined();
+        });
+      });
+
       describe('chặn quy cách ngoài bảng số cây/bó của MC Tự động (13/11/2026)', () => {
         const table = { V20: [14, 16] };
         const tuDongConfig = (over: Record<string, unknown> = {}) =>
@@ -6021,7 +6107,7 @@ describe('CuttingProposalsService', () => {
         );
         expect(stockReservationsService.reserve).not.toHaveBeenCalled();
         expect(prisma.purchaseProposal.create).not.toHaveBeenCalled();
-        expect(notificationsService.emit).toHaveBeenCalledTimes(1);
+        expect(notificationsService.emit).toHaveBeenCalledTimes(2);
         expect(notificationsService.emit).toHaveBeenCalledWith(
           'CUTTING_SOLVE_DONE',
           expect.objectContaining({
@@ -6029,6 +6115,13 @@ describe('CuttingProposalsService', () => {
               requestedById: 'user-khsx',
               label: 'SKU-1',
             }) as unknown,
+          }),
+        );
+        // Gói 1 (08/12/2026): QLSX tính, KHSX tạo lệnh - báo cả KHSX có phương án chờ tạo lệnh.
+        expect(notificationsService.emit).toHaveBeenCalledWith(
+          'CUTTING_DRAFT_READY',
+          expect.objectContaining({
+            dedupeKey: expect.stringMatching(/^CUTTING_DRAFT_READY:/) as unknown,
           }),
         );
       });
@@ -6650,6 +6743,128 @@ describe('CuttingProposalsService', () => {
     });
   });
 
+  describe('Gói 1 (08/12/2026): KHSX chọn xưởng cho SKU chờ, "Trả lại" phương án QLSX tính', () => {
+    const openDraft = (
+      id: bigint,
+      workshopId: string | null,
+      status = CuttingProposalStatus.DRAFT,
+    ) => ({
+      id,
+      status,
+      requestedById: 'u-qlsx',
+      solverOptions: workshopId ? { workshopId } : null,
+      items: [
+        {
+          productionInvoiceItemId: 70n,
+          quantity: 2,
+          productionInvoiceItem: {
+            quantity: 2,
+            cancelledAt: null,
+            mfgProduct: { factoryCode: 'PB-1' },
+          },
+        },
+      ],
+    });
+    const waiting = (over: Record<string, unknown> = {}) => ({
+      id: 70n,
+      productionInvoiceId: null,
+      prodApprovalStatus: null,
+      cancelledAt: null,
+      workshopId: null,
+      mfgProduct: { factoryCode: 'PB-1' },
+      salesOrder: { orderCode: 'RP-1' },
+      ...over,
+    });
+
+    it('chọn xưởng: ghi workshopId cho dòng chờ, nháp của xưởng khác tự huỷ + báo QLSX đã tính; nháp đúng xưởng giữ', async () => {
+      prisma.workshop.findUnique.mockResolvedValue({
+        id: 2n,
+        name: 'Xưởng Phước An',
+        isActive: true,
+      });
+      prisma.productionInvoiceItem.findMany.mockResolvedValue([waiting()]);
+      prisma.productionInvoiceItem.updateMany.mockResolvedValue({ count: 1 });
+      prisma.cuttingProposal.findMany.mockResolvedValue([openDraft(80n, '1'), openDraft(81n, '2')]);
+      prisma.cuttingProposal.updateMany.mockResolvedValue({ count: 1 });
+      const r = await service.assignWorkshopForBatch(['70'], '2', 'u-khsx');
+      expect(r).toEqual({ updated: 1, cancelledDrafts: 1 });
+      expect(prisma.productionInvoiceItem.updateMany).toHaveBeenCalledWith({
+        where: { id: { in: [70n] }, productionInvoiceId: null, cancelledAt: null },
+        data: { workshopId: 2n },
+      });
+      expect(prisma.cuttingProposal.updateMany).toHaveBeenCalledTimes(1);
+      expect(prisma.cuttingProposal.updateMany).toHaveBeenCalledWith(
+        expect.objectContaining({ where: expect.objectContaining({ id: 80n }) as object }),
+      );
+      expect(notificationsService.emit).toHaveBeenCalledWith(
+        'CUTTING_DRAFT_CANCELLED',
+        expect.objectContaining({
+          params: expect.objectContaining({
+            requestedById: 'u-qlsx',
+            reason: 'KHSX đổi xưởng của PB-1 (RP-1) sang Xưởng Phước An',
+          }) as object,
+        }),
+      );
+    });
+
+    it('chọn xưởng: dòng đã lên lệnh / đã huỷ -> 409, không ghi', async () => {
+      prisma.workshop.findUnique.mockResolvedValue({ id: 2n, name: 'X', isActive: true });
+      prisma.productionInvoiceItem.findMany.mockResolvedValue([
+        waiting({ productionInvoiceId: 9n }),
+      ]);
+      await expect(service.assignWorkshopForBatch(['70'], '2', 'u-khsx')).rejects.toThrow(
+        /đã lên lệnh hoặc đã huỷ/,
+      );
+      expect(prisma.productionInvoiceItem.updateMany).not.toHaveBeenCalled();
+    });
+
+    it('Trả lại: nháp huỷ, ghi lý do vào solverOptions, báo QLSX đã tính; đang tính -> 409', async () => {
+      prisma.cuttingProposal.findUnique.mockResolvedValue({
+        status: CuttingProposalStatus.DRAFT,
+        productionOrderId: null,
+        productionInvoiceId: null,
+        items: [{ productionInvoiceItemId: 70n }],
+      });
+      prisma.cuttingProposal.findMany.mockResolvedValue([openDraft(80n, '1')]);
+      prisma.cuttingProposal.updateMany.mockResolvedValue({ count: 1 });
+      await service.returnBatchSolve('80', ' Hao cao quá ', 'u-khsx');
+      expect(prisma.cuttingProposal.updateMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: {
+            status: CuttingProposalStatus.SUPERSEDED,
+            solverOptions: expect.objectContaining({
+              workshopId: '1',
+              returnReason: 'Hao cao quá',
+              returnedById: 'u-khsx',
+            }) as object,
+          },
+        }),
+      );
+      expect(notificationsService.emit).toHaveBeenCalledWith(
+        'CUTTING_DRAFT_RETURNED',
+        expect.objectContaining({
+          params: expect.objectContaining({
+            requestedById: 'u-qlsx',
+            reason: 'Hao cao quá',
+          }) as object,
+        }),
+      );
+      expect(notificationsService.resolve).toHaveBeenCalledWith({
+        entityType: 'CUTTING_PROPOSAL',
+        entityId: '80',
+        types: ['CUTTING_DRAFT_READY'],
+      });
+
+      prisma.cuttingProposal.findUnique.mockResolvedValue({
+        status: CuttingProposalStatus.CALCULATING,
+        productionOrderId: null,
+        productionInvoiceId: null,
+        items: [],
+      });
+      await expect(service.returnBatchSolve('80', 'x', 'u-khsx')).rejects.toThrow(/đang tính/);
+    });
+  });
+
   describe('Tính cắt nháp đợt 5 (07/12/2026 câu 6): Sales huỷ dòng / đổi số thì nháp chưa tạo lệnh tự huỷ', () => {
     const draft = (
       id: bigint,
@@ -6716,16 +6931,16 @@ describe('CuttingProposalsService', () => {
       const ctrl = new AbortController();
       queueState().runningSolves.set('81', ctrl);
       queueState().queuedSolveIds.add('81');
-      await service.afterDraftsCancelledBySales(
+      await service.afterDraftsCancelled(
         [{ id: 81n, wasCalculating: true, requestedById: 'u-qlsx', label: 'SKU71' }],
         'Sales huỷ dòng SKU71 của đơn RP-1',
         'u-sales',
       );
       expect(ctrl.signal.aborted).toBe(true);
       expect(queueState().queuedSolveIds.has('81')).toBe(false);
-      expect(notificationsService.emit).toHaveBeenCalledWith('CUTTING_DRAFT_CANCELLED_BY_SALES', {
+      expect(notificationsService.emit).toHaveBeenCalledWith('CUTTING_DRAFT_CANCELLED', {
         entityId: '81',
-        dedupeKey: 'CUTTING_DRAFT_CANCELLED_BY_SALES:81',
+        dedupeKey: 'CUTTING_DRAFT_CANCELLED:81',
         params: {
           label: 'SKU71',
           proposalId: '81',

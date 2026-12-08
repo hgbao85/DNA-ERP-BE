@@ -1410,7 +1410,7 @@ describe('SalesOrdersService', () => {
       const drafts = [{ id: 81n, wasCalculating: true, requestedById: 'u-qlsx', label: 'GHE-1' }];
       const cutting = {
         cancelStaleDraftsForSalesInTx: jest.fn().mockResolvedValue(drafts),
-        afterDraftsCancelledBySales: jest.fn().mockResolvedValue(undefined),
+        afterDraftsCancelled: jest.fn().mockResolvedValue(undefined),
       };
       const svc = new SalesOrdersService(
         prisma as unknown as PrismaServiceType,
@@ -1429,7 +1429,7 @@ describe('SalesOrdersService', () => {
       expect(prisma.productionInvoiceItem.updateMany.mock.invocationCallOrder[0]).toBeLessThan(
         cutting.cancelStaleDraftsForSalesInTx.mock.invocationCallOrder[0],
       );
-      expect(cutting.afterDraftsCancelledBySales).toHaveBeenCalledWith(
+      expect(cutting.afterDraftsCancelled).toHaveBeenCalledWith(
         drafts,
         expect.stringContaining('Sales đổi số bộ'),
         null,
@@ -1652,7 +1652,7 @@ describe('SalesOrdersService', () => {
       const drafts = [{ id: 80n, wasCalculating: false, requestedById: 'u-qlsx', label: 'GHE-1' }];
       const cutting = {
         cancelStaleDraftsForSalesInTx: jest.fn().mockResolvedValue(drafts),
-        afterDraftsCancelledBySales: jest.fn().mockResolvedValue(undefined),
+        afterDraftsCancelled: jest.fn().mockResolvedValue(undefined),
       };
       const svc = new SalesOrdersService(
         prisma as unknown as PrismaServiceType,
@@ -1671,7 +1671,7 @@ describe('SalesOrdersService', () => {
       expect(prisma.productionInvoiceItem.updateMany.mock.invocationCallOrder[0]).toBeLessThan(
         cutting.cancelStaleDraftsForSalesInTx.mock.invocationCallOrder[0],
       );
-      expect(cutting.afterDraftsCancelledBySales).toHaveBeenCalledWith(
+      expect(cutting.afterDraftsCancelled).toHaveBeenCalledWith(
         drafts,
         expect.stringContaining('Sales huỷ dòng'),
         'u-sales',

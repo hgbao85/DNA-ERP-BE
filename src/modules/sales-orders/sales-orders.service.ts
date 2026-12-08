@@ -156,7 +156,7 @@ export class SalesOrdersService {
   /** Sau commit: báo người bấm Tính các nháp vừa tự huỷ vì Sales (best-effort). */
   private async afterDraftsCancelled(cancelled: CancelledDraft[], reason: string): Promise<void> {
     if (cancelled.length === 0 || !this.cuttingProposals) return;
-    await this.cuttingProposals.afterDraftsCancelledBySales(
+    await this.cuttingProposals.afterDraftsCancelled(
       cancelled,
       reason,
       this.cls.get('userId') ?? null,

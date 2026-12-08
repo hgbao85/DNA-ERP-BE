@@ -109,6 +109,9 @@ export class CuttingBatchCandidateDto {
   /// Lý do bị từ chối lần gần nhất. SKU quay lại bảng này sau khi Sếp từ chối một đợt gộp - KHSX
   /// cần thấy vì sao để không gộp lại đúng tổ hợp vừa bị bác.
   @Expose() @ApiPropertyOptional({ nullable: true }) rejectReason!: string | null;
+  /// Xưởng KHSX đã chọn cho dòng SKU (gói 1, 08/12/2026). null = chưa chọn - QLSX chưa thấy / chưa tính được.
+  @Expose() @ApiPropertyOptional({ nullable: true }) workshopId!: string | null;
+  @Expose() @ApiPropertyOptional({ nullable: true }) workshopName!: string | null;
   /// Mọi loại sắt SKU này dùng. Rỗng = chưa có định mức ACTIVE (xem `hasActiveBom`).
   @Expose()
   @ApiProperty({ type: [CandidateMaterialDto] })

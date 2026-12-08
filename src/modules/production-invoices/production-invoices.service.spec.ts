@@ -113,6 +113,7 @@ describe('ProductionInvoicesService', () => {
     packagingRecord: { create: jest.Mock; aggregate: jest.Mock; groupBy: jest.Mock };
     auditLog: { create: jest.Mock };
     systemConfig: { findUniqueOrThrow: jest.Mock };
+    user: { findMany: jest.Mock };
     $transaction: jest.Mock;
     $executeRaw: jest.Mock;
     $queryRaw: jest.Mock;
@@ -299,6 +300,7 @@ describe('ProductionInvoicesService', () => {
           .fn()
           .mockResolvedValue({ solverMergeWindowDays: 3, solverMergeMaxSkus: 5, lsxPrefixes: [] }),
       },
+      user: { findMany: jest.fn().mockResolvedValue([]) },
       $transaction: jest.fn((cb: (tx: unknown) => unknown) => Promise.resolve(cb(prisma))),
       $executeRaw: jest.fn(),
       // LS4 19/11: khoá + kiểm lại dòng chưa duyệt trong giao dịch sửa mốc - mặc định không dòng nào vừa được duyệt.
@@ -3697,6 +3699,8 @@ describe('ProductionInvoicesService', () => {
           displayCode: 'MY-313 + MY-314',
           fromWorkshop: 'Phú An',
           toWorkshop: 'Mỹ Yến',
+          // Gói 1 (08/12/2026, câu 5a): QLSX gắn xưởng mới kiểm lại (mock: chưa có ai -> báo mọi QLSX).
+          qlsxUserIds: [],
         },
       });
     });

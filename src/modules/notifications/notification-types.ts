@@ -890,6 +890,8 @@ export interface PiCuttingRecheckNotificationParams {
   fromWorkshop: string | null;
   /** Xưởng mới. */
   toWorkshop: string;
+  /** Gói 1 (08/12/2026): QLSX gắn xưởng mới - người kiểm lại phương án. Rỗng/thiếu = báo mọi QLSX. */
+  qlsxUserIds?: string[];
 }
 
 // Phần A – Đợt 10a (YC5): booking sắp đến hạn (lấy cont / CUT OFF) mà chưa đủ hàng. `entityId` = bookingId.
@@ -2199,16 +2201,28 @@ const notificationTypeDefinitions = {
     severity: 'SUCCESS',
     entityType: 'CUTTING_PROPOSAL',
     title: (p: CuttingSolveNotificationParams) => `Đã tính xong phương án cắt: ${p.label}`,
+    // Gói 1 (08/12/2026): QLSX tính, KHSX tạo lệnh - người bấm Tính (QLSX) chỉ cần biết đã xong; KHSX nhận CUTTING_DRAFT_READY.
     message: (p: CuttingSolveNotificationParams) =>
-      `${p.summary ?? 'Phương án dùng được'} - vào "Tối ưu cắt sắt" để tạo lệnh sản xuất.`,
-    link: () => ({ module: 'production_plan', page: 'gom-cat' }),
+      `${p.summary ?? 'Phương án dùng được'} - đã chuyển KHSX tạo lệnh sản xuất.`,
+    link: () => ({ module: 'production', page: 'toi-uu-cat-sat' }),
     recipients: (p: CuttingSolveNotificationParams) => ({ userIds: [p.requestedById] }),
     notifyActor: true,
   } satisfies NotificationTypeDef<CuttingSolveNotificationParams>,
 
+  /** Gói 1 đổi cách làm (anh Nhân 08/12/2026): QLSX tính xong phương án dùng được -> báo mọi KHSX có phương án chờ tạo lệnh. */
+  CUTTING_DRAFT_READY: {
+    category: 'ACTION_REQUIRED',
+    severity: 'INFO',
+    entityType: 'CUTTING_PROPOSAL',
+    title: (p: CuttingSolveNotificationParams) => `Phương án cắt chờ tạo lệnh: ${p.label}`,
+    message: (p: CuttingSolveNotificationParams) =>
+      `${p.summary ?? 'QLSX đã tính xong'} - vào "Tối ưu cắt sắt" tạo lệnh sản xuất, hoặc "Trả lại" kèm lý do nếu chưa ổn.`,
+    link: () => ({ module: 'production_plan', page: 'gom-cat', params: { tab: 'results' } }),
+    recipients: () => ({ roles: [BUSINESS_ROLES.PRODUCTION_PLANNER] }),
+  } satisfies NotificationTypeDef<CuttingSolveNotificationParams>,
+
   /** Lượt tính xong nhưng CHƯA dùng được (có loại sắt không cắt được / vượt ngưỡng) hoặc solver
-   *  lỗi/hết giờ - KHSX phải chỉnh (gộp khác, xin đặc cách, cây riêng) rồi tính lại. Đây chính là
-   *  chỗ luồng cũ im lặng (Sếp duyệt xong mới lòi ra, không ai được báo). */
+   *  lỗi/hết giờ - người tính (QLSX) phải chỉnh (gộp khác, xin đặc cách, cây riêng) rồi tính lại. */
   CUTTING_SOLVE_FAILED: {
     category: 'ALERT',
     severity: 'WARNING',
@@ -2225,23 +2239,35 @@ const notificationTypeDefinitions = {
         ? reason
         : `${reason} - chỉnh tổ hợp/thông số ở "Tối ưu cắt sắt" rồi tính lại.`;
     },
-    link: () => ({ module: 'production_plan', page: 'gom-cat' }),
+    link: () => ({ module: 'production', page: 'toi-uu-cat-sat' }),
     recipients: (p: CuttingSolveNotificationParams) => ({ userIds: [p.requestedById] }),
     notifyActor: true,
   } satisfies NotificationTypeDef<CuttingSolveNotificationParams>,
 
-  /** Tính cắt nháp đợt 5 (anh Nhân 07/12/2026 câu 6): Sales huỷ dòng đơn / đổi số bộ làm nháp chưa tạo lệnh không còn dùng được -
-   *  nháp tự huỷ, báo đích danh người bấm Tính để tính lại nếu cần. */
-  CUTTING_DRAFT_CANCELLED_BY_SALES: {
+  /** Nháp chưa tạo lệnh tự huỷ vì Sales huỷ dòng / đổi số bộ (Tính cắt nháp đợt 5) hoặc KHSX đổi xưởng của SKU (gói 1) - báo đích
+   *  danh người bấm Tính để tính lại nếu cần. */
+  CUTTING_DRAFT_CANCELLED: {
     category: 'ALERT',
     severity: 'WARNING',
     entityType: 'CUTTING_PROPOSAL',
     title: (p: CuttingSolveNotificationParams) => `Nháp tính cắt đã huỷ: ${p.label}`,
     message: (p: CuttingSolveNotificationParams) =>
       `${p.reason ?? 'Đơn hàng vừa đổi'} - nháp này không dùng được nữa nên đã tự huỷ. Vào "Tối ưu cắt sắt" tính lại nếu còn cần.`,
-    link: () => ({ module: 'production_plan', page: 'gom-cat' }),
+    link: () => ({ module: 'production', page: 'toi-uu-cat-sat' }),
     recipients: (p: CuttingSolveNotificationParams) => ({ userIds: [p.requestedById] }),
     notifyActor: true,
+  } satisfies NotificationTypeDef<CuttingSolveNotificationParams>,
+
+  /** Gói 1 (anh Nhân 08/12/2026, câu 2a): KHSX "Trả lại" phương án QLSX tính kèm lý do - báo QLSX đã tính để tính lại. */
+  CUTTING_DRAFT_RETURNED: {
+    category: 'ACTION_REQUIRED',
+    severity: 'WARNING',
+    entityType: 'CUTTING_PROPOSAL',
+    title: (p: CuttingSolveNotificationParams) => `KHSX trả lại phương án cắt: ${p.label}`,
+    message: (p: CuttingSolveNotificationParams) =>
+      `Lý do: ${p.reason ?? '(không ghi)'}. Vào "Tối ưu cắt sắt" tính lại cho các SKU này.`,
+    link: () => ({ module: 'production', page: 'toi-uu-cat-sat' }),
+    recipients: (p: CuttingSolveNotificationParams) => ({ userIds: [p.requestedById] }),
   } satisfies NotificationTypeDef<CuttingSolveNotificationParams>,
 
   // ─── Phase 3b, nhóm 7.5-iv "Xuất/nhận đan" (2026-09-28, xem changelog mục 26) ──────────────
@@ -2622,13 +2648,15 @@ const notificationTypeDefinitions = {
     message: (p: PiCuttingRecheckNotificationParams) =>
       `Lệnh đổi xưởng ${p.fromWorkshop ?? '(chưa có)'} → ${p.toWorkshop}. Vào Tối ưu cắt sắt xem lại phương án cắt rồi bấm "Đã kiểm" - chưa bấm thì Sếp chưa duyệt được và kho chưa được chuyển / xuất sắt cho lệnh này.`,
     link: (p: PiCuttingRecheckNotificationParams) => ({
-      module: 'production_plan',
-      page: 'gom-cat',
+      module: 'production',
+      page: 'toi-uu-cat-sat',
       params: { focus: `PI_CODE:${rawPiCode(p)}` },
     }),
-    recipients: () => ({
-      roles: [BUSINESS_ROLES.PRODUCTION_PLANNER],
-    }),
+    // Gói 1 (anh Nhân 08/12/2026, câu 5a): QLSX xưởng mới kiểm, không còn KHSX.
+    recipients: (p: PiCuttingRecheckNotificationParams) =>
+      p.qlsxUserIds && p.qlsxUserIds.length > 0
+        ? { userIds: p.qlsxUserIds }
+        : { roles: [BUSINESS_ROLES.PRODUCTION_MANAGER] },
   } satisfies NotificationTypeDef<PiCuttingRecheckNotificationParams>,
   // ─── Người B – Đợt 10b (YC5 5.5-5.7): kho thành phẩm xuất hàng theo booking ─────────────────────────────────────────────
   /** Sales xác nhận booking -> thủ kho thành phẩm của kho gom hàng biết có cont cần đóng. Tự đóng khi kho xác nhận xuất / booking huỷ. */
@@ -2896,14 +2924,15 @@ const notificationTypeDefinitions = {
     entityType: 'PRODUCTION_INVOICE',
     title: (p: PiNotificationParams) => `${p.piCode}: lượt tính cắt sắt bị ngắt`,
     message: (p: PiNotificationParams) =>
-      `${p.piCode}: lượt tính cắt sắt bị ngắt do máy chủ khởi động lại - lệnh chưa có phương án cắt mới / dòng mua sắt. Bấm Tính lại.`,
+      `${p.piCode}: lượt tính cắt sắt bị ngắt do máy chủ khởi động lại - lệnh chưa có phương án cắt mới / dòng mua sắt. Admin bấm Tính lại.`,
     link: () => ({
       module: 'admin',
       page: 'business-data',
       params: { tab: 'cutting-proposals' },
       alternatives: [{ module: 'production_plan', page: 'lenh-sx' }],
     }),
-    recipients: () => ({ roles: [DEFAULT_ROLES.ADMIN, BUSINESS_ROLES.PRODUCTION_PLANNER] }),
+    // Gói 1 (08/12/2026): QLSX là người tính (không còn KHSX); "Tính lại" lệnh thật chỉ Admin.
+    recipients: () => ({ roles: [DEFAULT_ROLES.ADMIN, BUSINESS_ROLES.PRODUCTION_MANAGER] }),
   } satisfies NotificationTypeDef<PiNotificationParams>,
 };
 
