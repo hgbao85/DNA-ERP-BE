@@ -1379,7 +1379,7 @@ export class CuttingProposalsService implements OnApplicationBootstrap {
       await this.releaseProposalHoldsSafe(bigId);
     }
     this.logger.log(
-      `Phương án cắt ${id}: KHSX ${actorUserId} huỷ lượt tính (${running ? 'đang chạy' : 'chờ/mồ côi'})`,
+      `Phương án cắt ${id}: ${actorUserId} huỷ lượt tính (${running ? 'đang chạy' : 'chờ/mồ côi'})`,
     );
     this.publishRealtime('CUTTING_PROPOSAL', bigId, 'FINISHED', actorUserId);
   }
@@ -2367,7 +2367,7 @@ export class CuttingProposalsService implements OnApplicationBootstrap {
     const reason = await this.preSolvedStockShortReason(cuttingProposalId, invoiceId, workshopId);
     if (reason) {
       throw new ConflictException(
-        `Tồn kho đã thay đổi từ lúc tính cắt nháp - ${reason}. Từ chối lệnh này để KHSX tính lại nháp với tồn mới.`,
+        `Tồn kho đã thay đổi từ lúc tính cắt nháp - ${reason}. Từ chối lệnh này để QLSX tính lại nháp với tồn mới.`,
       );
     }
   }

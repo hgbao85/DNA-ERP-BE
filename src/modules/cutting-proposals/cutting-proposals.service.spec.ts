@@ -5935,12 +5935,12 @@ describe('CuttingProposalsService', () => {
           );
         });
 
-        it('cây lẻ đã bị lệnh khác giữ / xuất bớt -> 409 báo từ chối để KHSX tính lại, chưa ghi gì', async () => {
+        it('cây lẻ đã bị lệnh khác giữ / xuất bớt -> 409 báo từ chối để QLSX tính lại, chưa ghi gì', async () => {
           setup();
           prisma.stockQuant.findFirst.mockResolvedValue({ qty: mockDecimal(4) });
           stockReservationsService.getAvailableQty.mockResolvedValueOnce(1);
           await expect(service.assertReadyForApproval(70n, 50n)).rejects.toThrow(
-            /Tồn kho đã thay đổi.*SAT-200 cây lẻ 4000 mm: nháp dùng 4 cây.*còn 1 cây.*KHSX tính lại/,
+            /Tồn kho đã thay đổi.*SAT-200 cây lẻ 4000 mm: nháp dùng 4 cây.*còn 1 cây.*QLSX tính lại/,
           );
           expect(prisma.cuttingProposal.update).not.toHaveBeenCalled();
         });
