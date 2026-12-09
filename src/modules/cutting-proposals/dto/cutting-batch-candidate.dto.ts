@@ -97,6 +97,8 @@ export class CuttingBatchCandidateDto {
   @ApiPropertyOptional({ type: MaterialChoiceRefDto, nullable: true })
   cushionMaterial!: MaterialChoiceRefDto | null;
   @Expose() @ApiProperty() quantity!: number;
+  /// Dòng đơn sinh ra SKU này - các phần chưa gom của cùng 1 dòng đơn (tách khi tính ít hơn số bộ) tính 1 SKU trong luật gộp (09/12/2026).
+  @Expose() @ApiPropertyOptional({ nullable: true }) salesOrderItemId!: string | null;
   @Expose() @ApiPropertyOptional({ nullable: true }) salesOrderCode!: string | null;
   @Expose() @ApiPropertyOptional({ nullable: true }) productionInvoiceCode!: string | null;
   @Expose() @ApiPropertyOptional({ nullable: true }) deadline!: Date | null;

@@ -23,6 +23,22 @@ export interface MergeRuleItem {
   stages: { stageType: ProdItemStageType; deadline: Date }[];
   /** tên hiện trong câu báo, vd mã SKU */
   label: string;
+  /**
+   * Khoá đếm SKU (09/12/2026): các phần chưa gom của CÙNG một dòng đơn (tách khi tính ít hơn số bộ - đợt 4 Tính cắt nháp) có chung
+   * khoá = salesOrderItemId, chỉ tính 1 SKU trong luật "tối đa N SKU". Trống = mỗi dòng là 1 SKU.
+   */
+  groupKey?: string | null;
+}
+
+/** Số SKU theo luật gộp: các phần cùng `groupKey` (cùng dòng đơn) tính 1. */
+export function mergeSkuCount(items: Pick<MergeRuleItem, 'groupKey'>[]): number {
+  const keys = new Set<string>();
+  let loose = 0;
+  for (const i of items) {
+    if (i.groupKey) keys.add(i.groupKey);
+    else loose++;
+  }
+  return keys.size + loose;
 }
 
 export interface MergeRuleResult {
@@ -63,8 +79,9 @@ export function checkMergeRules(
   context: 'batch' | 'invoice' = 'batch',
 ): MergeRuleResult {
   const reasons: string[] = [];
-  if (context === 'batch' && items.length > cfg.maxSkus) {
-    reasons.push(`Đợt gồm ${items.length} SKU, tối đa ${cfg.maxSkus} SKU mỗi đợt/lệnh gộp.`);
+  const count = mergeSkuCount(items);
+  if (context === 'batch' && count > cfg.maxSkus) {
+    reasons.push(`Đợt gồm ${count} SKU, tối đa ${cfg.maxSkus} SKU mỗi đợt/lệnh gộp.`);
   }
   const dated = items
     .map((i) => ({ label: i.label, at: ownSteelDeadlineOf(i) }))
@@ -80,7 +97,7 @@ export function checkMergeRules(
   }
   return {
     ok: reasons.length === 0,
-    count: items.length,
+    count,
     spanDays,
     windowDays: cfg.windowDays,
     maxSkus: cfg.maxSkus,

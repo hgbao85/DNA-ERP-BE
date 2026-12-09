@@ -1024,6 +1024,7 @@ export class CuttingProposalsService implements OnApplicationBootstrap {
           materialDeadline: i.materialDeadline,
           stages: i.stages,
           label: skuLabel(i.mfgProduct.factoryCode, i.salesOrder?.orderCode),
+          groupKey: i.salesOrderItemId?.toString() ?? null,
         })),
         { windowDays: mergeCfg.solverMergeWindowDays, maxSkus: mergeCfg.solverMergeMaxSkus },
       );
@@ -2975,6 +2976,7 @@ export class CuttingProposalsService implements OnApplicationBootstrap {
           materialDeadline: i.materialDeadline,
           stages: i.stages,
           label: label(i),
+          groupKey: i.salesOrderItemId?.toString() ?? null,
         })),
         { windowDays, maxSkus },
       );
@@ -2982,7 +2984,7 @@ export class CuttingProposalsService implements OnApplicationBootstrap {
     const empty = new CuttingBatchFixOptionsDto({
       windowDays,
       maxSkus,
-      count: selected.length,
+      count: rule.count,
       spanDays: rule.spanDays,
       ruleOk: rule.ok,
       ruleReason: rule.reason,
@@ -3081,7 +3083,7 @@ export class CuttingProposalsService implements OnApplicationBootstrap {
       });
       if (status === 'over') {
         // (1) gộp thêm đơn
-        const capacity = maxSkus - selected.length;
+        const capacity = maxSkus - rule.count;
         const pool = entries
           .filter((e) => !selectedIds.has(e.item.id.toString()))
           .map((e) => ({ e, at: ownSteelDeadlineOf(e.item)?.getTime() ?? null }))
@@ -3101,7 +3103,7 @@ export class CuttingProposalsService implements OnApplicationBootstrap {
             return ga - gb;
           });
         if (capacity < 0) {
-          row.addReason = `Đợt đang có ${selected.length} SKU, quá trần ${maxSkus} SKU - bỏ bớt SKU trước, chưa gộp thêm được.`;
+          row.addReason = `Đợt đang có ${rule.count} SKU, quá trần ${maxSkus} SKU - bỏ bớt SKU trước, chưa gộp thêm được.`;
         } else if (capacity === 0) {
           row.addReason = `Đợt đã đủ ${maxSkus} SKU (tối đa mỗi đợt/lệnh gộp) - không gộp thêm được.`;
         } else {
@@ -3375,6 +3377,7 @@ export class CuttingProposalsService implements OnApplicationBootstrap {
         wireMaterial: item.wireMaterial ? toMaterialChoiceRef(item.wireMaterial) : null,
         cushionMaterial: item.cushionMaterial ? toMaterialChoiceRef(item.cushionMaterial) : null,
         quantity: item.quantity,
+        salesOrderItemId: item.salesOrderItemId?.toString() ?? null,
         salesOrderCode: item.salesOrder?.orderCode ?? null,
         productionInvoiceCode: item.productionInvoice?.code ?? null,
         deadline: frameDeadlineOf(item),

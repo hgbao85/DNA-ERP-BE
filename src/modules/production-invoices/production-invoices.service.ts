@@ -925,6 +925,7 @@ export class ProductionInvoicesService implements OnModuleInit {
           materialDeadline: i.materialDeadline,
           stages: i.stages,
           label: skuLabel(i.mfgProduct.factoryCode, i.salesOrder?.orderCode),
+          groupKey: i.salesOrderItemId?.toString() ?? null,
         })),
         { windowDays: mergeCfg.solverMergeWindowDays, maxSkus: mergeCfg.solverMergeMaxSkus },
       );
