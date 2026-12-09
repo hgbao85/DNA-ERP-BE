@@ -16,6 +16,8 @@ import { DeadlineChangesPort } from './deadline-changes/deadline-changes.port';
 import { DeadlineChangesService } from './deadline-changes/deadline-changes.service';
 import { DeadlinePlanController } from './deadline-changes/deadline-plan.controller';
 import { DeadlinePlanExcelService } from './deadline-changes/deadline-plan-excel.service';
+import { PlanFileController } from './deadline-changes/plan-file.controller';
+import { PlanFileImportService } from './deadline-changes/plan-file-import.service';
 import { ItemDeadlineWriter } from './item-deadline-writer.service';
 import { ConsumableMaterialPurchaseService } from './consumable-material-purchase.service';
 import { MaterialYieldRecipePurchaseService } from './material-yield-recipe-purchase.service';
@@ -44,6 +46,7 @@ import { OrderCancellationService } from './order-cancellation/order-cancellatio
     ProductionInvoicesController,
     DeadlineChangesController,
     DeadlinePlanController,
+    PlanFileController, // File Kế hoạch SX của KHSX (09/12/2026)
     // Huỷ lệnh theo SKU - đợt 1 (23/11/2026)
     OrderCancellationController,
   ],
@@ -58,6 +61,7 @@ import { OrderCancellationService } from './order-cancellation/order-cancellatio
     DeadlineChangesService,
     { provide: DeadlineChangesPort, useExisting: DeadlineChangesService },
     DeadlinePlanExcelService,
+    PlanFileImportService,
     OrderCancellationService,
   ],
   exports: [ProductionInvoicesService, DeadlineChangesService, DeadlineChangesPort],
