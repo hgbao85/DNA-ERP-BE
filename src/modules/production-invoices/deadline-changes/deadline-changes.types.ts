@@ -26,7 +26,7 @@ export const ORDER_VIOLATION_BLOCKS = true;
  *  Câu 5 = b: mốc sản xuất sau hạn giao KHÔNG chặn dòng, chỉ cảnh báo "Trễ hạn X ngày" (các cặp mốc khác ngược thứ tự vẫn chặn).
  *  Câu 9 = b: file Nhân đã ký coi như đã duyệt - dòng Sếp đã duyệt cũng đổi thẳng, không gom lô chờ Sếp duyệt lại; Sếp nhận thông báo
  *        PLAN_FILE_APPLIED (kèm danh sách lệnh trễ hạn).
- * Hai câu này đổi luật Sếp chốt 06/11 - tắt bằng 2 công tắc dưới nếu Sếp không đồng ý.
+ * Hai câu này đổi luật Sếp chốt 06/11 - Sếp đã đồng ý ngày 09/12/2026. Muốn quay về luật cũ thì tắt 2 công tắc dưới.
  */
 export const PLAN_FILE_LATE_DELIVERY_WARNS = true;
 export const PLAN_FILE_APPROVED_DIRECT = true;
