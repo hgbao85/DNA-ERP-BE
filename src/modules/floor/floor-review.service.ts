@@ -103,6 +103,9 @@ type OrderInfo = {
   mfgProduct: { factoryCode: string };
 };
 
+/** V3: mỗi loại của `closedTeam` (đợt cắt / nhóm công đoạn phụ / lô mảnh) chỉ lấy tối đa chừng này mục MỚI NHẤT. */
+const CLOSED_TEAM_MAX = 60;
+
 /**
  * Màn đợt công nhân đã báo, KCS chưa chấm (P1 "KCS tự chuyển", 18/11/2026): QLSX xem + hủy lần báo sai; KCS xem + bấm Chấm
  * ("chốt để chấm"). Từ P1 KHÔNG còn bước "QLSX gửi KCS": công nhân báo xong là KCS tự thấy, KCS bấm Chấm thì đợt mới chốt.
@@ -513,7 +516,8 @@ export class FloorReviewService {
               createdAt: { gte: since },
               ...(piId && { steelIssue: { productionInvoiceId: piId } }),
             },
-            orderBy: { createdAt: 'asc' },
+            orderBy: { createdAt: 'desc' },
+            take: CLOSED_TEAM_MAX,
             include: {
               steelIssue: { select: { productionInvoice: { select: { id: true, code: true } } } },
               ...reportsInclude,
@@ -527,7 +531,8 @@ export class FloorReviewService {
               submittedAt: { gte: since },
               ...(piId && { productionInvoiceId: piId }),
             },
-            orderBy: { submittedAt: 'asc' },
+            orderBy: { submittedAt: 'desc' },
+            take: CLOSED_TEAM_MAX,
             include: {
               productionInvoice: { select: { id: true, code: true } },
               batches: { include: reportsInclude },
@@ -544,7 +549,8 @@ export class FloorReviewService {
             productionOrder: { productionInvoiceItem: { productionInvoiceId: piId } },
           }),
         },
-        orderBy: { reportedAt: 'asc' },
+        orderBy: { reportedAt: 'desc' },
+        take: CLOSED_TEAM_MAX,
         include: {
           productionOrder: {
             select: {
@@ -557,21 +563,22 @@ export class FloorReviewService {
         },
       }),
     ]);
+    // Lấy mới nhất trước để cắt 60 mục; trả lại thứ tự cũ -> mới như trước (màn KCS ghép theo id).
     const cuts = await filterByQueueWorkshop(
       this.prisma,
       workshopId,
       MfgStage.PHOI,
-      cutRaw,
+      [...cutRaw].reverse(),
       (b) => b.steelIssue.productionInvoice.id,
     );
     const steps = await filterByQueueWorkshop(
       this.prisma,
       workshopId,
       MfgStage.PHOI,
-      stepRaw,
+      [...stepRaw].reverse(),
       (b) => b.productionInvoiceId,
     );
-    const batches = await this.filterClosedBatches(workshopId, stage, batchRaw);
+    const batches = await this.filterClosedBatches(workshopId, stage, [...batchRaw].reverse());
     return {
       cutBundles: cuts.map((b) => ({
         cutBundleId: b.id.toString(),

@@ -299,21 +299,22 @@ describe('Chuyền kiểm + Đóng gói QR (integration, real Postgres)', () => 
       });
     expect(msg(await err(mkWorker('CHUYEN_KIEM')))).toMatch(/Chọn kho thành phẩm/);
     expect(msg(await err(mkWorker('KCS_CHUYEN_KIEM')))).toMatch(/CK_DG_QR_ENABLED/);
-    // Bật công tắc: từ 28/11/2026 (đợt 2 câu 12) kho không nhập tay đóng gói nữa - chặn luôn.
+    // Bật công tắc: từ 09/12/2026 kho thành phẩm vẫn nhập tay được (không còn câu "không nhập tay đóng gói"); chỉ còn trần theo số
+    // bộ đã qua KCS chuyền kiểm (ở đây 0 bộ) - câu chặn là câu trần, không phải câu khoá nhập tay.
     setFlag(true);
-    expect(
-      msg(
-        await err(
-          pis.recordPackaging(
-            world.piId.toString(),
-            itemOf(world),
-            { boxesPacked: 1 },
-            keeper,
-            keeperActor(),
-          ),
+    const manualPack = msg(
+      await err(
+        pis.recordPackaging(
+          world.piId.toString(),
+          itemOf(world),
+          { boxesPacked: 1 },
+          keeper,
+          keeperActor(),
         ),
       ),
-    ).toMatch(/không nhập tay đóng gói/);
+    );
+    expect(manualPack).toMatch(/vượt số đã qua chuyền kiểm/);
+    expect(manualPack).not.toMatch(/không nhập tay/);
   });
 
   it('bật công tắc: QLSX tạo điểm chuyền kiểm (bắt buộc kho Thành phẩm)', async () => {
@@ -381,20 +382,20 @@ describe('Chuyền kiểm + Đóng gói QR (integration, real Postgres)', () => 
     expect(again).toMatchObject({ replay: true, batch: { id: b1.batch.id } });
     // Còn 1 (6 − 5 chờ KCS).
     expect(msg(await err(reportCk(world, pieceA, 2)))).toMatch(/vượt số còn kiểm được \(1\)/);
-    // Từ 28/11/2026 (đợt 2 câu 12): bật QR thì kho không nhập tay chuyền kiểm nữa.
-    expect(
-      msg(
-        await err(
-          pis.recordTransferCheck(
-            world.piId.toString(),
-            itemOf(world),
-            { pieceId: pieceA.toString(), checkedQty: 2 },
-            keeper,
-            keeperActor(),
-          ),
+    // Từ 09/12/2026: bật QR vẫn cho kho nhập tay chuyền kiểm (không còn câu khoá "không nhập tay"); vượt Hiện có thì bị câu Hiện có.
+    const manualCk = msg(
+      await err(
+        pis.recordTransferCheck(
+          world.piId.toString(),
+          itemOf(world),
+          { pieceId: pieceA.toString(), checkedQty: 2 },
+          keeper,
+          keeperActor(),
         ),
       ),
-    ).toMatch(/không nhập tay chuyền kiểm/);
+    );
+    expect(manualCk).toMatch(/vượt quá số hiện có \(1\)/);
+    expect(manualCk).not.toMatch(/không nhập tay/);
     const b2 = await reportCk(world, pieceA, 1);
 
     // Chưa chấm: chưa tính "đã qua chuyền kiểm".

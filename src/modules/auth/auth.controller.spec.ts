@@ -1,6 +1,7 @@
 /* eslint-disable @typescript-eslint/unbound-method --
    Đọc metadata (Reflect) gắn trên hàm xử lý route, không bao giờ gọi hàm - cùng cách `materials.controller.spec.ts`. */
 import 'reflect-metadata';
+import { ForbiddenException } from '@nestjs/common';
 import { THROTTLER_LIMIT, THROTTLER_TTL } from '@nestjs/throttler/dist/throttler.constants';
 import { IS_PUBLIC_KEY } from '../../common/decorators/public.decorator';
 import { AuthController } from './auth.controller';
@@ -38,6 +39,15 @@ describe('AuthController - route công khai và giới hạn tần suất', () =
     ['pinStatus', 60],
   ] as const)('%s giới hạn %i lần/phút/IP', (name, limit) => {
     expect(limitOf(name)).toEqual({ limit, ttl: 60_000 });
+  });
+
+  it('pin-setup trả 403 trước khi đụng service (luồng tự đặt PIN đã bỏ, QLSX đặt mật khẩu)', () => {
+    const authService = { pinSetup: jest.fn() };
+    const controller = new AuthController(authService as never, {} as never);
+    const call = () => controller.pinSetup();
+    expect(call).toThrow(ForbiddenException);
+    expect(call).toThrow('Đặt PIN lần đầu đã bỏ - báo QLSX đặt mật khẩu');
+    expect(authService.pinSetup).not.toHaveBeenCalled();
   });
 
   it('pin-status nới hơn đăng nhập (nó chỉ trả cờ, không thử mật khẩu) nhưng vẫn có giới hạn', () => {

@@ -71,6 +71,8 @@ describe('FloorScanService', () => {
     steelIssue: { findMany: jest.Mock; groupBy: jest.Mock; findUnique: jest.Mock };
     productionInvoiceItem: { findMany: jest.Mock };
     floorReport: { findMany: jest.Mock; findUnique: jest.Mock };
+    pieceStepBatch: { findMany: jest.Mock };
+    materialYieldStepBatch: { findMany: jest.Mock };
     bomPiece: { findMany: jest.Mock };
   };
   let steelIssues: {
@@ -112,12 +114,14 @@ describe('FloorScanService', () => {
       },
       productionBatch: { groupBy: jest.fn().mockResolvedValue([]) },
       steelIssue: {
-        findMany: jest.fn(),
+        findMany: jest.fn().mockResolvedValue([]),
         groupBy: jest.fn().mockResolvedValue([]),
         findUnique: jest.fn().mockResolvedValue({ productionInvoiceId: 45n }),
       },
       // Mock tôn trọng điều kiện lọc (PI trong danh sách, có xưởng) để bắt lỗi truy vấn sai PI.
       productionInvoiceItem: { findMany: jest.fn().mockImplementation(filterPiItems) },
+      pieceStepBatch: { findMany: jest.fn().mockResolvedValue([]) },
+      materialYieldStepBatch: { findMany: jest.fn().mockResolvedValue([]) },
       floorReport: {
         findMany: jest.fn().mockResolvedValue([]),
         findUnique: jest.fn().mockResolvedValue(null),
@@ -911,6 +915,37 @@ describe('FloorScanService', () => {
       });
     });
 
+    it('09/12: mỗi loại sắt có receiveState (NOT_ISSUED / TO_RECEIVE / RECEIVED) + toReceiveIssueIds lô đã xuất chờ nhận', async () => {
+      prisma.productionOrder.findMany.mockResolvedValue([order]);
+      steelIssues.getPhoiProgress.mockResolvedValue([
+        ...progress(),
+        { materialId: '9', materialCode: 'S9', materialName: 'Sắt 9', segments: [] },
+      ]);
+      // 7 đã nhận (một phần) + còn 1 lô chờ; 8 có lô xuất chưa nhận; 9 kho chưa xuất lô nào.
+      prisma.steelIssue.groupBy.mockResolvedValue([{ materialId: 7n }]);
+      prisma.steelIssue.findMany.mockResolvedValue([
+        { id: 91n, materialId: 7n },
+        { id: 90n, materialId: 8n },
+        { id: 92n, materialId: 8n },
+      ]);
+
+      const res = await service.getContext('tok', worker('PHOI'));
+      const mats = (res as { pi: { materials: Record<string, unknown>[] } }).pi.materials;
+
+      expect(mats.map((m) => [m.materialId, m.receiveState, m.toReceiveIssueIds])).toEqual([
+        ['7', 'RECEIVED', ['91']],
+        ['8', 'TO_RECEIVE', ['90', '92']],
+        ['9', 'NOT_ISSUED', []],
+      ]);
+      expect(mats.map((m) => m.hasReceivedSteel)).toEqual([true, false, false]);
+      expect(prisma.steelIssue.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { productionInvoiceId: 45n, status: 'ISSUED' },
+          select: { id: true, materialId: true },
+        }),
+      );
+    });
+
     it('lỗi 2 (báo 28/11): SKU đã huỷ mà QLSX cho cắt tiếp trả cờ cutContinued - FE không báo nhầm "chưa cho làm"', async () => {
       prisma.productionOrder.findMany.mockResolvedValue([
         order,
@@ -1501,6 +1536,7 @@ describe('FloorScanService', () => {
         'Xưởng Phú An chưa bật thống kê nhập thay',
       );
       shops([1n]);
+      prisma.steelIssue.findMany.mockResolvedValue([]); // không có lô sắt chờ nhận
       await expect(service.getContextForStats(1n, { workerId: 'cn-a1' })).resolves.toMatchObject({
         workstation: { id: '1', stage: 'PHOI', kind: 'CUT' },
         runningPi: null,
@@ -1735,6 +1771,122 @@ describe('FloorScanService', () => {
       ).where.createdAt;
       expect(lte.getTime()).toBeGreaterThanOrEqual(before);
       expect(lte.getTime() - gte.getTime()).toBe(7 * 24 * 3600 * 1000);
+    });
+
+    describe('V2 (Gói 2 sửa): nhập tay mảnh / vật tư ra của chính mình', () => {
+      const t1 = new Date('2026-10-15T03:00:00Z');
+      const t2 = new Date('2026-10-15T02:00:00Z');
+      const t3 = new Date('2026-10-15T01:30:00Z');
+      const by = { firstName: 'A', lastName: 'Thống Kê', username: 'tk-a' };
+      const psb = {
+        id: 5n,
+        step: 'CAT',
+        qty: 12,
+        reportedAt: t1,
+        reportedById: 'tk-1',
+        reportedBy: by,
+        piece: { code: 'PAT-1', name: 'Pat cong' },
+        pieceStepBundleId: 8n,
+        pieceStepBundle: {
+          status: 'QC_PASSED',
+          qcReviews: [{ failedQty: 1, shortQty: 2 }],
+        },
+        productionOrder: { productionInvoiceItem: { productionInvoice: { code: 'PI-45' } } },
+      };
+      const myb = (o: object) => ({
+        id: 6n,
+        step: 'CAT',
+        qty: 30,
+        reportedAt: t2,
+        reportedById: 'tk-1',
+        reportedBy: by,
+        materialYieldStepBundleId: null,
+        materialYieldStepBundle: null,
+        productionInvoiceId: 45n,
+        warehouseId: null,
+        productionInvoice: { code: 'PI-45' },
+        recipe: { outputMaterial: { code: 'CN-1', name: 'Chân nhôm', unit: 'cái' } },
+        ...o,
+      });
+
+      it('gộp 3 loại dòng của công nhân: pat theo lệnh, chân nhôm, chốt tồn chung', async () => {
+        prisma.floorReport.findMany.mockResolvedValue([row({ id: 1n, createdAt: t3 })]);
+        prisma.pieceStepBatch.findMany.mockResolvedValue([psb]);
+        prisma.materialYieldStepBatch.findMany.mockResolvedValue([
+          myb({}),
+          myb({
+            id: 7n,
+            reportedAt: new Date('2026-10-15T01:00:00Z'),
+            productionInvoiceId: null,
+            warehouseId: 3n,
+            productionInvoice: null,
+            recipe: { outputMaterial: { code: 'CH-1', name: 'Chốt', unit: 'kg' } },
+          }),
+        ]);
+
+        const out = await service.myOutput('cn-1', '2026-10-01T00:00:00Z', '2026-10-16T00:00:00Z');
+
+        expect(out.map((r) => r.id)).toEqual(['PSB:5', 'MYB:6', '1', 'MYB:7']);
+        expect(out[0]).toEqual({
+          id: 'PSB:5',
+          kind: 'PIECE_STEP',
+          createdAt: t1,
+          piCode: 'PI-45',
+          step: 'CAT',
+          workstation: null,
+          state: 'QC_DONE',
+          kcs: { failedQty: 1, shortQty: 2 },
+          batchKey: 'PSBUNDLE:8',
+          enteredByName: 'Thống Kê A',
+          enteredById: 'tk-1',
+          isTeam: false,
+          reversed: null,
+          lines: [{ qty: 12, segment: null, piece: { code: 'PAT-1', name: 'Pat cong' } }],
+        });
+        expect(out[1]).toMatchObject({
+          kind: 'MATERIAL_YIELD',
+          piCode: 'PI-45',
+          state: 'OPEN',
+          kcs: null,
+          batchKey: null,
+          lines: [
+            {
+              qty: 30,
+              segment: null,
+              piece: null,
+              material: { code: 'CN-1', name: 'Chân nhôm', unit: 'cái' },
+            },
+          ],
+        });
+        expect(out[1]).not.toHaveProperty('pool');
+        expect(out[3]).toMatchObject({ piCode: null, pool: 'TON_CHUNG' });
+      });
+
+      it('chỉ hỏi dòng của chính mình (workerId), cùng khoảng ngày, và tổng không quá 500', async () => {
+        const many = (n: number) =>
+          Array.from({ length: n }, (_, i) => ({ ...psb, id: BigInt(i + 1) }));
+        prisma.floorReport.findMany.mockResolvedValue([]);
+        prisma.pieceStepBatch.findMany.mockResolvedValue(many(400));
+        prisma.materialYieldStepBatch.findMany.mockResolvedValue(
+          many(400).map((p) => myb({ id: p.id })),
+        );
+
+        const out = await service.myOutput('cn-1', '2026-10-01T00:00:00Z', '2026-10-16T00:00:00Z');
+
+        expect(out).toHaveLength(500);
+        const range = {
+          gte: new Date('2026-10-01T00:00:00Z'),
+          lte: new Date('2026-10-16T00:00:00Z'),
+        };
+        expect(firstArg<{ where: unknown }>(prisma.pieceStepBatch.findMany).where).toEqual({
+          workerId: 'cn-1',
+          reportedAt: range,
+        });
+        expect(firstArg<{ where: unknown }>(prisma.materialYieldStepBatch.findMany).where).toEqual({
+          workerId: 'cn-1',
+          reportedAt: range,
+        });
+      });
     });
 
     it.each([

@@ -464,19 +464,32 @@ export const DATA_HEALTH_CHECKS: DataHealthCheck[] = [
     title: 'Lần báo sản lượng chưa có người làm',
     severity: 'HIGH',
     description:
-      'Dòng sổ báo sản lượng (floor_reports) chưa có người làm (workerId trống): lần báo cũ chưa được điền sau khi chạy bản thay đổi dữ liệu gói thống kê nhập, nên không hiện ở "Sản lượng của tôi" và không tính theo công nhân.',
+      'Dòng sổ báo sản lượng (floor_reports) và lần nhập tay mảnh / vật tư ra (piece_step_batches, material_yield_step_batches) chưa có người làm (workerId trống): lần báo cũ chưa được điền sau khi chạy bản thay đổi dữ liệu gói thống kê nhập, nên không hiện ở "Sản lượng của tôi" và không tính theo công nhân. Cột "Bảng" cho biết dòng thuộc bảng nào.',
     hint: 'Chạy lại câu điền dữ liệu cũ của bản 20261208130100_thong_ke_nhap_thay_dien_cu (chạy lại nhiều lần vô hại, chỉ điền dòng còn trống), rồi bấm Kiểm ngay.',
     columns: [
+      { key: 'bang', label: 'Bảng' },
       { key: 'ma_bao', label: 'Mã lần báo' },
       { key: 'nguoi_bao', label: 'Người báo' },
       { key: 'luc_bao', label: 'Lúc báo' },
     ],
     sql: Prisma.sql`
-      SELECT concat('fr:', f.id) AS entity_key, f.id AS ma_bao, u.username AS nguoi_bao, f."createdAt" AS luc_bao
-      FROM floor_reports f
-      JOIN users u ON u.id = f."reportedById"
-      WHERE f."workerId" IS NULL
-      ORDER BY f.id DESC
+      SELECT * FROM (
+        SELECT concat('fr:', f.id) AS entity_key, 'floor_reports' AS bang, f.id AS ma_bao, u.username AS nguoi_bao, f."createdAt" AS luc_bao
+        FROM floor_reports f
+        JOIN users u ON u.id = f."reportedById"
+        WHERE f."workerId" IS NULL
+        UNION ALL
+        SELECT concat('psb:', f.id), 'piece_step_batches', f.id, u.username, f."reportedAt"
+        FROM piece_step_batches f
+        JOIN users u ON u.id = f."reportedById"
+        WHERE f."workerId" IS NULL
+        UNION ALL
+        SELECT concat('myb:', f.id), 'material_yield_step_batches', f.id, u.username, f."reportedAt"
+        FROM material_yield_step_batches f
+        JOIN users u ON u.id = f."reportedById"
+        WHERE f."workerId" IS NULL
+      ) t
+      ORDER BY t.luc_bao DESC
       LIMIT ${ROW_LIMIT}`,
   },
   {

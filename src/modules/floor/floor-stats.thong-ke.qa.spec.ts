@@ -19,6 +19,8 @@ describe('UB7 FloorStatsService Gói 2: đợt cả tổ + my-stats theo ngườ
     productionBatch: { findMany: jest.Mock };
     productionInvoiceItem: { findMany: jest.Mock };
     floorReport: { findMany: jest.Mock };
+    pieceStepBatch: { findMany: jest.Mock };
+    materialYieldStepBatch: { findMany: jest.Mock };
     workshop: { findMany: jest.Mock; findFirst: jest.Mock };
   };
   let service: FloorStatsService;
@@ -97,6 +99,8 @@ describe('UB7 FloorStatsService Gói 2: đợt cả tổ + my-stats theo ngườ
       productionBatch: { findMany: jest.fn().mockResolvedValue([]) },
       productionInvoiceItem: { findMany: jest.fn().mockResolvedValue([]) },
       floorReport: { findMany: jest.fn().mockResolvedValue([]) },
+      pieceStepBatch: { findMany: jest.fn().mockResolvedValue([]) },
+      materialYieldStepBatch: { findMany: jest.fn().mockResolvedValue([]) },
       workshop: {
         findMany: jest.fn().mockResolvedValue([]),
         findFirst: jest.fn().mockResolvedValue(null),

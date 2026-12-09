@@ -14,6 +14,8 @@ describe('FloorStatsService.getStats', () => {
     productionBatch: { findMany: jest.Mock };
     productionInvoiceItem: { findMany: jest.Mock };
     floorReport: { findMany: jest.Mock };
+    pieceStepBatch: { findMany: jest.Mock };
+    materialYieldStepBatch: { findMany: jest.Mock };
     workshop: { findMany: jest.Mock; findFirst: jest.Mock };
   };
   let scope: { getScope: jest.Mock };
@@ -105,6 +107,8 @@ describe('FloorStatsService.getStats', () => {
       productionInvoiceItem: { findMany: jest.fn().mockResolvedValue([]) },
       // Gói 2: getMyStats cộng "đã làm" theo người làm (floor_reports.workerId).
       floorReport: { findMany: jest.fn().mockResolvedValue([]) },
+      pieceStepBatch: { findMany: jest.fn().mockResolvedValue([]) },
+      materialYieldStepBatch: { findMany: jest.fn().mockResolvedValue([]) },
       workshop: {
         findMany: jest.fn().mockResolvedValue([]),
         findFirst: jest.fn().mockResolvedValue(null),
@@ -624,6 +628,59 @@ describe('FloorStatsService.getStats', () => {
         { kind: 'PIECE', step: null, stage: 'HAN', label: 'Mảnh Hàn', unit: 'mảnh', qty: 4 },
       ]);
       expect(r).not.toHaveProperty('doneQty');
+    });
+
+    it('V2: lần nhập tay mảnh / vật tư ra của chính mình thành 2 loại mới, mỗi mảnh / vật tư 1 mục với đơn vị riêng', async () => {
+      prisma.pieceStepBatch.findMany.mockResolvedValue([
+        { pieceId: 1n, step: 'CAT', qty: 10, piece: { name: 'Pat cong' } },
+        { pieceId: 1n, step: 'CAT', qty: 5, piece: { name: 'Pat cong' } },
+      ]);
+      prisma.materialYieldStepBatch.findMany.mockResolvedValue([
+        {
+          recipeId: 2n,
+          step: 'CAT',
+          qty: 30,
+          warehouseId: null,
+          recipe: { outputMaterial: { name: 'Chân nhôm', unit: 'cái' } },
+        },
+        {
+          recipeId: 3n,
+          step: 'CAT',
+          qty: 4,
+          warehouseId: 9n,
+          recipe: { outputMaterial: { name: 'Chốt', unit: 'kg' } },
+        },
+      ]);
+      const r = await service.getMyStats('u-an', { from: '2026-10-15', to: '2026-10-15' });
+      expect(r.doneByKind).toEqual([
+        {
+          kind: 'PIECE_STEP',
+          step: 'CAT',
+          stage: 'PHOI',
+          label: 'Pat cong · Cắt',
+          unit: 'mảnh',
+          qty: 15,
+        },
+        {
+          kind: 'MATERIAL_YIELD',
+          step: 'CAT',
+          stage: 'PHOI',
+          label: 'Chân nhôm · Cắt',
+          unit: 'cái',
+          qty: 30,
+        },
+        {
+          kind: 'MATERIAL_YIELD',
+          step: 'CAT',
+          stage: 'PHOI',
+          label: 'Chốt (tồn chung) · Cắt',
+          unit: 'kg',
+          qty: 4,
+        },
+      ]);
+      const where = prisma.pieceStepBatch.findMany.mock.calls[0][0].where;
+      expect(where.workerId).toBe('u-an');
+      expect(prisma.materialYieldStepBatch.findMany.mock.calls[0][0].where.workerId).toBe('u-an');
     });
 
     it('lọc theo workerId và dòng huỷ tính về NGÀY CỦA LẦN GỐC (reversalOf.createdAt)', async () => {

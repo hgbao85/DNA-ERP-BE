@@ -239,9 +239,11 @@ describe('ProductionInvoicesService - CK / ĐG ghi tên (QA 09/12/2026)', () => 
     });
   });
 
-  describe('AC26: cờ quét QR bật thì chặn nhập tay TRƯỚC khi hỏi công nhân', () => {
+  // 09/12/2026 (tinh gọn): công nhân không còn quét báo chuyền kiểm / đóng gói, nên bật cờ quét QR KHÔNG còn chặn nhập tay
+  // của thủ kho (bỏ chốt 25/11 câu 12a) - kho bật nhập thay vẫn đòi chọn công nhân như khi cờ tắt.
+  describe('AC26: cờ quét QR bật không còn chặn nhập tay - kho bật vẫn đòi chọn công nhân', () => {
     it.each(['recordTransferCheck', 'recordPackaging'] as const)(
-      '%s: cờ quét bật + kho bật + thiếu workerId -> câu chặn nhập tay (không phải "Chọn công nhân"), không đọc kho / công nhân',
+      '%s: cờ quét bật + kho bật + thiếu workerId -> 400 "Chọn công nhân đã làm" (không phải câu chặn nhập tay), không ghi',
       async (fn) => {
         process.env.CK_DG_QR_ENABLED = 'true';
         whSwitch(true);
@@ -252,9 +254,8 @@ describe('ProductionInvoicesService - CK / ĐG ghi tên (QA 09/12/2026)', () => 
         const err: unknown = await call.catch((e: unknown) => e);
         expect(err).toBeInstanceOf(BadRequestException);
         const msg = (err as BadRequestException).message;
-        expect(msg).toMatch(/^Đã bật (chuyền kiểm|đóng gói) bằng quét QR/);
-        expect(msg).not.toContain('Chọn công nhân');
-        expect(m('user.findUnique')).not.toHaveBeenCalled();
+        expect(msg).toContain('Chọn công nhân đã làm');
+        expect(msg).not.toMatch(/bằng quét QR/);
         expect(m('transferCheckResult.create')).not.toHaveBeenCalled();
         expect(m('packagingRecord.create')).not.toHaveBeenCalled();
       },

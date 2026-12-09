@@ -28,6 +28,7 @@ describe('FloorEntryController', () => {
         'GET scope',
         'GET workstations',
         'GET workers',
+        'GET workers/unassigned-count',
         'GET recent',
         'GET steel-to-receive',
         'POST steel-issues/:id/receive',

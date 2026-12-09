@@ -1,5 +1,10 @@
 import * as argon2 from 'argon2';
-import { ConflictException, ForbiddenException, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  ForbiddenException,
+  NotFoundException,
+} from '@nestjs/common';
 import { BUSINESS_ROLES } from '../../common/constants/roles.constant';
 import { MFG_FLOOR_WAREHOUSE_SCOPE } from '../../common/constants/role-permissions.constant';
 import { Prisma } from '../../generated/prisma/client';
@@ -25,6 +30,8 @@ describe('FloorAdminService - tài khoản công nhân', () => {
       create: jest.Mock;
       update: jest.Mock;
     };
+    workshop: { findUnique: jest.Mock };
+    warehouse: { findUnique: jest.Mock; findMany: jest.Mock };
     $transaction: jest.Mock;
   };
   let service: FloorAdminService;
@@ -60,6 +67,22 @@ describe('FloorAdminService - tài khoản công nhân', () => {
         ),
         update: jest.fn().mockResolvedValue(row()),
       },
+      // 09/12 (tinh gọn UI): xưởng của công nhân - mọi id đều là xưởng đang hoạt động, trừ khi test đổi.
+      workshop: {
+        findUnique: jest.fn((a: { where: { id: bigint } }) =>
+          Promise.resolve({ id: a.where.id, isActive: true }),
+        ),
+      },
+      warehouse: {
+        findUnique: jest.fn().mockResolvedValue({
+          code: 'kho-tp-1',
+          kind: 'THANH_PHAM',
+          isActive: true,
+          deletedAt: null,
+          isVirtual: false,
+        }),
+        findMany: jest.fn().mockResolvedValue([]),
+      },
       $transaction: jest.fn((fn: (t: typeof tx) => unknown) => fn(tx)),
     };
     service = new FloorAdminService(
@@ -76,6 +99,7 @@ describe('FloorAdminService - tài khoản công nhân', () => {
       firstName: 'Bình',
       lastName: 'Trần',
       stage: 'PHOI',
+      workshopId: '1',
       password: 'matkhau1',
     });
 
@@ -145,6 +169,7 @@ describe('FloorAdminService - tài khoản công nhân', () => {
     firstName: 'Bình',
     lastName: 'Trần',
     stage: 'PHOI' as const,
+    workshopId: '1',
     password: 'matkhau1',
   };
 
@@ -272,7 +297,7 @@ describe('FloorAdminService - tài khoản công nhân', () => {
       );
     });
 
-    it('tạo: công nhân mới thuộc xưởng của QLSX; QLSX không gắn xưởng -> không xưởng như cũ', async () => {
+    it('tạo: công nhân mới thuộc xưởng của QLSX; QLSX không gắn xưởng -> theo xưởng chọn trong form', async () => {
       scopedTo(1n);
       await service.createWorker(
         { username: 'phoi.b', firstName: 'B', lastName: 'C', stage: 'PHOI', password: 'matkhau1' },
@@ -285,9 +310,10 @@ describe('FloorAdminService - tài khoản công nhân', () => {
         firstName: 'B',
         lastName: 'C',
         stage: 'PHOI',
+        workshopId: '2',
         password: 'matkhau1',
       });
-      expect(firstCall(prisma.user.create).data.workshopId).toBeNull();
+      expect(firstCall(prisma.user.create).data.workshopId).toBe(2n);
     });
 
     it.each([
@@ -310,6 +336,131 @@ describe('FloorAdminService - tài khoản công nhân', () => {
       prisma.user.findFirst.mockResolvedValue({ id: 'u1', workshopId: null });
       await service.unlockWorker('u1', 'qlsx-1');
       expect(prisma.user.update).toHaveBeenCalled();
+    });
+  });
+
+  // ─── 09/12 (tinh gọn UI): xưởng của công nhân ────────────────────────────────────────
+  describe('xưởng của công nhân (09/12)', () => {
+    const scopedTo = (workshopId: bigint) =>
+      prisma.user.findUnique.mockImplementation((a: { where: { id?: string } }) =>
+        Promise.resolve(
+          a.where.id === 'qlsx-1'
+            ? { workshopId, workshop: { name: `Xưởng ${workshopId}`, paintsFor: [] } }
+            : null,
+        ),
+      );
+    const base = { username: 'phoi.x', firstName: 'B', lastName: 'C', password: 'matkhau1' };
+    const current = (o: Record<string, unknown> = {}) => ({
+      id: 'u1',
+      workshopId: 1n,
+      mfgRole: 'PHOI',
+      warehouseScope: MFG_FLOOR_WAREHOUSE_SCOPE,
+      ...o,
+    });
+    const updateData = () =>
+      ((tx.user.update.mock.calls as unknown[][])[0][0] as { data: Record<string, unknown> }).data;
+
+    it.each(['PHOI', 'HAN', 'SON'] as const)(
+      'tạo tổ %s khi người tạo không gắn xưởng mà thiếu xưởng -> 400 "Chọn xưởng của công nhân"',
+      async (stage) => {
+        await expect(service.createWorker({ ...base, stage })).rejects.toThrow(
+          new BadRequestException('Chọn xưởng của công nhân'),
+        );
+        expect(prisma.user.create).not.toHaveBeenCalled();
+      },
+    );
+
+    it('tạo: Admin / QLSX không gắn xưởng chọn xưởng -> lưu xưởng đó, trả workshopId', async () => {
+      const w = await service.createWorker({ ...base, stage: 'HAN', workshopId: '3' });
+      expect(firstCall(prisma.user.create).data.workshopId).toBe(3n);
+      expect(w.workshopId).toBe('3');
+    });
+
+    it('tạo: xưởng không tồn tại -> 400', async () => {
+      prisma.workshop.findUnique.mockResolvedValue(null);
+      await expect(
+        service.createWorker({ ...base, stage: 'PHOI', workshopId: '99' }),
+      ).rejects.toBeInstanceOf(BadRequestException);
+      expect(prisma.user.create).not.toHaveBeenCalled();
+    });
+
+    it('tạo tổ đóng gói: xưởng tuỳ chọn, bỏ trống -> không xưởng', async () => {
+      const w = await service.createWorker({
+        ...base,
+        stage: 'DONG_GOI',
+        fgWarehouseCode: 'kho-tp-1',
+      });
+      expect(firstCall(prisma.user.create).data.workshopId).toBeNull();
+      expect(w.workshopId).toBeNull();
+    });
+
+    it('tạo: QLSX gắn xưởng bỏ trống -> xưởng của QLSX; gửi đúng xưởng mình -> được', async () => {
+      scopedTo(1n);
+      await service.createWorker({ ...base, stage: 'PHOI' }, 'qlsx-1');
+      expect(firstCall(prisma.user.create).data.workshopId).toBe(1n);
+      prisma.user.create.mockClear();
+      await service.createWorker({ ...base, stage: 'PHOI', workshopId: '1' }, 'qlsx-1');
+      expect(firstCall(prisma.user.create).data.workshopId).toBe(1n);
+    });
+
+    it('tạo: QLSX gắn xưởng gửi xưởng khác -> 403 "Chỉ tạo công nhân cho xưởng của bạn"', async () => {
+      scopedTo(1n);
+      await expect(
+        service.createWorker({ ...base, stage: 'PHOI', workshopId: '2' }, 'qlsx-1'),
+      ).rejects.toThrow(new ForbiddenException('Chỉ tạo công nhân cho xưởng của bạn'));
+      expect(prisma.user.create).not.toHaveBeenCalled();
+    });
+
+    it('danh sách: mỗi dòng có workshopId + workshopName (chưa gắn -> null)', async () => {
+      prisma.user.findMany.mockResolvedValue([
+        row({ id: 'a', workshopId: 1n, workshop: { name: 'Xưởng Phú An' } }),
+        row({ id: 'b', workshopId: null, workshop: null }),
+      ]);
+      const list = await service.listWorkers();
+      expect(list[0]).toMatchObject({ workshopId: '1', workshopName: 'Xưởng Phú An' });
+      expect(list[1]).toMatchObject({ workshopId: null, workshopName: null });
+    });
+
+    it('sửa: đổi xưởng THẬT -> ghi xưởng mới và đăng xuất mọi máy', async () => {
+      prisma.user.findFirst.mockResolvedValue(current());
+      await service.updateWorker('u1', { workshopId: '2' });
+      expect(updateData()).toMatchObject({ workshopId: 2n });
+      expect(tx.refreshToken.updateMany).toHaveBeenCalledWith({
+        where: { userId: 'u1', revokedAt: null },
+        data: { revokedAt: expect.any(Date) as unknown },
+      });
+    });
+
+    it('sửa: gửi lại đúng xưởng đang có hoặc không gửi -> không đăng xuất', async () => {
+      prisma.user.findFirst.mockResolvedValue(current());
+      await service.updateWorker('u1', { workshopId: '1', firstName: 'Mới' });
+      await service.updateWorker('u1', { firstName: 'Mới' });
+      expect(tx.refreshToken.updateMany).not.toHaveBeenCalled();
+    });
+
+    it('sửa: bỏ xưởng (null) thì ghi null và đăng xuất; xưởng không tồn tại -> 400', async () => {
+      prisma.user.findFirst.mockResolvedValue(current());
+      await service.updateWorker('u1', { workshopId: null });
+      expect(updateData()).toMatchObject({ workshopId: null });
+      expect(tx.refreshToken.updateMany).toHaveBeenCalledTimes(1);
+      prisma.workshop.findUnique.mockResolvedValue(null);
+      await expect(service.updateWorker('u1', { workshopId: '99' })).rejects.toBeInstanceOf(
+        BadRequestException,
+      );
+    });
+
+    it('sửa: QLSX gắn xưởng chỉ đặt về xưởng mình - xưởng khác hoặc bỏ xưởng -> 403', async () => {
+      scopedTo(1n);
+      prisma.user.findFirst.mockResolvedValue(current({ workshopId: null }));
+      await expect(service.updateWorker('u1', { workshopId: '2' }, 'qlsx-1')).rejects.toThrow(
+        ForbiddenException,
+      );
+      await expect(service.updateWorker('u1', { workshopId: null }, 'qlsx-1')).rejects.toThrow(
+        ForbiddenException,
+      );
+      expect(prisma.$transaction).not.toHaveBeenCalled();
+      await service.updateWorker('u1', { workshopId: '1' }, 'qlsx-1');
+      expect(updateData()).toMatchObject({ workshopId: 1n });
     });
   });
 });

@@ -258,7 +258,7 @@ describe('CK / ĐG ghi tên: số tổng, tin, đường quét, đồng thời (
 
   // =============================================================================================
   describe('Đường quét QR (bật CK_DG_QR_ENABLED) ghi người làm (AC26)', () => {
-    it('AC26: công nhân báo đóng gói -> dòng ĐG ghi workerId = công nhân; KCS chấm đợt CK -> dòng CK ghi workerId = người báo, người nhập = KCS; nhập tay ở kho bật -> câu chặn nhập tay (không phải "Chọn công nhân")', async () => {
+    it('AC26: công nhân báo đóng gói -> dòng ĐG ghi workerId = công nhân; KCS chấm đợt CK -> dòng CK ghi workerId = người báo, người nhập = KCS; nhập tay ở kho bật KHÔNG còn bị chặn (thiếu công nhân -> "Chọn công nhân đã làm", có công nhân -> 201); 2 route quét báo của công nhân -> 403', async () => {
       const station = async (kind: WorkstationKind, stage: MfgStage, code: string) => {
         const token = randomUUID().replace(/-/g, '').slice(0, 20);
         const row = await c.prisma.workstation.create({
@@ -343,17 +343,49 @@ describe('CK / ĐG ghi tên: số tổng, tin, đường quét, đồng thời (
         packedById: c.ids.dgA,
       });
 
-      // Nhập tay của thủ kho ở kho bật: câu chặn nhập tay đứng trước câu "Chọn công nhân"
-      for (const res of [
-        await postPk('tk1', l, pkBody(1)),
-        await postPk('tk1', l, pkBody(1, c.ids.dgA)),
-        await postCk('tk1', l, ckBody(1)),
-      ]) {
+      // 09/12/2026: cờ QR bật KHÔNG còn khoá nhập tay của thủ kho; kho bật ghi tên thì thiếu công nhân -> "Chọn công nhân đã làm"
+      for (const res of [await postPk('tk1', l, pkBody(1)), await postCk('tk1', l, ckBody(1))]) {
         expect(res.status).toBe(400);
-        expect(messageOf(res)).toContain('không nhập tay');
-        expect(messageOf(res)).not.toContain('Chọn công nhân đã làm');
+        expect(messageOf(res)).toContain('Chọn công nhân đã làm');
+        expect(messageOf(res)).not.toContain('không nhập tay');
       }
       expect((await c.counts(l.itemId)).packs).toBe(1);
+      // có công nhân thì thủ kho thành phẩm nhập tay được, ghi đúng người làm + người nhập
+      ok(await postPk('tk1', l, pkBody(1, c.ids.dgA)), 201);
+      expect((await c.counts(l.itemId)).packs).toBe(2);
+      const manual = await c.prisma.packagingRecord.findMany({
+        where: { productionInvoiceItemId: l.itemId },
+        orderBy: { id: 'desc' },
+        take: 1,
+      });
+      expect(manual[0]).toMatchObject({
+        boxesPacked: 1,
+        workerId: c.ids.dgA,
+        packedById: c.ids.tk1,
+      });
+
+      // 2 route công nhân tự báo bằng quét -> 403 câu mới, trước khi đụng dữ liệu (kể cả công nhân đúng tổ, tem đúng, cờ bật)
+      const noSelf = 'Công nhân không tự báo nữa - thủ kho thành phẩm nhập ở màn kho';
+      const before = await c.counts(l.itemId);
+      const scanCk = await c.call(
+        'ckA',
+        'post',
+        `/ck-dg/scan/${ckStation.token}/transfer-check`,
+        { itemId, pieceId: c.pieces.m1.toString(), passedQty: 1, defectQty: 0 },
+        { 'Idempotency-Key': `ckdg-${randomUUID()}` },
+      );
+      const scanDg = await c.call(
+        'dgA',
+        'post',
+        `/ck-dg/scan/${dgStation.token}/packing`,
+        { itemId, qty: 1 },
+        { 'Idempotency-Key': `ckdg-${randomUUID()}` },
+      );
+      for (const res of [scanCk, scanDg]) {
+        expect(res.status).toBe(403);
+        expect(messageOf(res)).toContain(noSelf);
+      }
+      expect(await c.counts(l.itemId)).toEqual(before);
     });
   });
 });
