@@ -1,11 +1,12 @@
 import {
+  BadRequestException,
   ConflictException,
   ForbiddenException,
   Inject,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { Warehouse } from '../../generated/prisma/client';
+import { AuditAction, Warehouse, WarehouseKind } from '../../generated/prisma/client';
 import { Paginated } from '../../common/dto/paginated-response.dto';
 import { PaginationQueryDto } from '../../common/dto/pagination-query.dto';
 import { PROTECTED_WAREHOUSE_CODES } from '../../common/constants/protected-warehouse-codes.constant';
@@ -16,6 +17,9 @@ import { PRISMA_SERVICE, PrismaServiceType } from '../../prisma/prisma.service';
 import { CreateWarehouseDto } from './dto/create-warehouse.dto';
 import { UpdateWarehouseDto } from './dto/update-warehouse.dto';
 import { WarehouseResponseDto } from './dto/warehouse-response.dto';
+
+/** Tên hành động ghi vào nhật ký khi Admin đổi công tắc nhập thay của kho thành phẩm (CK / ĐG ghi tên, 09/12/2026). */
+export const WAREHOUSE_STATS_ENTRY_TOGGLE = 'WAREHOUSE_STATS_ENTRY_TOGGLE';
 
 function isProtected(code: string): boolean {
   return (PROTECTED_WAREHOUSE_CODES as readonly string[]).includes(code);
@@ -96,6 +100,49 @@ export class WarehousesService {
     return this.toResponseDto(warehouse);
   }
 
+  /**
+   * CK / ĐG ghi tên: Admin bật / tắt "thủ kho nhập thay công nhân chuyền kiểm / đóng gói" của 1 kho thành phẩm. Hiệu lực ngay
+   * ở lần nhập kế tiếp (nơi đọc đều đọc DB). Ghi AuditLog cùng transaction; đặt lại đúng giá trị đang có thì không đổi gì.
+   */
+  async setStatsEntry(
+    id: string,
+    enabled: boolean,
+    actorId: string,
+  ): Promise<WarehouseResponseDto> {
+    const bigId = parseBigIntId(id);
+    const updated = await this.prisma.$transaction(async (tx) => {
+      const current = await tx.warehouse.findUnique({ where: { id: bigId } });
+      if (!current) throw new NotFoundException(`Không tìm thấy kho ${id}`);
+      if (current.kind !== WarehouseKind.THANH_PHAM) {
+        throw new BadRequestException('Chỉ kho thành phẩm có công tắc nhập thay công nhân');
+      }
+      if (current.statsEntryEnabled === enabled) return current;
+      const row = await tx.warehouse.update({
+        where: { id: bigId },
+        data: {
+          statsEntryEnabled: enabled,
+          statsEntryChangedAt: new Date(),
+          statsEntryChangedById: actorId,
+        },
+      });
+      await tx.auditLog.create({
+        data: {
+          userId: actorId,
+          action: AuditAction.UPDATE,
+          tableName: 'Warehouse',
+          recordId: bigId.toString(),
+          oldValue: {
+            action: WAREHOUSE_STATS_ENTRY_TOGGLE,
+            statsEntryEnabled: current.statsEntryEnabled,
+          },
+          newValue: { action: WAREHOUSE_STATS_ENTRY_TOGGLE, statsEntryEnabled: enabled },
+        },
+      });
+      return row;
+    });
+    return this.toResponseDto(updated);
+  }
+
   async remove(id: string): Promise<void> {
     const bigId = parseBigIntId(id);
     const current = await this.findOneOrThrow(id);
@@ -160,6 +207,8 @@ export class WarehousesService {
       isActive: warehouse.isActive,
       kind: warehouse.kind ?? null,
       workshopId: warehouse.workshopId?.toString() ?? null,
+      statsEntryEnabled: warehouse.statsEntryEnabled ?? false,
+      statsEntryChangedAt: warehouse.statsEntryChangedAt ?? null,
     });
   }
 }

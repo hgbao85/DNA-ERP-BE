@@ -24,6 +24,7 @@ describe('FloorReviewService.listOpen', () => {
     productionBatch: { findMany: jest.Mock; groupBy: jest.Mock };
     cutBundle: { findMany: jest.Mock };
     stepBatch: { findMany: jest.Mock };
+    stepBundle: { findMany: jest.Mock };
     pieceStepBatch: { findMany: jest.Mock };
     materialYieldStepBatch: { findMany: jest.Mock };
     productionInvoice: { findMany: jest.Mock };
@@ -104,6 +105,7 @@ describe('FloorReviewService.listOpen', () => {
       },
       cutBundle: { findMany: jest.fn().mockResolvedValue([]) },
       stepBatch: { findMany: jest.fn().mockResolvedValue([]) },
+      stepBundle: { findMany: jest.fn().mockResolvedValue([]) },
       pieceStepBatch: { findMany: jest.fn().mockResolvedValue([]) },
       materialYieldStepBatch: { findMany: jest.fn().mockResolvedValue([]) },
       // Mặc định PI 45 còn SKU đang chạy; PI có 1 SKU (lệnh 41).
@@ -158,6 +160,97 @@ describe('FloorReviewService.listOpen', () => {
     productionOrder: order,
     segments: [{ segmentSpecId: 63n, qty, segmentSpec: spec(441) }],
     floorReports: [report(id, reportAt)],
+  });
+
+  it('Gói 2 (AC32): closedTeam trả đợt / nhóm / lô CẢ TỔ đã chốt kèm từng lần nhập (người làm + nhập bởi), hỏi đúng isTeam + trạng thái chốt', async () => {
+    const rep = (id: number, qty: number) =>
+      report(id, '2026-12-08T03:00:00Z', {
+        reportedBy: user('Gop'),
+        worker: user('An'),
+        lines: [{ qty, segmentSpec: spec(441), piece: null }],
+      });
+    prisma.cutBundle.findMany.mockImplementation((a: { where: { isTeam?: boolean } }) =>
+      Promise.resolve(
+        a.where.isTeam
+          ? [
+              {
+                id: 52n,
+                status: 'AWAITING_QC',
+                steelIssue: { productionInvoice: pi },
+                floorReports: [rep(1, 6), rep(2, 4)],
+              },
+            ]
+          : [],
+      ),
+    );
+    prisma.stepBundle.findMany.mockResolvedValue([
+      {
+        id: 70n,
+        status: 'QC_PASSED',
+        productionInvoiceId: 45n,
+        productionInvoice: pi,
+        batches: [{ floorReports: [rep(3, 2)] }, { floorReports: [rep(4, 1)] }],
+      },
+    ]);
+    prisma.productionBatch.findMany.mockImplementation((a: { where: { isTeam?: boolean } }) =>
+      Promise.resolve(
+        a.where.isTeam
+          ? [
+              {
+                id: 90n,
+                stage: 'PHOI',
+                status: 'QC_DONE',
+                productionOrder: { productionInvoiceItem: { productionInvoice: pi } },
+                floorReports: [rep(5, 3)],
+              },
+            ]
+          : [],
+      ),
+    );
+
+    const r = await service.listOpen('PHOI');
+
+    expect(r.closedTeam.cutBundles).toEqual([
+      expect.objectContaining({
+        cutBundleId: '52',
+        status: 'AWAITING_QC',
+        isTeam: true,
+        ownerName: 'Cả tổ',
+        pi: { productionInvoiceId: '45', code: 'PI-45' },
+      }),
+    ]);
+    const cutReports = r.closedTeam.cutBundles[0].reports;
+    expect(cutReports.map((x) => [x.workerName, x.enteredByName, x.lines[0].qty])).toEqual([
+      ['Họ An', 'Họ Gop', 6],
+      ['Họ An', 'Họ Gop', 4],
+    ]);
+    expect(r.closedTeam.stepBundles[0]).toMatchObject({
+      stepBundleId: '70',
+      status: 'QC_PASSED',
+      isTeam: true,
+      ownerName: 'Cả tổ',
+    });
+    expect(r.closedTeam.stepBundles[0].reports).toHaveLength(2);
+    expect(r.closedTeam.pieceBatches[0]).toMatchObject({
+      productionBatchId: '90',
+      stage: 'PHOI',
+      status: 'QC_DONE',
+      isTeam: true,
+      ownerName: 'Cả tổ',
+    });
+    const cutWhere = (
+      prisma.cutBundle.findMany.mock.calls as { where: Record<string, unknown> }[][]
+    )
+      .map((c) => c[0].where)
+      .find((w) => w.isTeam);
+    expect(cutWhere).toMatchObject({ isTeam: true, status: { in: ['AWAITING_QC', 'QC_PASSED'] } });
+  });
+
+  it('Gói 2: tổ Hàn - closedTeam chỉ có lô mảnh (không đụng đợt cắt / công đoạn phụ)', async () => {
+    const r = await service.listOpen('HAN');
+    expect(r.closedTeam.cutBundles).toEqual([]);
+    expect(r.closedTeam.stepBundles).toEqual([]);
+    expect(prisma.stepBundle.findMany).not.toHaveBeenCalled();
   });
 
   it('công đoạn phụ: MỖI CÔNG NHÂN 1 NHÓM RIÊNG (kể cả cùng PI/loại sắt/công đoạn/SKU), đợt cũ chưa biết người là nhóm riêng', async () => {

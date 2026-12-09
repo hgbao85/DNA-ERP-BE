@@ -40,7 +40,8 @@ import { SegmentProductionService } from '../segment-stock/segment-production.se
 import { SteelIssuesService } from '../steel-issues/steel-issues.service';
 import { CloudinaryService } from '../uploads/cloudinary.service';
 import { NotificationsService } from '../notifications/notifications.service';
-import { queueWorkshopIdOfPi } from '../floor/floor-queue-workshop.util';
+import { isStatsEntryEnabled } from '../floor/floor-actor';
+import { loadDefaultWorkshopId, queueWorkshopIdOfPi } from '../floor/floor-queue-workshop.util';
 import { PaintTransferReminderService } from '../warehouse-transfers/paint-transfer-reminder.service';
 import { RealtimeService } from '../../realtime/realtime.service';
 import { CreateQcReviewDto } from './dto/create-qc-review.dto';
@@ -66,6 +67,8 @@ const buildShortText = (shortQty: number, unit: ShortUnit): string =>
 interface QcResultOptions {
   detail?: string;
   todo?: string;
+  /** Gói 2: câu việc cần làm thay `todo` khi xưởng của đợt bật "thống kê nhập" (thống kê nhập bù thay công nhân quét mã). */
+  statsTodo?: string;
   note?: string;
   /** Xưởng nơi làm (chỉ lô Sơn của lệnh Phước An: sơn ở Phú An) - người nhận lọc theo xưởng này thay vì mã lệnh. */
   workshopId?: string;
@@ -213,6 +216,9 @@ export class QcReviewsService {
       const failedKeyOf = (itemKey: string) =>
         `QC_FAILED:${piCode}:${opts?.stageKey ?? senderRole}:${itemKey}`;
       if (failedQty > 0) {
+        // Gói 2: xưởng của đợt bật "thống kê nhập" thì câu nhắc là "thống kê nhập bù" và thống kê của tổ nhận thêm tin.
+        const stats = await this.statsEntryContext(piCode, senderRole, opts?.workshopId);
+        const todo = stats && opts?.statsTodo ? opts.statsTodo : opts?.todo;
         // note chỉ dành cho QC_PASSED; todo chỉ có ở Cắt / công đoạn phụ (Hàn / Sơn / pat / chân nhôm dùng câu mặc định).
         await this.notifications.emit('QC_FAILED', {
           ...(opts?.itemKey ? { dedupeKey: failedKeyOf(opts.itemKey) } : {}),
@@ -222,7 +228,8 @@ export class QcReviewsService {
             senderRole,
             ...view,
             ...(opts?.detail ? { detail: opts.detail } : {}),
-            ...(opts?.todo ? { todo: opts.todo } : {}),
+            ...(todo ? { todo } : {}),
+            ...(stats ?? {}),
             ...ws,
           },
         });
@@ -249,6 +256,71 @@ export class QcReviewsService {
       this.logger.error(
         `Failed to create QC result notification (PI ${piCode}): ${(error as Error).message}`,
       );
+    }
+  }
+
+  /**
+   * Gói 2 (08/12/2026): đợt của xưởng đã bật "thống kê nhập sản lượng" -> tin QC_FAILED dùng câu "thống kê nhập bù" và gửi thêm tài
+   * khoản có `statsStages` chứa tổ đó (gắn xưởng thì đúng xưởng này; chưa gắn xưởng thì mọi xưởng). Xưởng lấy từ `workshopId` của
+   * đợt (lô Sơn của lệnh Phước An sơn ở Phú An) hoặc xưởng hàng đợi của PI ở tổ đó. Lỗi tra cứu chỉ ghi log, trả null (giữ tin như cũ).
+   */
+  private async statsEntryContext(
+    piCode: string,
+    senderRole: string,
+    workshopId?: string,
+  ): Promise<{ statsEntry: true; statsUserIds: string[] } | null> {
+    try {
+      const stage = this.senderRoleToMfgStage(senderRole);
+      if (!stage) return null;
+      let wsId: bigint | null;
+      if (workshopId) {
+        wsId = parseBigIntId(workshopId);
+      } else {
+        // Cùng quy tắc xưởng hàng đợi (floor-queue-workshop.util): xưởng của PI, chưa có thì xưởng mặc định; tổ Sơn thì xưởng sơn nhờ.
+        // Tra thẳng ở đây (không qua queueWorkshopIdOfPi) để tin Hàn / Phôi không thêm lượt tra xưởng sơn của đường cũ.
+        const item = await this.prisma.productionInvoiceItem.findFirst({
+          where: { productionInvoice: { code: piCode }, workshopId: { not: null } },
+          orderBy: { id: 'asc' },
+          select: { workshopId: true },
+        });
+        wsId = item?.workshopId ?? (await loadDefaultWorkshopId(this.prisma));
+        if (wsId != null && stage === MfgStage.SON) {
+          const base = await this.prisma.workshop.findUnique({
+            where: { id: wsId },
+            select: { paintWorkshopId: true },
+          });
+          wsId = base?.paintWorkshopId ?? wsId;
+        }
+      }
+      if (wsId == null || !(await isStatsEntryEnabled(this.prisma, wsId))) return null;
+      const users = await this.prisma.user.findMany({
+        where: {
+          isActive: true,
+          deletedAt: null,
+          statsStages: { has: stage },
+          OR: [{ workshopId: null }, { workshopId: wsId }],
+        },
+        select: { id: true },
+      });
+      return { statsEntry: true, statsUserIds: users.map((u) => u.id) };
+    } catch (error) {
+      this.logger.error(
+        `Failed to resolve stats-entry context for QC_FAILED (PI ${piCode}): ${(error as Error).message}`,
+      );
+      return null;
+    }
+  }
+
+  private senderRoleToMfgStage(senderRole: string): MfgStage | null {
+    switch (senderRole) {
+      case BUSINESS_ROLES.PHOI_STAFF:
+        return MfgStage.PHOI;
+      case BUSINESS_ROLES.HAN_STAFF:
+        return MfgStage.HAN;
+      case BUSINESS_ROLES.SON_STAFF:
+        return MfgStage.SON;
+      default:
+        return null;
     }
   }
 
@@ -288,7 +360,7 @@ export class QcReviewsService {
     step: string,
     materialName: string | null | undefined,
     failedBySize: { mm: string; qty: number; scrap?: number }[],
-  ): { detail: string; todo: string } {
+  ): { detail: string; todo: string; statsTodo: string } {
     const byMm = new Map<string, { qty: number; scrap: number }>();
     for (const f of failedBySize) {
       if (f.qty <= 0) continue;
@@ -304,6 +376,7 @@ export class QcReviewsService {
       return {
         detail,
         todo: `Báo công nhân cắt lại ${list} rồi quét mã máy cắt báo cắt bù; KCS tự chấm đợt mới.`,
+        statsTodo: `Tổ cắt lại ${list} rồi thống kê nhập cắt bù; KCS tự chấm đợt mới.`,
       };
     }
     const scrapList = [...byMm]
@@ -315,17 +388,24 @@ export class QcReviewsService {
       .map(([mm, v]) => `${v.qty - v.scrap} đoạn ${mm}mm`)
       .join(', ');
     const todoParts: string[] = [];
+    const statsParts: string[] = [];
     if (scrapList) {
       todoParts.push(
         `Bỏ ${scrapList}: cắt lại số đoạn đó ở máy cắt, làm lại các công đoạn trước rồi báo ${label} bù.`,
+      );
+      statsParts.push(
+        `Bỏ ${scrapList}: cắt lại số đoạn đó ở máy cắt, làm lại các công đoạn trước rồi thống kê nhập ${label} bù.`,
       );
     }
     if (reworkList) {
       todoParts.push(
         `Làm lại ${reworkList}: ${label} lại chính các đoạn đó rồi báo bù (không cần cắt).`,
       );
+      statsParts.push(
+        `Làm lại ${reworkList}: ${label} lại chính các đoạn đó rồi thống kê nhập bù (không cần cắt).`,
+      );
     }
-    return { detail, todo: todoParts.join(' ') };
+    return { detail, todo: todoParts.join(' '), statsTodo: statsParts.join(' ') };
   }
 
   /** Gắn câu thiếu (P1) vào tin: có lỗi thì vào `detail`, không lỗi thì vào `note` của QC_PASSED. Không thiếu: giữ nguyên. */
@@ -333,7 +413,7 @@ export class QcReviewsService {
     failedQty: number,
     shortQty: number,
     unit: ShortUnit,
-    base?: { detail?: string; todo?: string },
+    base?: { detail?: string; todo?: string; statsTodo?: string },
     extraNotes: string[] = [],
   ): QcResultOptions {
     if (shortQty <= 0) return { ...base };
@@ -348,6 +428,7 @@ export class QcReviewsService {
       ...base,
       detail,
       ...(base?.todo && tail ? { todo: `${base.todo}${tail}` } : {}),
+      ...(base?.statsTodo && tail ? { statsTodo: `${base.statsTodo}${tail}` } : {}),
     };
   }
 

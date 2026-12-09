@@ -411,4 +411,104 @@ export const DATA_HEALTH_CHECKS: DataHealthCheck[] = [
       ORDER BY pi, sku
       LIMIT ${ROW_LIMIT}`,
   },
+  {
+    // Gói 2 (08/12/2026, K10 / Q8): công nhân chưa gắn xưởng không hiện ở danh sách công nhân của màn Nhập sản lượng, và ở xưởng bật
+    // không bị chặn tự báo (chỉ chặn theo xưởng của MÁY). Soát và gắn xưởng trước ngày bật.
+    code: 'workers-without-workshop',
+    title: 'Công nhân chưa gắn xưởng',
+    severity: 'MEDIUM',
+    description:
+      'Tài khoản công nhân (Phôi / Hàn / Sơn) đang hoạt động nhưng chưa gắn xưởng: không hiện trong danh sách công nhân khi thống kê nhập thay sản lượng, nên không ghi được số cho họ khi xưởng bật thống kê nhập.',
+    hint: 'Admin mở Tài khoản, chọn công nhân đó và gắn xưởng (trước khi bật thống kê nhập cho xưởng).',
+    columns: [
+      { key: 'tai_khoan', label: 'Tài khoản' },
+      { key: 'ten', label: 'Họ tên' },
+      { key: 'to_sx', label: 'Tổ' },
+    ],
+    sql: Prisma.sql`
+      SELECT concat('user:', u.id) AS entity_key, u.username AS tai_khoan,
+        trim(concat(u."lastName", ' ', u."firstName")) AS ten, u."mfgRole"::text AS to_sx
+      FROM users u
+      WHERE u."deletedAt" IS NULL AND u."isActive" AND u."workshopId" IS NULL
+        AND u."mfgRole"::text IN ('PHOI', 'HAN', 'SON')
+        AND EXISTS (
+          SELECT 1 FROM user_roles ur JOIN roles r ON r.id = ur."roleId"
+          WHERE ur."userId" = u.id AND r.name = 'FLOOR_WORKER')
+      ORDER BY u."mfgRole", u.username
+      LIMIT ${ROW_LIMIT}`,
+  },
+  {
+    // Gói 2 (K10): máy chưa gắn xưởng được tính theo xưởng mặc định (cùng quy tắc hàng đợi) - dễ nhầm khi bật công tắc 1 xưởng.
+    code: 'workstations-without-workshop',
+    title: 'Máy / điểm làm việc chưa gắn xưởng',
+    severity: 'MEDIUM',
+    description:
+      'Máy / điểm làm việc (cắt, công đoạn phụ, mảnh) đang bật nhưng chưa gắn xưởng: hệ thống tính theo xưởng mặc định, nên khi bật thống kê nhập cho một xưởng có thể chặn / mở nhầm máy này.',
+    hint: 'QLSX hoặc Admin mở Máy & tem QR, sửa máy đó và chọn xưởng đặt máy.',
+    columns: [
+      { key: 'ma', label: 'Mã máy' },
+      { key: 'ten', label: 'Tên' },
+      { key: 'to_sx', label: 'Tổ' },
+      { key: 'loai', label: 'Loại' },
+    ],
+    sql: Prisma.sql`
+      SELECT concat('ws:', w.id) AS entity_key, w.code AS ma, w.name AS ten, w.stage::text AS to_sx, w.kind::text AS loai
+      FROM workstations w
+      WHERE w."isActive" AND w."workshopId" IS NULL AND w.kind::text IN ('CUT', 'STEP', 'PIECE')
+      ORDER BY w.code
+      LIMIT ${ROW_LIMIT}`,
+  },
+  {
+    // Gói 2 (V2): sổ báo sản lượng phải luôn có người làm (workerId) - số tính lương / "Sản lượng của tôi" đọc cột này.
+    code: 'floor-reports-without-worker',
+    title: 'Lần báo sản lượng chưa có người làm',
+    severity: 'HIGH',
+    description:
+      'Dòng sổ báo sản lượng (floor_reports) chưa có người làm (workerId trống): lần báo cũ chưa được điền sau khi chạy bản thay đổi dữ liệu gói thống kê nhập, nên không hiện ở "Sản lượng của tôi" và không tính theo công nhân.',
+    hint: 'Chạy lại câu điền dữ liệu cũ của bản 20261208130100_thong_ke_nhap_thay_dien_cu (chạy lại nhiều lần vô hại, chỉ điền dòng còn trống), rồi bấm Kiểm ngay.',
+    columns: [
+      { key: 'ma_bao', label: 'Mã lần báo' },
+      { key: 'nguoi_bao', label: 'Người báo' },
+      { key: 'luc_bao', label: 'Lúc báo' },
+    ],
+    sql: Prisma.sql`
+      SELECT concat('fr:', f.id) AS entity_key, f.id AS ma_bao, u.username AS nguoi_bao, f."createdAt" AS luc_bao
+      FROM floor_reports f
+      JOIN users u ON u.id = f."reportedById"
+      WHERE f."workerId" IS NULL
+      ORDER BY f.id DESC
+      LIMIT ${ROW_LIMIT}`,
+  },
+  {
+    // CK / ĐG ghi tên (09/12/2026, K1): công nhân tổ Chuyền kiểm / Đóng gói dùng users.warehouseScope = MÃ kho thành phẩm; thủ kho chọn
+    // công nhân theo kho nên công nhân sai kho không hiện trong danh sách chọn.
+    code: 'fg-workers-without-warehouse',
+    title: 'Công nhân chuyền kiểm / đóng gói chưa gắn kho thành phẩm',
+    severity: 'MEDIUM',
+    description:
+      'Tài khoản công nhân tổ Chuyền kiểm / Đóng gói đang hoạt động nhưng chưa gắn kho thành phẩm hợp lệ (trống, còn kho cũ phoi-son-han hoặc kho đã ngừng dùng): thủ kho không chọn được họ khi nhập thay, và họ không có số ở "Sản lượng của tôi".',
+    hint: 'QLSX mở Công nhân, sửa tài khoản đó và chọn kho thành phẩm.',
+    columns: [
+      { key: 'tai_khoan', label: 'Tài khoản' },
+      { key: 'ten', label: 'Họ tên' },
+      { key: 'to_sx', label: 'Tổ' },
+      { key: 'kho_hien_tai', label: 'Kho đang gắn' },
+    ],
+    sql: Prisma.sql`
+      SELECT concat('user:', u.id) AS entity_key, u.username AS tai_khoan,
+        trim(concat(u."lastName", ' ', u."firstName")) AS ten, u."mfgRole"::text AS to_sx,
+        coalesce(u."warehouseScope", '') AS kho_hien_tai
+      FROM users u
+      WHERE u."deletedAt" IS NULL AND u."isActive"
+        AND u."mfgRole"::text IN ('CHUYEN_KIEM', 'DONG_GOI')
+        AND EXISTS (
+          SELECT 1 FROM user_roles ur JOIN roles r ON r.id = ur."roleId"
+          WHERE ur."userId" = u.id AND r.name = 'FLOOR_WORKER')
+        AND NOT EXISTS (
+          SELECT 1 FROM warehouses w
+          WHERE w.code = u."warehouseScope" AND w.kind::text = 'THANH_PHAM'
+            AND w."isActive" AND NOT w."isVirtual" AND w."deletedAt" IS NULL)
+      ORDER BY u."mfgRole", u.username
+      LIMIT ${ROW_LIMIT}`,
+  },
 ];

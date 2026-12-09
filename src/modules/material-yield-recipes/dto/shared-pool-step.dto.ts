@@ -26,6 +26,12 @@ export class CreateSharedPoolStepBatchDto {
   @IsOptional()
   @IsString()
   workshopId?: string;
+
+  /** Gói 2: công nhân đã làm. Xưởng bật thì bắt buộc (400 "Chọn công nhân đã làm"); xưởng tắt thì bỏ qua (người làm = người nhập). */
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  workerId?: string;
 }
 
 /** Body của POST /material-yield-recipes/shared-pool/step-bundles - gửi KCS các lần báo chưa gom của (kho, công thức, công đoạn). */

@@ -394,6 +394,10 @@ describe('UB6 chân nhôm: chặn báo vượt, chốt, tính kho (QA)', () => {
       materialYieldStepBundle: { findMany: jest.fn(), count: jest.fn(), findUnique: jest.fn() },
       productionOrder: { findFirst: jest.fn().mockResolvedValue({ id: 1n }) },
       auditLog: { create: jest.fn().mockResolvedValue(undefined) },
+      // Gói 2: tra xưởng Phôi + công tắc thống kê nhập (TẮT = giữ hành vi cũ).
+      productionInvoiceItem: { findMany: jest.fn().mockResolvedValue([]) },
+      warehouse: { findUnique: jest.fn().mockResolvedValue({ workshopId: 1n }) },
+      workshop: { findUnique: jest.fn().mockResolvedValue({ statsEntryEnabled: false }) },
       $transaction: jest.fn((cb: (t: unknown) => unknown) => cb(tx)),
     };
     const stockLedgerService = { postEntry: jest.fn().mockResolvedValue(undefined) };

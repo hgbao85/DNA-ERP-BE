@@ -1,3 +1,4 @@
+import * as argon2 from 'argon2';
 import { ConflictException, ForbiddenException, NotFoundException } from '@nestjs/common';
 import { BUSINESS_ROLES } from '../../common/constants/roles.constant';
 import { MFG_FLOOR_WAREHOUSE_SCOPE } from '../../common/constants/role-permissions.constant';
@@ -69,12 +70,13 @@ describe('FloorAdminService - tài khoản công nhân', () => {
     );
   });
 
-  it('tạo công nhân: không có PIN, chờ công nhân tự đặt (hạn 72 giờ), mật khẩu là hash ngẫu nhiên', async () => {
+  it('tạo công nhân: lưu hash argon2 của mật khẩu QLSX đặt, không còn chờ đặt PIN', async () => {
     const w = await service.createWorker({
       username: 'Phoi.B',
       firstName: 'Bình',
       lastName: 'Trần',
       stage: 'PHOI',
+      password: 'matkhau1',
     });
 
     const data = (
@@ -82,31 +84,33 @@ describe('FloorAdminService - tài khoản công nhân', () => {
     ).data;
     expect(data.username).toBe('phoi.b');
     expect(data.email).toBeNull();
-    expect(data.pinPending).toBe(true);
-    const hours = ((data.pinClaimExpiresAt as Date).getTime() - Date.now()) / 3_600_000;
-    expect(hours).toBeGreaterThan(71.9);
+    expect(data.pinPending).toBe(false);
+    expect(data.pinClaimExpiresAt).toBeNull();
     expect(String(data.password)).toMatch(/^\$argon2/);
-    expect(w.pinState).toBe('PENDING');
+    await expect(argon2.verify(String(data.password), 'matkhau1')).resolves.toBe(true);
+    expect(w.pinState).not.toBe('PENDING');
   });
 
-  it('"Cho đặt lại PIN": về trạng thái chờ đặt PIN, mở khoá, đăng xuất mọi máy', async () => {
-    tx.user.update.mockResolvedValue(
-      row({ pinPending: true, pinClaimExpiresAt: new Date(Date.now() + 3_600_000) }),
-    );
-
-    const w = await service.resetWorkerPin('u1');
+  it('"Đặt lại mật khẩu": lưu hash mật khẩu mới, không chờ đặt PIN, mở khoá, đăng xuất mọi máy', async () => {
+    const w = await service.resetWorkerPin('u1', { password: 'matkhau2' });
 
     const data = (
       (tx.user.update.mock.calls as unknown[][])[0][0] as { data: Record<string, unknown> }
     ).data;
     expect(data).toEqual(
-      expect.objectContaining({ pinPending: true, failedLoginCount: 0, lockedUntil: null }),
+      expect.objectContaining({
+        pinPending: false,
+        pinClaimExpiresAt: null,
+        failedLoginCount: 0,
+        lockedUntil: null,
+      }),
     );
     expect(String(data.password)).toMatch(/^\$argon2/);
+    await expect(argon2.verify(String(data.password), 'matkhau2')).resolves.toBe(true);
     expect(tx.refreshToken.updateMany).toHaveBeenCalledWith(
       expect.objectContaining({ where: { userId: 'u1', revokedAt: null } }),
     );
-    expect(w.pinState).toBe('PENDING');
+    expect(w.pinState).not.toBe('PENDING');
   });
 
   it('mở khoá sớm: xoá bộ đếm sai + thời hạn khoá', async () => {
@@ -141,6 +145,7 @@ describe('FloorAdminService - tài khoản công nhân', () => {
     firstName: 'Bình',
     lastName: 'Trần',
     stage: 'PHOI' as const,
+    password: 'matkhau1',
   };
 
   it('tạo: tổ của công nhân = mfgRole, gắn role FLOOR_WORKER + kho xưởng, họ tên được cắt khoảng trắng', async () => {
@@ -222,7 +227,7 @@ describe('FloorAdminService - tài khoản công nhân', () => {
 
   it.each([
     ['sửa', (s: FloorAdminService) => s.updateWorker('adm', { isActive: false })],
-    ['đặt lại PIN', (s: FloorAdminService) => s.resetWorkerPin('adm')],
+    ['đặt lại PIN', (s: FloorAdminService) => s.resetWorkerPin('adm', { password: 'matkhau2' })],
     ['mở khoá', (s: FloorAdminService) => s.unlockWorker('adm')],
   ])(
     '%s: id không phải công nhân (vd tài khoản admin) -> 404, không sửa gì',
@@ -237,7 +242,7 @@ describe('FloorAdminService - tài khoản công nhân', () => {
           deletedAt: null,
           roles: { some: { role: { name: BUSINESS_ROLES.FLOOR_WORKER } } },
         },
-        select: { id: true, workshopId: true },
+        select: { id: true, workshopId: true, mfgRole: true, warehouseScope: true },
       });
       expect(prisma.$transaction).not.toHaveBeenCalled();
       expect(prisma.user.update).not.toHaveBeenCalled();
@@ -270,7 +275,7 @@ describe('FloorAdminService - tài khoản công nhân', () => {
     it('tạo: công nhân mới thuộc xưởng của QLSX; QLSX không gắn xưởng -> không xưởng như cũ', async () => {
       scopedTo(1n);
       await service.createWorker(
-        { username: 'phoi.b', firstName: 'B', lastName: 'C', stage: 'PHOI' },
+        { username: 'phoi.b', firstName: 'B', lastName: 'C', stage: 'PHOI', password: 'matkhau1' },
         'qlsx-1',
       );
       expect(firstCall(prisma.user.create).data.workshopId).toBe(1n);
@@ -280,13 +285,17 @@ describe('FloorAdminService - tài khoản công nhân', () => {
         firstName: 'B',
         lastName: 'C',
         stage: 'PHOI',
+        password: 'matkhau1',
       });
       expect(firstCall(prisma.user.create).data.workshopId).toBeNull();
     });
 
     it.each([
       ['sửa', (s: FloorAdminService) => s.updateWorker('u1', { isActive: false }, 'qlsx-1')],
-      ['đặt lại PIN', (s: FloorAdminService) => s.resetWorkerPin('u1', 'qlsx-1')],
+      [
+        'đặt lại PIN',
+        (s: FloorAdminService) => s.resetWorkerPin('u1', { password: 'matkhau2' }, 'qlsx-1'),
+      ],
       ['mở khoá', (s: FloorAdminService) => s.unlockWorker('u1', 'qlsx-1')],
     ])('%s công nhân xưởng khác -> 403, không ghi gì', async (_l, call) => {
       scopedTo(1n);

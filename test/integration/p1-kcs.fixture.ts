@@ -520,6 +520,9 @@ export class P1World {
         code: this.code(`WS${tag}`),
         name: `Xuong test ${tag} ${this.sfx}`,
         capacityMode: WorkshopCapacityMode.CONT_PER_DAY,
+        // 09/12/2026: cột công tắc "thống kê nhập" mặc định BẬT cho mọi xưởng mới. Xưởng thử của các bộ test cũ (đường công nhân tự
+        // báo bằng quét tem / "Ghi nhận" cũ / nhập tay không chọn công nhân) ghim TẮT để chạy như trước; ca cần xưởng bật tự bật.
+        statsEntryEnabled: false,
       },
     });
     this.ids.workshops.push(ws.id);

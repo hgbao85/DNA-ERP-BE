@@ -15,7 +15,7 @@ import type { StaleItem, StaleStage } from './floor-stale.util';
  * 5 loại đợt x 2 trạng thái (đợt chân nhôm / chốt / pat gồm cả đợt TỒN CHUNG của xưởng - lỗi C 07/12/2026: không gắn PI, gom theo
  * (kho tồn chung, công thức, công đoạn), `directWorkshopId` = xưởng của kho; không bao giờ bị chặn LENH_DUNG):
  * - OPEN: công nhân đã báo, KCS chưa bấm Chấm (cắt đang CUTTING; nhóm công đoạn phụ chưa gom; lô mảnh OPEN; pat / chân nhôm
- *   chưa gom). Nhóm công đoạn gom theo (PI, sắt, công đoạn, SKU, người); pat gom theo (lệnh, mảnh, công đoạn); chân nhôm gom
+ *   chưa gom). Nhóm công đoạn gom theo (PI, sắt, công đoạn, SKU, người - hoặc "cả tổ" khi thống kê nhập thay, Gói 2); pat gom theo (lệnh, mảnh, công đoạn); chân nhôm gom
  *   theo (PI, công thức, công đoạn).
  * - AWAITING_QC: KCS đã chốt, chưa chấm xong (bảng đợt / lô / bó ở trạng thái AWAITING_QC).
  *
@@ -180,6 +180,7 @@ export async function listKcsPendingItems(
         step: true,
         productionOrderId: true,
         reportedById: true,
+        isTeam: true,
         createdAt: true,
         floorReports: FIRST_LIVE_REPORT,
       },
@@ -407,7 +408,8 @@ export async function listKcsPendingItems(
   for (const r of stepBatches) {
     const piOrders = orderIdsOfPi.get(r.productionInvoiceId.toString()) ?? [];
     const effectiveOrder = r.productionOrderId ?? (piOrders.length === 1 ? piOrders[0] : null);
-    const key = `${r.productionInvoiceId}:${r.materialId}:${r.step}:${effectiveOrder ?? ''}:${r.reportedById ?? ''}`;
+    // Gói 2: lần báo cả tổ (thống kê nhập thay) gom 1 nhóm cho (PI, sắt, công đoạn, SKU), không theo người - đếm là 1 nhóm.
+    const key = `${r.productionInvoiceId}:${r.materialId}:${r.step}:${effectiveOrder ?? ''}:${r.isTeam ? 'team' : (r.reportedById ?? '')}`;
     const at = waitingFrom(r.floorReports, [r.createdAt]);
     const g = stepGroups.get(key);
     if (g) {

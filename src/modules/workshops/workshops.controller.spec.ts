@@ -11,8 +11,8 @@ describe('WorkshopsController - quyền', () => {
     (n) => n !== 'constructor',
   );
 
-  it('chỉ có đúng 1 route GET /workshops', () => {
-    expect(routes).toEqual(['findAll']);
+  it('có đúng 2 route: GET /workshops và PATCH /workshops/:id/stats-entry', () => {
+    expect(routes.sort()).toEqual(['findAll', 'setStatsEntry']);
     const handler = proto.findAll as object;
     expect(Reflect.getMetadata(METHOD_METADATA, handler)).toBe(RequestMethod.GET);
     expect(Reflect.getMetadata(PATH_METADATA, handler)).toBe('/');
@@ -26,6 +26,23 @@ describe('WorkshopsController - quyền', () => {
     expect(Reflect.getMetadata(PERMISSIONS_KEY, WorkshopsController)).toBeUndefined();
     expect(Reflect.getMetadata(ROLE_KEY, proto.findAll as object)).toBeUndefined();
     expect(Reflect.getMetadata(ROLE_KEY, WorkshopsController)).toBeUndefined();
+  });
+
+  // Gói 2 (08/12/2026): công tắc "thống kê nhập thay" chỉ ADMIN đổi.
+  it('PATCH :id/stats-entry chỉ cho ADMIN', () => {
+    const handler = proto.setStatsEntry as object;
+    expect(Reflect.getMetadata(METHOD_METADATA, handler)).toBe(RequestMethod.PATCH);
+    expect(Reflect.getMetadata(PATH_METADATA, handler)).toBe(':id/stats-entry');
+    expect(Reflect.getMetadata(ROLE_KEY, handler)).toEqual(['ADMIN']);
+  });
+
+  it('setStatsEntry chuyển id, enabled và người đổi cho service', async () => {
+    const setStatsEntry = jest.fn().mockResolvedValue({ id: '3' });
+    const ctrl = new WorkshopsController({ setStatsEntry } as never);
+    await expect(ctrl.setStatsEntry('3', { enabled: true }, 'admin-1')).resolves.toEqual({
+      id: '3',
+    });
+    expect(setStatsEntry).toHaveBeenCalledWith('3', true, 'admin-1');
   });
 
   it('findAll trả kết quả của service.findActive', async () => {

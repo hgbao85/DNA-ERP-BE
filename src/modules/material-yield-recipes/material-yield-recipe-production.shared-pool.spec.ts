@@ -196,6 +196,7 @@ describe('MaterialYieldRecipeProductionService - tồn chung của xưởng', ()
           step: 'CAT',
           qty: 20,
           reportedById: 'u1',
+          workerId: 'u1',
           idempotencyKey: 'key-1',
         },
       });
@@ -218,6 +219,141 @@ describe('MaterialYieldRecipeProductionService - tồn chung của xưởng', ()
         reportedById: 'u1',
       });
       await expect(service.recordSharedPoolStepBatch(dto, 'u1', 'PHOI')).resolves.toBeDefined();
+    });
+
+    describe('Gói 2: xưởng bật thống kê nhập thay', () => {
+      const created = {
+        id: 3n,
+        productionInvoiceId: null,
+        warehouseId: 70n,
+        recipeId: 9n,
+        step: 'CAT',
+        qty: 20,
+        reportedAt: new Date(),
+        reportedById: 'tk',
+        workerId: 'w1',
+      };
+      const worker = (over: Record<string, unknown> = {}) => ({
+        id: 'w1',
+        username: 'cn1',
+        firstName: 'An',
+        lastName: 'Nguyễn',
+        isActive: true,
+        deletedAt: null,
+        mfgRole: 'PHOI',
+        workshopId: 3n,
+        roles: [{ role: { name: 'FLOOR_WORKER' } }],
+        ...over,
+      });
+      /** Tài khoản thống kê (không xưởng) gửi xưởng 3; xưởng 3 bật; user.findUnique trả theo id. */
+      const statsOn = (workerRow: unknown) => {
+        prisma.user.findUnique.mockImplementation(({ where }: { where: { id: string } }) =>
+          Promise.resolve(
+            where.id === 'tk' ? { workshopId: null, workshop: null } : (workerRow as object),
+          ),
+        );
+        prisma.workshop.findUnique.mockResolvedValue({
+          id: 3n,
+          name: 'Phú An',
+          isActive: true,
+          statsEntryEnabled: true,
+        });
+        tx.materialYieldStepBatch.create.mockResolvedValue(created);
+      };
+
+      it('thiếu workerId -> 400 "Chọn công nhân đã làm", không ghi', async () => {
+        statsOn(worker());
+        await expect(
+          service.recordSharedPoolStepBatch({ ...dto, workshopId: '3' }, 'tk', null),
+        ).rejects.toThrow(new BadRequestException('Chọn công nhân đã làm'));
+        expect(tx.materialYieldStepBatch.create).not.toHaveBeenCalled();
+      });
+
+      it('công nhân đúng xưởng + tổ Phôi -> ghi workerId = công nhân, reportedById = người nhập', async () => {
+        statsOn(worker());
+        await service.recordSharedPoolStepBatch(
+          { ...dto, workshopId: '3', workerId: 'w1' },
+          'tk',
+          null,
+          'k2',
+        );
+        expect(tx.materialYieldStepBatch.create).toHaveBeenCalledWith({
+          data: expect.objectContaining({ reportedById: 'tk', workerId: 'w1' }) as object,
+        });
+      });
+
+      it('công nhân tổ Hàn -> 400 "không thuộc tổ Phôi của xưởng Phú An"', async () => {
+        statsOn(worker({ mfgRole: 'HAN' }));
+        await expect(
+          service.recordSharedPoolStepBatch(
+            { ...dto, workshopId: '3', workerId: 'w1' },
+            'tk',
+            null,
+          ),
+        ).rejects.toThrow('Công nhân Nguyễn An không thuộc tổ Phôi của xưởng Phú An');
+      });
+
+      it('công nhân chưa gắn xưởng -> 400 không thuộc xưởng', async () => {
+        statsOn(worker({ workshopId: null }));
+        await expect(
+          service.recordSharedPoolStepBatch(
+            { ...dto, workshopId: '3', workerId: 'w1' },
+            'tk',
+            null,
+          ),
+        ).rejects.toThrow('không thuộc tổ Phôi của xưởng Phú An');
+      });
+
+      it('công nhân đã khoá (isActive = false) -> 400 "đã bị khoá"', async () => {
+        statsOn(worker({ isActive: false }));
+        await expect(
+          service.recordSharedPoolStepBatch(
+            { ...dto, workshopId: '3', workerId: 'w1' },
+            'tk',
+            null,
+          ),
+        ).rejects.toThrow(new BadRequestException('Công nhân Nguyễn An đã bị khoá'));
+      });
+
+      it('khoá đăng nhập tạm (lockedUntil) / chưa đặt PIN vẫn chọn được', async () => {
+        statsOn(worker({ lockedUntil: new Date(Date.now() + 3600_000), pinPending: true }));
+        await expect(
+          service.recordSharedPoolStepBatch(
+            { ...dto, workshopId: '3', workerId: 'w1' },
+            'tk',
+            null,
+          ),
+        ).resolves.toBeDefined();
+      });
+
+      it('không phải FLOOR_WORKER (vd QLSX) -> 400, không 500', async () => {
+        statsOn(worker({ roles: [{ role: { name: 'PRODUCTION_MANAGER' } }] }));
+        await expect(
+          service.recordSharedPoolStepBatch(
+            { ...dto, workshopId: '3', workerId: 'w1' },
+            'tk',
+            null,
+          ),
+        ).rejects.toThrow(BadRequestException);
+      });
+
+      it('xưởng tắt: bỏ qua workerId gửi lên, người làm = người nhập', async () => {
+        statsOn(worker());
+        prisma.workshop.findUnique.mockResolvedValue({
+          id: 3n,
+          name: 'Phú An',
+          isActive: true,
+          statsEntryEnabled: false,
+        });
+        await service.recordSharedPoolStepBatch(
+          { ...dto, workshopId: '3', workerId: 'w1' },
+          'tk',
+          null,
+        );
+        expect(tx.materialYieldStepBatch.create).toHaveBeenCalledWith({
+          data: expect.objectContaining({ reportedById: 'tk', workerId: 'tk' }) as object,
+        });
+      });
     });
 
     it('gửi lại cùng Idempotency-Key -> trả lần đã ghi, không ghi lần 2', async () => {

@@ -110,6 +110,7 @@ describe('ProductionInvoicesService', () => {
     cancelledGoodsTransfer: { groupBy: jest.Mock; aggregate: jest.Mock };
     warehouseTransferPieceItem: { groupBy: jest.Mock; aggregate: jest.Mock };
     warehouse: { findUnique: jest.Mock };
+    user: { findUnique: jest.Mock; findMany: jest.Mock };
     packagingRecord: { create: jest.Mock; aggregate: jest.Mock; groupBy: jest.Mock };
     auditLog: { create: jest.Mock };
     systemConfig: { findUniqueOrThrow: jest.Mock };
@@ -282,6 +283,7 @@ describe('ProductionInvoicesService', () => {
         aggregate: jest.fn().mockResolvedValue({ _sum: { qty: 100 } }),
       },
       warehouse: { findUnique: jest.fn() },
+      user: { findUnique: jest.fn(), findMany: jest.fn() },
       warehouseTransferPieceItem: {
         groupBy: jest.fn().mockResolvedValue([]),
         aggregate: jest.fn().mockResolvedValue({ _sum: { quantity: null } }),
@@ -5467,7 +5469,8 @@ describe('ProductionInvoicesService', () => {
             actorUserId: 'cong-nhan',
           }),
         ).rejects.toThrow(BadRequestException);
-        expect(prisma.warehouse.findUnique).not.toHaveBeenCalled();
+        // Chỉ đường nhập tay đọc công tắc kho (1 lần); lõi QR không đọc.
+        expect(prisma.warehouse.findUnique).toHaveBeenCalledTimes(1);
       });
 
       it('L4 16/11: khoá theo SKU TRƯỚC khi đọc số đã đóng; vượt trần thì không ghi', async () => {
@@ -5487,6 +5490,163 @@ describe('ProductionInvoicesService', () => {
           prisma.packagingRecord.aggregate.mock.invocationCallOrder[0],
         );
         expect(prisma.packagingRecord.create).not.toHaveBeenCalled();
+      });
+
+      describe('CK / ĐG ghi tên (09/12/2026)', () => {
+        const WORKER = '11111111-1111-4111-8111-111111111111';
+        const keeper = { roles: ['WAREHOUSE_STAFF'], warehouseScope: 'thanh-pham-2' };
+        const worker = (over: Record<string, unknown> = {}) => ({
+          id: WORKER,
+          username: 'cn1',
+          firstName: 'An',
+          lastName: 'Nguyen',
+          isActive: true,
+          deletedAt: null,
+          mfgRole: 'DONG_GOI',
+          warehouseScope: 'thanh-pham-2',
+          roles: [{ role: { name: 'FLOOR_WORKER' } }],
+          ...over,
+        });
+        beforeEach(() => {
+          prisma.productionInvoice.findUnique.mockResolvedValue(pi());
+          prisma.productionInvoiceItem.findUnique.mockResolvedValue(
+            piItem({ warehouseCode: 'thanh-pham-2' }),
+          );
+          prisma.productionOrder.findUnique.mockResolvedValue(productionOrder);
+          prisma.packagingRecord.aggregate
+            .mockResolvedValueOnce({ _sum: { boxesPacked: 0 } })
+            .mockResolvedValueOnce({ _sum: { boxesPacked: 2 } });
+        });
+
+        it('kho bật, thiếu workerId: 400 "Chọn công nhân đã làm", không ghi', async () => {
+          prisma.warehouse.findUnique.mockResolvedValue({
+            name: 'Kho TP 2',
+            statsEntryEnabled: true,
+          });
+          await expect(
+            service.recordPackaging('7', '20', { boxesPacked: 2 }, 'u', keeper),
+          ).rejects.toThrow('Chọn công nhân đã làm');
+          expect(prisma.packagingRecord.create).not.toHaveBeenCalled();
+        });
+
+        it('kho bật, công nhân sai tổ: 400 nêu tên + tổ + kho, không ghi', async () => {
+          prisma.warehouse.findUnique.mockResolvedValue({
+            name: 'Kho TP 2',
+            statsEntryEnabled: true,
+          });
+          prisma.user.findUnique.mockResolvedValue(worker({ mfgRole: 'CHUYEN_KIEM' }));
+          await expect(
+            service.recordPackaging('7', '20', { boxesPacked: 2, workerId: WORKER }, 'u', keeper),
+          ).rejects.toThrow('Nguyen An không thuộc tổ Đóng gói của Kho TP 2');
+          expect(prisma.packagingRecord.create).not.toHaveBeenCalled();
+        });
+
+        it('kho bật, công nhân khác kho: 400', async () => {
+          prisma.warehouse.findUnique.mockResolvedValue({
+            name: 'Kho TP 2',
+            statsEntryEnabled: true,
+          });
+          prisma.user.findUnique.mockResolvedValue(worker({ warehouseScope: 'thanh-pham-1' }));
+          await expect(
+            service.recordPackaging('7', '20', { boxesPacked: 2, workerId: WORKER }, 'u', keeper),
+          ).rejects.toThrow('không thuộc tổ Đóng gói của Kho TP 2');
+        });
+
+        it('kho bật, công nhân đúng: ghi workerId, packedById vẫn là người nhập', async () => {
+          prisma.warehouse.findUnique.mockResolvedValue({
+            name: 'Kho TP 2',
+            statsEntryEnabled: true,
+          });
+          prisma.user.findUnique.mockResolvedValue(worker());
+          await service.recordPackaging(
+            '7',
+            '20',
+            { boxesPacked: 2, workerId: WORKER },
+            'u',
+            keeper,
+          );
+          expect(prisma.packagingRecord.create).toHaveBeenCalledWith({
+            data: expect.objectContaining({ packedById: 'u', workerId: WORKER }) as unknown,
+          });
+        });
+
+        it('kho tắt, không chọn: ghi như cũ (không workerId)', async () => {
+          prisma.warehouse.findUnique.mockResolvedValue({
+            name: 'Kho TP 2',
+            statsEntryEnabled: false,
+          });
+          await service.recordPackaging('7', '20', { boxesPacked: 2 }, 'u', keeper);
+          expect(prisma.user.findUnique).not.toHaveBeenCalled();
+          const arg = (
+            prisma.packagingRecord.create.mock.calls as [{ data: { workerId?: string } }][]
+          )[0][0];
+          expect(arg.data.workerId).toBeUndefined();
+        });
+
+        it('kho tắt, có chọn: vẫn kiểm rồi lưu', async () => {
+          prisma.warehouse.findUnique.mockResolvedValue({
+            name: 'Kho TP 2',
+            statsEntryEnabled: false,
+          });
+          prisma.user.findUnique.mockResolvedValue(worker({ isActive: false }));
+          await expect(
+            service.recordPackaging('7', '20', { boxesPacked: 2, workerId: WORKER }, 'u', keeper),
+          ).rejects.toThrow('đã bị khoá');
+        });
+
+        it('quyền kiểm TRƯỚC công nhân: vai sai vẫn 403', async () => {
+          prisma.warehouse.findUnique.mockResolvedValue({
+            name: 'Kho TP 2',
+            statsEntryEnabled: true,
+          });
+          await expect(
+            service.recordPackaging('7', '20', { boxesPacked: 2 }, 'u', {
+              roles: ['PLANNER'],
+              warehouseScope: null,
+            }),
+          ).rejects.toThrow(ForbiddenException);
+          expect(prisma.user.findUnique).not.toHaveBeenCalled();
+        });
+
+        it('chuyền kiểm kho bật thiếu workerId: 400, không tới luật nghiệp vụ', async () => {
+          prisma.warehouse.findUnique.mockResolvedValue({
+            name: 'Kho TP 2',
+            statsEntryEnabled: true,
+          });
+          await expect(
+            service.recordTransferCheck('7', '20', { pieceId: '30', checkedQty: 1 }, 'u', keeper),
+          ).rejects.toThrow('Chọn công nhân đã làm');
+          expect(prisma.transferCheckResult.create).not.toHaveBeenCalled();
+        });
+
+        it('fg-workers: Admin xem được, thủ kho kho khác bị 403, kind sai bị 400 ở DTO', async () => {
+          prisma.warehouse.findUnique.mockResolvedValue({
+            name: 'Kho TP 2',
+            statsEntryEnabled: true,
+          });
+          prisma.user.findMany.mockResolvedValue([
+            { id: WORKER, username: 'cn1', firstName: 'An', lastName: 'Nguyen', pinPending: true },
+          ]);
+          const res = await service.listFgWorkersForItem('7', '20', 'PACKAGING', ADMIN_ACTOR);
+          expect(res).toEqual({
+            enabled: true,
+            warehouseCode: 'thanh-pham-2',
+            warehouseName: 'Kho TP 2',
+            workers: [{ id: WORKER, name: 'Nguyen An', username: 'cn1', pinPending: true }],
+          });
+          await expect(
+            service.listFgWorkersForItem('7', '20', 'PACKAGING', {
+              roles: ['WAREHOUSE_STAFF'],
+              warehouseScope: 'thanh-pham-1',
+            }),
+          ).rejects.toThrow(ForbiddenException);
+        });
+
+        it('fg-entry/recent: vai khác Admin / thủ kho bị 403', async () => {
+          await expect(
+            service.listRecentFgEntries('PACKAGING', 20, { id: 'u', roles: ['PLANNER'] }),
+          ).rejects.toThrow('Chỉ thủ kho thành phẩm hoặc Admin xem được');
+        });
       });
 
       it('creates a new record (append-only) and returns the updated aggregate', async () => {

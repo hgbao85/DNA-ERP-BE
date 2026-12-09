@@ -14,6 +14,8 @@ export class MaterialYieldStepBatchResponseDto {
   @Expose() @ApiProperty() qty!: number;
   @Expose() @ApiProperty() reportedAt!: Date;
   @Expose() @ApiProperty() reportedById!: string;
+  /** Gói 2: người làm (công nhân); không có ở dòng cũ chưa điền. */
+  @Expose() @ApiProperty({ type: String, nullable: true }) workerId!: string | null;
 
   constructor(partial: Partial<MaterialYieldStepBatchResponseDto>) {
     Object.assign(this, partial);

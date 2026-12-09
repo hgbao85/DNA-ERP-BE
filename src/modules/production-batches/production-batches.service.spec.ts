@@ -47,7 +47,14 @@ describe('ProductionBatchesService', () => {
     };
     productionOrder: { findUnique: jest.Mock; findFirst: jest.Mock; findMany: jest.Mock };
     floorReport: { create: jest.Mock; findUnique: jest.Mock };
-    productionInvoiceItem: { findUniqueOrThrow: jest.Mock; findFirst: jest.Mock };
+    productionInvoiceItem: {
+      findUniqueOrThrow: jest.Mock;
+      findFirst: jest.Mock;
+      findUnique: jest.Mock;
+      findMany: jest.Mock;
+    };
+    workshop: { findFirst: jest.Mock; findUnique: jest.Mock; findMany: jest.Mock };
+    user: { findUnique: jest.Mock };
     bomPiece: { findUnique: jest.Mock; findMany: jest.Mock; findFirst: jest.Mock };
     pieceBom: { findMany: jest.Mock };
     pieceMaterialYield: { findUnique: jest.Mock; findFirst: jest.Mock; findMany: jest.Mock };
@@ -159,7 +166,17 @@ describe('ProductionBatchesService', () => {
         findUniqueOrThrow: jest.fn().mockResolvedValue({ productionInvoiceId: 500n }),
         // Đợt 7: xưởng của lệnh - mặc định chưa chọn xưởng (đoạn sắt trừ ở kho Phôi gốc).
         findFirst: jest.fn().mockResolvedValue(null),
+        // Gói 2: xưởng hàng đợi của PI (công tắc thống kê nhập) - PI chưa gắn xưởng riêng -> xưởng mặc định.
+        findUnique: jest.fn().mockResolvedValue({ productionInvoiceId: 500n }),
+        findMany: jest.fn().mockResolvedValue([]),
       },
+      // Gói 2: công tắc thống kê nhập thay của xưởng - mặc định TẮT (mọi test cũ chạy như hôm nay).
+      workshop: {
+        findFirst: jest.fn().mockResolvedValue({ id: 1n }),
+        findMany: jest.fn().mockResolvedValue([]),
+        findUnique: jest.fn().mockResolvedValue({ name: 'Phú An', statsEntryEnabled: false }),
+      },
+      user: { findUnique: jest.fn() },
       bomPiece: {
         findUnique: jest.fn().mockResolvedValue(bomPieceRow),
         findMany: jest.fn().mockResolvedValue([{ ...bomPieceRow, piece }]),
@@ -265,6 +282,174 @@ describe('ProductionBatchesService', () => {
       realtimeStub as unknown as RealtimeService,
       segmentStock as unknown as SegmentStockService,
     );
+  });
+
+  // Gói 2 (08/12/2026): công tắc thống kê nhập theo xưởng của lệnh - người làm + lô cả tổ.
+  describe('Gói 2: thống kê nhập thay (công tắc xưởng của lệnh)', () => {
+    const recDto = { stage: MfgStage.PHOI, pieceId: '40', qty: 5 };
+    const statsOn = (on: boolean) =>
+      prisma.workshop.findUnique.mockResolvedValue({ name: 'Phú An', statsEntryEnabled: on });
+    const worker = (over: Record<string, unknown> = {}) =>
+      prisma.user.findUnique.mockResolvedValue({
+        firstName: 'An',
+        lastName: 'Nguyễn',
+        username: 'cn-an',
+        isActive: true,
+        deletedAt: null,
+        mfgRole: 'PHOI',
+        workshopId: 1n,
+        ...over,
+      });
+    const actor = { enteredById: 'tk-gop', workerId: 'cn-an', viaStats: true };
+    // Mảnh vật tư thành phẩm (chỉ qua Phôi) - đường nhập tay của thống kê Phôi.
+    beforeEach(() => {
+      prisma.bomPiece.findUnique.mockResolvedValue({
+        ...bomPieceRow,
+        needsHan: false,
+        needsSon: false,
+      });
+    });
+
+    it('Q5: create() ở xưởng bật -> 400 "dùng Lưu đợt", không tạo gì', async () => {
+      statsOn(true);
+      const err = await service
+        .create('1', { stage: MfgStage.HAN, pieceId: '40', reportedQty: 20 }, 'u', null, null)
+        .catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(BadRequestException);
+      expect((err as Error).message).toBe(
+        'Xưởng Phú An đã chuyển sang thống kê nhập; dùng Lưu đợt',
+      );
+      expect(prisma.productionBatch.create).not.toHaveBeenCalled();
+    });
+
+    it('xưởng bật: nhập tay không có người làm -> 400 "Chọn công nhân đã làm"', async () => {
+      statsOn(true);
+      await expect(service.recordProductionBatch('1', recDto, 'tk-gop', null)).rejects.toThrow(
+        'Chọn công nhân đã làm',
+      );
+      expect(prisma.productionBatch.create).not.toHaveBeenCalled();
+    });
+
+    it('xưởng bật: công nhân khác tổ / xưởng -> 400 đúng câu hợp đồng', async () => {
+      statsOn(true);
+      worker({ workshopId: 2n });
+      await expect(
+        service.recordProductionBatch('1', recDto, 'tk-gop', null, undefined, undefined, actor),
+      ).rejects.toThrow('Công nhân Nguyễn An không thuộc tổ Phôi của xưởng Phú An');
+      worker({ isActive: false });
+      await expect(
+        service.recordProductionBatch('1', recDto, 'tk-gop', null, undefined, undefined, actor),
+      ).rejects.toThrow('Công nhân Nguyễn An đã bị khoá');
+    });
+
+    it('xưởng bật: lô cả tổ (isTeam, reportedById = người nhập) + sổ ghi người làm + chỉ tìm lô cả tổ', async () => {
+      statsOn(true);
+      worker();
+      prisma.productionBatch.findFirst.mockResolvedValue(null);
+      prisma.productionBatch.create.mockResolvedValue({ ...batchRow, status: 'OPEN' });
+
+      await service.recordProductionBatch('1', recDto, 'tk-gop', null, undefined, undefined, actor);
+
+      expect(prisma.productionBatch.findFirst).toHaveBeenCalledWith({
+        where: expect.objectContaining({ status: 'OPEN', isTeam: true }) as unknown,
+        orderBy: { id: 'desc' },
+      });
+      // Lô cả tổ không lọc theo người nhập.
+      const where = (prisma.productionBatch.findFirst.mock.calls as unknown[][])[0][0] as {
+        where: Record<string, unknown>;
+      };
+      expect(where.where).not.toHaveProperty('reportedById');
+      expect(prisma.productionBatch.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({ isTeam: true, reportedById: 'tk-gop' }) as unknown,
+        }),
+      );
+      expect(prisma.floorReport.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          reportedById: 'tk-gop',
+          workerId: 'cn-an',
+        }) as unknown,
+      });
+    });
+
+    it('xưởng tắt: bỏ qua actor - người làm = người nhập, lô riêng', async () => {
+      statsOn(false);
+      prisma.productionBatch.findFirst.mockResolvedValue(null);
+      prisma.productionBatch.create.mockResolvedValue({ ...batchRow, status: 'OPEN' });
+
+      await service.recordProductionBatch(
+        '1',
+        recDto,
+        'user-phoi',
+        null,
+        undefined,
+        undefined,
+        actor,
+      );
+
+      expect(prisma.user.findUnique).not.toHaveBeenCalled();
+      expect(prisma.productionBatch.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({ isTeam: false, reportedById: 'user-phoi' }) as unknown,
+        }),
+      );
+      expect(prisma.floorReport.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({ workerId: 'user-phoi' }) as unknown,
+      });
+    });
+
+    it('báo qua máy (ctx) có actor: không đọc công tắc xưởng của lệnh, vẫn ghi lô cả tổ', async () => {
+      statsOn(true);
+      prisma.productionBatch.findFirst.mockResolvedValue(null);
+      prisma.productionBatch.create.mockResolvedValue({ ...batchRow, status: 'OPEN' });
+
+      await service.recordProductionBatch(
+        '1',
+        recDto,
+        'tk-gop',
+        'PHOI',
+        'k-1',
+        { workstationId: 4n },
+        actor,
+      );
+
+      expect(prisma.user.findUnique).not.toHaveBeenCalled();
+      expect(prisma.productionBatch.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({ isTeam: true }) as unknown,
+        }),
+      );
+    });
+
+    it('pat (recordPieceStepBatch) xưởng bật: thiếu người làm -> 400; có người làm -> ghi workerId', async () => {
+      statsOn(true);
+      prisma.pieceMaterialYield.findMany.mockResolvedValue([
+        { materialId: 7n, processSteps: ['CAT', 'UON'] },
+      ]);
+      const stepDto = { stage: MfgStage.PHOI, pieceId: '40', step: 'CAT' as never, qty: 3 };
+      await expect(service.recordPieceStepBatch('1', stepDto, 'tk-gop', 'PHOI')).rejects.toThrow(
+        'Chọn công nhân đã làm',
+      );
+      worker();
+      prisma.pieceStepBatch.create.mockResolvedValue({
+        id: 900n,
+        productionOrderId: 1n,
+        pieceId: 40n,
+        step: 'CAT',
+        qty: 3,
+        reportedById: 'tk-gop',
+        workerId: 'cn-an',
+        reportedAt: new Date(),
+        pieceStepBundleId: null,
+      });
+      await service.recordPieceStepBatch('1', stepDto, 'tk-gop', 'PHOI', undefined, actor);
+      expect(prisma.pieceStepBatch.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          reportedById: 'tk-gop',
+          workerId: 'cn-an',
+        }) as unknown,
+      });
+    });
   });
 
   describe('create', () => {
@@ -1052,6 +1237,7 @@ describe('ProductionBatchesService', () => {
             pieceId: 40n,
             reportedQty: 5,
             reportedById: 'user-han',
+            isTeam: false,
             status: 'OPEN',
           },
         }),
@@ -1453,8 +1639,14 @@ describe('ProductionBatchesService', () => {
         workstationId: 4n,
       });
 
+      // Gói 2: đường riêng chỉ lấy lô của chính người báo VÀ không phải lô cả tổ.
       expect(prisma.productionBatch.findFirst).toHaveBeenCalledWith({
-        where: expect.objectContaining({ status: 'OPEN', reportedById: 'cn-han-3' }) as unknown,
+        where: expect.objectContaining({
+          status: 'OPEN',
+          reportedById: 'cn-han-3',
+          isTeam: false,
+        }) as unknown,
+        orderBy: { id: 'desc' },
       });
       expect(prisma.floorReport.create).toHaveBeenCalledWith({
         data: expect.objectContaining({ workstationId: 4n, productionInvoiceId: 500n }) as unknown,
@@ -2317,6 +2509,7 @@ describe('ProductionBatchesService', () => {
           step: 'CAT',
           qty: 20,
           reportedById: 'user-phoi',
+          workerId: 'user-phoi', // Gói 2: xưởng tắt - người làm = người nhập
           idempotencyKey: undefined,
         },
       });

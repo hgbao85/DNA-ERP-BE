@@ -5,6 +5,7 @@ import {
   IsInt,
   IsOptional,
   IsString,
+  IsUUID,
   Min,
   MinLength,
   ValidateNested,
@@ -45,4 +46,10 @@ export class RecordTransferCheckDto {
   @ValidateNested({ each: true })
   @Type(() => TransferCheckDefectDto)
   defects?: TransferCheckDefectDto[];
+
+  /** CK / ĐG ghi tên (09/12/2026): công nhân chuyền kiểm đã làm. Kho bật công tắc thì bắt buộc. */
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsUUID()
+  workerId?: string;
 }

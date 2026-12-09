@@ -27,8 +27,8 @@ import { LoginDto } from './dto/login.dto';
 
 const REFRESH_TOKEN_BYTES = 64;
 
-/** FE đọc message này để chuyển sang màn "đặt PIN lần đầu" (xem FloorScanApp). */
-export const PIN_SETUP_REQUIRED = 'PIN_SETUP_REQUIRED';
+/** Công nhân tạo trước 09/12 chưa có mật khẩu: QLSX đặt mật khẩu (không còn màn tự đặt PIN). */
+export const NO_PASSWORD_YET = 'Tài khoản chưa có mật khẩu - báo QLSX đặt mật khẩu';
 export const INVALID_CREDENTIALS = 'Tên đăng nhập hoặc mật khẩu không đúng';
 
 type TxClient = Pick<PrismaServiceType, 'refreshToken'>;
@@ -69,9 +69,9 @@ export class AuthService {
     const networkRestricted = this.isNetworkRestricted(user);
     if (isFloorWorker) {
       if (user.pinPending) {
-        // Đặt PIN lần đầu cũng phải ở mạng công ty (không để người ngoài giành đặt PIN trước công nhân).
+        // Vẫn kiểm mạng công ty trước để người ngoài không dò được tài khoản nào đang chờ mật khẩu.
         if (networkRestricted) await this.network.assertAccountAllowed(this.accountOf(user), ip);
-        throw new ForbiddenException(PIN_SETUP_REQUIRED);
+        throw new ForbiddenException(NO_PASSWORD_YET);
       }
       if (user.lockedUntil && user.lockedUntil > new Date()) {
         throw new UnauthorizedException(this.lockedMessage(user.lockedUntil));
@@ -86,7 +86,7 @@ export class AuthService {
         if (lockedUntil) throw new UnauthorizedException(this.lockedMessage(lockedUntil));
         if (attemptsLeft <= 2) {
           throw new UnauthorizedException(
-            `Sai PIN - còn ${attemptsLeft} lần thử trước khi bị khoá tạm ${LOCK_MINUTES} phút`,
+            `Sai mật khẩu - còn ${attemptsLeft} lần thử trước khi bị khoá tạm ${LOCK_MINUTES} phút`,
           );
         }
       }
@@ -195,7 +195,7 @@ export class AuthService {
 
   private lockedMessage(until: Date): string {
     const min = Math.max(1, Math.ceil((until.getTime() - Date.now()) / 60_000));
-    return `Nhập sai PIN quá ${MAX_FAILED_LOGINS} lần - tài khoản bị khoá tạm, thử lại sau ${min} phút hoặc báo QLSX mở khoá`;
+    return `Nhập sai mật khẩu quá ${MAX_FAILED_LOGINS} lần - tài khoản bị khoá tạm, thử lại sau ${min} phút hoặc báo QLSX mở khoá`;
   }
 
   async refresh(refreshToken: string, ip?: string): Promise<AuthTokensDto> {
@@ -296,7 +296,8 @@ export class AuthService {
 
     const passwordMatches = await argon2.verify(user.password, dto.currentPassword);
     if (!passwordMatches) {
-      throw new UnauthorizedException('Mật khẩu hiện tại không đúng');
+      // 400, KHÔNG 401 (09/12/2026, QA V1): phiên vẫn hợp lệ; FE coi mọi 401 là hết phiên -> làm mới token rồi đăng xuất người dùng.
+      throw new BadRequestException('Mật khẩu hiện tại không đúng');
     }
 
     const hashedPassword = await argon2.hash(dto.newPassword);

@@ -1,6 +1,6 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Exclude, Expose } from 'class-transformer';
-import { MfgRole } from '../../../generated/prisma/client';
+import { MfgRole, MfgStage } from '../../../generated/prisma/client';
 
 @Exclude()
 export class UserResponseDto {
@@ -24,6 +24,8 @@ export class UserResponseDto {
   /** Xưởng của tài khoản QLSX (QLSX theo xưởng); null = không giới hạn xưởng. */
   @Expose() @ApiProperty({ type: String, nullable: true }) workshopId!: string | null;
   @Expose() @ApiProperty({ type: String, nullable: true }) workshopName!: string | null;
+  /** Gói 2: tổ được nhập sản lượng thay công nhân (PHOI / HAN / SON); [] = không. */
+  @Expose() @ApiProperty({ enum: MfgStage, isArray: true }) statsStages!: MfgStage[];
 
   constructor(partial: Partial<UserResponseDto>) {
     Object.assign(this, partial);
