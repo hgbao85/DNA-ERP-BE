@@ -37,6 +37,7 @@ import {
   CreateFloorWorkerDto,
   ResetFloorWorkerPasswordDto,
   FloorAccountStage,
+  FLOOR_WORKER_STAGES,
   FloorWorkerStage,
   UpdateFloorWorkerDto,
 } from './dto/floor-worker.dto';
@@ -95,6 +96,7 @@ const CUT_LOCK_TX_OPTIONS = { maxWait: 10_000, timeout: 30_000 } as const;
 const WORKER_SELECT = {
   id: true,
   workshopId: true,
+  workshop: { select: { name: true } },
   username: true,
   firstName: true,
   lastName: true,
@@ -390,7 +392,7 @@ export class FloorAdminService {
   }
 
   /** Xưởng gán cho máy phải tồn tại và đang hoạt động; trả id số để ghi. */
-  private async assertWorkshopUsable(workshopId: string): Promise<bigint> {
+  private async assertWorkshopUsable(workshopId: string, target = 'máy'): Promise<bigint> {
     const wid = parseBigIntId(workshopId);
     const ws = await this.prisma.workshop.findUnique({
       where: { id: wid },
@@ -398,7 +400,7 @@ export class FloorAdminService {
     });
     if (!ws) throw new BadRequestException(`Xưởng ${workshopId} không tồn tại`);
     if (!ws.isActive)
-      throw new BadRequestException('Xưởng này đã ngừng hoạt động, không gán máy vào được');
+      throw new BadRequestException(`Xưởng này đã ngừng hoạt động, không gán ${target} vào được`);
     return wid;
   }
 
@@ -521,6 +523,21 @@ export class FloorAdminService {
       ? await this.assertFgWarehouseCode(dto.fgWarehouseCode)
       : null;
     const scope = await this.workshopScope.getScope(userId);
+    // 09/12/2026: xưởng của công nhân. QLSX gắn xưởng: bỏ trống = xưởng mình, gửi xưởng khác = 403. Không gắn xưởng (QLSX chung /
+    // Admin): Phôi / Hàn / Sơn bắt buộc chọn (không có xưởng thì người nhập thay không chọn được công nhân), CK / ĐG / KCS tuỳ chọn.
+    let workshopId: bigint | null;
+    if (scope.workshopId != null) {
+      workshopId = scope.workshopId;
+      if (dto.workshopId && parseBigIntId(dto.workshopId) !== scope.workshopId) {
+        throw new ForbiddenException('Chỉ tạo công nhân cho xưởng của bạn');
+      }
+    } else if (dto.workshopId) {
+      workshopId = await this.assertWorkshopUsable(dto.workshopId, 'công nhân');
+    } else if ((FLOOR_WORKER_STAGES as readonly string[]).includes(dto.stage)) {
+      throw new BadRequestException('Chọn xưởng của công nhân');
+    } else {
+      workshopId = null;
+    }
     const role = await this.prisma.role.findUnique({
       where: { name: BUSINESS_ROLES.FLOOR_WORKER },
     });
@@ -542,8 +559,7 @@ export class FloorAdminService {
           firstName: dto.firstName.trim(),
           lastName: dto.lastName.trim(),
           mfgRole: dto.stage as MfgRole,
-          // X4: công nhân QLSX gắn xưởng tạo thuộc xưởng đó (quét QR cũng theo xưởng này).
-          workshopId: scope.workshopId,
+          workshopId,
           // CK / ĐG: warehouseScope = mã kho thành phẩm (so khớp item.warehouseCode); Phôi / Hàn / Sơn giữ kho phoi-son-han.
           warehouseScope: fgWarehouseCode ?? MFG_FLOOR_WAREHOUSE_SCOPE,
           pinPending: false,
@@ -578,6 +594,22 @@ export class FloorAdminService {
     } else if (isFgStage(current.mfgRole)) {
       warehouseScope = MFG_FLOOR_WAREHOUSE_SCOPE;
     }
+    // 09/12/2026: workshopId undefined = giữ nguyên, null = bỏ xưởng, chuỗi = đổi xưởng. QLSX gắn xưởng chỉ đặt về xưởng mình.
+    let workshopId: bigint | null | undefined;
+    if (dto.workshopId !== undefined) {
+      const scope = await this.workshopScope.getScope(userId);
+      if (dto.workshopId === null) {
+        if (scope.workshopId != null) {
+          throw new ForbiddenException('Chỉ đặt công nhân về xưởng của bạn');
+        }
+        workshopId = null;
+      } else {
+        workshopId = await this.assertWorkshopUsable(dto.workshopId, 'công nhân');
+        if (scope.workshopId != null && workshopId !== scope.workshopId) {
+          throw new ForbiddenException('Chỉ đặt công nhân về xưởng của bạn');
+        }
+      }
+    }
     const updated = await this.prisma.$transaction(async (tx) => {
       const u = await tx.user.update({
         where: { id },
@@ -587,15 +619,17 @@ export class FloorAdminService {
           mfgRole: dto.stage as MfgRole | undefined,
           isActive: dto.isActive,
           warehouseScope,
+          workshopId,
         },
         select: WORKER_SELECT,
       });
-      // Khoá, đổi tổ hoặc đổi kho THẬT -> đăng xuất mọi máy (token cũ còn mang tổ / kho cũ). Gửi lại đúng tổ / kho đang có (form sửa
+      // Khoá, đổi tổ, đổi kho hoặc đổi xưởng THẬT -> đăng xuất mọi máy (token cũ còn mang tổ / kho cũ). Gửi lại đúng tổ / kho đang có (form sửa
       // tên vẫn gửi kèm) thì không đăng xuất (tester-api 09/12: trước đây sửa tên làm công nhân bị đăng xuất vô cớ).
       const stageChanged = dto.stage !== undefined && dto.stage !== current.mfgRole;
       const scopeChanged =
         warehouseScope !== undefined && warehouseScope !== current.warehouseScope;
-      if (dto.isActive === false || stageChanged || scopeChanged) {
+      const workshopChanged = workshopId !== undefined && workshopId !== current.workshopId;
+      if (dto.isActive === false || stageChanged || scopeChanged || workshopChanged) {
         await tx.refreshToken.updateMany({
           where: { userId: id, revokedAt: null },
           data: { revokedAt: new Date() },
@@ -680,6 +714,8 @@ export class FloorAdminService {
       pinSetAt: Date | null;
       lockedUntil: Date | null;
       warehouseScope?: string | null;
+      workshopId?: bigint | null;
+      workshop?: { name: string } | null;
     },
     fgNames?: Map<string, string>,
   ) {
@@ -702,6 +738,9 @@ export class FloorAdminService {
       stage: u.mfgRole as FloorAccountStage | null,
       isActive: u.isActive,
       createdAt: u.createdAt,
+      /** Xưởng của công nhân (09/12/2026): null = chưa gắn xưởng (người nhập thay chưa chọn được công nhân này). */
+      workshopId: u.workshopId != null ? u.workshopId.toString() : null,
+      workshopName: u.workshop?.name ?? null,
       /** SET = công nhân tự đặt PIN; ADMIN_SET = PIN do QLSX đặt (tài khoản cũ); PENDING = chờ đặt PIN lần đầu (còn hạn); EXPIRED = quá hạn. */
       pinState,
       pinClaimExpiresAt: u.pinPending ? u.pinClaimExpiresAt : null,

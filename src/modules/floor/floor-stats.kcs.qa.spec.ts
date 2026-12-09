@@ -18,6 +18,8 @@ describe('UB14 FloorStatsService: đạt KCS = báo − lỗi − thiếu (AC27,
     productionBatch: { findMany: jest.Mock };
     productionInvoiceItem: { findMany: jest.Mock };
     floorReport: { findMany: jest.Mock };
+    pieceStepBatch: { findMany: jest.Mock };
+    materialYieldStepBatch: { findMany: jest.Mock };
     workshop: { findMany: jest.Mock; findFirst: jest.Mock };
   };
   let service: FloorStatsService;
@@ -108,6 +110,8 @@ describe('UB14 FloorStatsService: đạt KCS = báo − lỗi − thiếu (AC27,
       productionInvoiceItem: { findMany: jest.fn().mockResolvedValue([]) },
       // Gói 2: getMyStats cộng "đã làm" theo người làm (floor_reports.workerId).
       floorReport: { findMany: jest.fn().mockResolvedValue([]) },
+      pieceStepBatch: { findMany: jest.fn().mockResolvedValue([]) },
+      materialYieldStepBatch: { findMany: jest.fn().mockResolvedValue([]) },
       workshop: {
         findMany: jest.fn().mockResolvedValue([]),
         findFirst: jest.fn().mockResolvedValue(null),

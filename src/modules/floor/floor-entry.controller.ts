@@ -26,6 +26,7 @@ import {
   FloorEntryListQueryDto,
   FloorEntryRecentQueryDto,
   FloorEntryReportDto,
+  FloorEntryUnassignedQueryDto,
 } from './dto/floor-entry.dto';
 import { FloorEntryReceiveSteelDto, FloorEntrySteelQueryDto } from './dto/floor-entry-steel.dto';
 import { FloorEntryService } from './floor-entry.service';
@@ -58,6 +59,14 @@ export class FloorEntryController {
   @Get('workers')
   workers(@Query() query: FloorEntryListQueryDto, @CurrentUser('id') userId: string) {
     return this.entry.listWorkers(userId, query);
+  }
+
+  @Get('workers/unassigned-count')
+  unassignedWorkers(
+    @Query() query: FloorEntryUnassignedQueryDto,
+    @CurrentUser('id') userId: string,
+  ) {
+    return this.entry.countUnassignedWorkers(userId, query);
   }
 
   @Get('recent')

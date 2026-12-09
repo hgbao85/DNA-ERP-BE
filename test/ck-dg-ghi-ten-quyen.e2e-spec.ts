@@ -326,27 +326,70 @@ describe('CK / ĐG ghi tên: Phần I - quyền, hợp đồng, kho bật / tắ
       expect(rows.filter((r) => r.piCode === code).map((r) => r.qty)).toEqual([3]);
     });
 
-    it('AC6: công nhân CK / ĐG chỉ xem - đường quét bị chặn (quét tắt), 2 route ghi CK / ĐG của thủ kho -> 403, dữ liệu không đổi', async () => {
+    it('AC6: công nhân CK / ĐG chỉ xem - 2 route quét báo -> 403 "Công nhân không tự báo nữa" (cờ tắt hay bật), 2 route ghi CK / ĐG của thủ kho -> 403, dữ liệu không đổi', async () => {
       await c.setWh(c.wh.tp1, true);
       const l = await freshS();
       const before = await c.counts(l.itemId);
-      const scanCk = await c.call('ckA', 'post', '/ck-dg/scan/khong-co-tem/transfer-check', {
-        itemId: l.itemId.toString(),
-        pieceId: c.pieces.m1.toString(),
-        passedQty: 1,
-        defectQty: 0,
-      });
-      expect(scanCk.status).toBe(400);
-      expect(messageOf(scanCk)).toContain('CK_DG_QR_ENABLED');
-      const scanDg = await c.call('dgA', 'post', '/ck-dg/scan/khong-co-tem/packing', {
-        itemId: l.itemId.toString(),
-        qty: 1,
-      });
-      expect(scanDg.status).toBe(400);
-      expect(messageOf(scanDg)).toContain('CK_DG_QR_ENABLED');
+      const noSelf = 'Công nhân không tự báo nữa - thủ kho thành phẩm nhập ở màn kho';
+      const prevFlag = process.env.CK_DG_QR_ENABLED;
+      try {
+        for (const flag of ['false', 'true']) {
+          process.env.CK_DG_QR_ENABLED = flag;
+          const scanCk = await c.call('ckA', 'post', '/ck-dg/scan/khong-co-tem/transfer-check', {
+            itemId: l.itemId.toString(),
+            pieceId: c.pieces.m1.toString(),
+            passedQty: 1,
+            defectQty: 0,
+          });
+          expect({ flag, status: scanCk.status }).toEqual({ flag, status: 403 });
+          expect(messageOf(scanCk)).toContain(noSelf);
+          const scanDg = await c.call('dgA', 'post', '/ck-dg/scan/khong-co-tem/packing', {
+            itemId: l.itemId.toString(),
+            qty: 1,
+          });
+          expect({ flag, status: scanDg.status }).toEqual({ flag, status: 403 });
+          expect(messageOf(scanDg)).toContain(noSelf);
+        }
+      } finally {
+        if (prevFlag === undefined) delete process.env.CK_DG_QR_ENABLED;
+        else process.env.CK_DG_QR_ENABLED = prevFlag;
+      }
       expect((await postCk('ckA', l, ckBody(1, c.ids.ckA))).status).toBe(403);
       expect((await postPk('dgA', l, pkBody(1, c.ids.dgA))).status).toBe(403);
       expect(await c.counts(l.itemId)).toEqual(before);
+    });
+
+    it('AC6 (cờ CK_DG_QR_ENABLED bật): thủ kho thành phẩm vẫn nhập tay chuyền kiểm được (201, ghi người làm + người nhập), vượt Hiện có -> 400; thủ kho kho khác / công nhân -> 403', async () => {
+      await c.setWh(c.wh.tp1, true);
+      const l = await freshS();
+      const prevFlag = process.env.CK_DG_QR_ENABLED;
+      process.env.CK_DG_QR_ENABLED = 'true';
+      try {
+        const before = await c.counts(l.itemId);
+        const res = await postCk('tk1', l, ckBody(3, c.ids.ckA));
+        ok(res, 201);
+        const after = await c.counts(l.itemId);
+        expect(after.checkedQty).toBe(before.checkedQty + 3);
+        const row = await c.prisma.transferCheckResult.findFirstOrThrow({
+          where: { productionInvoiceItemId: l.itemId, workerId: c.ids.ckA },
+          orderBy: { id: 'desc' },
+        });
+        expect(row).toMatchObject({ checkedQty: 3, checkedById: c.ids.tk1 });
+        // vượt Hiện có: câu của số lượng, không phải câu khoá nhập tay
+        const over = await postCk('tk1', l, ckBody(500, c.ids.ckA));
+        expect(over.status).toBe(400);
+        expect(messageOf(over)).not.toContain('không nhập tay');
+        // thiếu người làm ở kho bật ghi tên
+        const noWorker = await postCk('tk1', l, ckBody(1));
+        expect(noWorker.status).toBe(400);
+        expect(messageOf(noWorker)).toContain('Chọn công nhân đã làm');
+        // quyền không đổi
+        expect((await postCk('tk2', l, ckBody(1, c.ids.ckA))).status).toBe(403);
+        expect((await postCk('ckA', l, ckBody(1, c.ids.ckA))).status).toBe(403);
+      } finally {
+        if (prevFlag === undefined) delete process.env.CK_DG_QR_ENABLED;
+        else process.env.CK_DG_QR_ENABLED = prevFlag;
+      }
     });
   });
 

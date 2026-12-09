@@ -577,7 +577,7 @@ describe('P3: vật tư Hàn / Sơn đã nhận + kiểm kê đoạn (integratio
       });
       await expect(
         stocktake.stocktake(stocktakeInput({ warehouseId: plainWhId })),
-      ).rejects.toMatchObject({ status: 400, message: 'Chỉ kiểm kê đoạn ở kho Phôi' });
+      ).rejects.toMatchObject({ status: 400, message: 'Chỉ kiểm kê đoạn ở kho Phôi hoặc kho Hàn' });
       await expect(
         stocktake.stocktake(stocktakeInput({ warehouseScope: plainWhCode })),
       ).rejects.toMatchObject({

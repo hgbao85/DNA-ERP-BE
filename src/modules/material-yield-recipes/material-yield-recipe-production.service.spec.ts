@@ -295,6 +295,135 @@ describe('MaterialYieldRecipeProductionService', () => {
       expect(result.id).toBe('1');
       expect(tx.materialYieldStepBatch.create).not.toHaveBeenCalled();
     });
+
+    describe('gửi lại cùng khoá từ đường nhập thay (có workerId) - T4', () => {
+      const KEY_REUSED = 'Mã gửi này đã dùng cho một lần nhập khác';
+      const stored = {
+        id: 1n,
+        productionInvoiceId: 5n,
+        warehouseId: null,
+        recipeId: 9n,
+        step: 'CAT',
+        qty: 5,
+        reportedAt: new Date(),
+        reportedById: 'tk',
+        workerId: 'w1',
+      };
+      const call = (
+        over: { recipeId?: string; step?: 'CAT' | 'UON'; qty?: number; workerId?: string },
+        reporter = 'tk',
+        piId = '5',
+      ) => service.recordStepBatch(piId, { ...dto, workerId: 'w1', ...over }, reporter, null, 'k1');
+
+      beforeEach(() => {
+        prisma.materialYieldStepBatch.findUnique.mockResolvedValue(stored);
+      });
+
+      it('đúng người, đúng nội dung -> trả lại kết quả cũ, không ghi mới', async () => {
+        const r = await call({});
+        expect(r.id).toBe('1');
+        expect(tx.materialYieldStepBatch.create).not.toHaveBeenCalled();
+      });
+
+      it('khác công nhân -> 422', async () => {
+        await expect(call({ workerId: 'w2' })).rejects.toThrow(KEY_REUSED);
+      });
+
+      it('khác số lượng -> 422', async () => {
+        await expect(call({ qty: 6 })).rejects.toThrow(KEY_REUSED);
+      });
+
+      it('khác công đoạn hoặc khác công thức -> 422', async () => {
+        await expect(call({ step: 'UON' })).rejects.toThrow(KEY_REUSED);
+        await expect(call({ recipeId: '10' })).rejects.toThrow(KEY_REUSED);
+      });
+
+      it('khác lệnh -> 422', async () => {
+        await expect(call({}, 'tk', '6')).rejects.toThrow(KEY_REUSED);
+      });
+
+      it('khác người nhập -> 422', async () => {
+        await expect(call({}, 'tk2')).rejects.toThrow(KEY_REUSED);
+      });
+
+      it('xưởng tắt lúc ghi (người làm = người nhập) mà gửi lại có workerId -> vẫn trả kết quả cũ', async () => {
+        prisma.materialYieldStepBatch.findUnique.mockResolvedValue({ ...stored, workerId: 'tk' });
+        const r = await call({});
+        expect(r.id).toBe('1');
+      });
+
+      it('đường cũ không gửi workerId: khác số vẫn trả kết quả cũ như trước', async () => {
+        const r = await service.recordStepBatch('5', { ...dto, qty: 99 }, 'tk', null, 'k1');
+        expect(r.id).toBe('1');
+      });
+    });
+  });
+
+  describe('recordSharedPoolStepBatch - gửi lại cùng khoá (T4)', () => {
+    const KEY_REUSED = 'Mã gửi này đã dùng cho một lần nhập khác';
+    const dto = { recipeId: '9', step: 'CAT' as 'CAT' | 'UON', qty: 5, workerId: 'w1' };
+    const stored = {
+      id: 2n,
+      productionInvoiceId: null,
+      warehouseId: 70n,
+      recipeId: 9n,
+      step: 'CAT',
+      qty: 5,
+      reportedAt: new Date(),
+      reportedById: 'tk',
+      workerId: 'w1',
+    };
+
+    beforeEach(() => {
+      prisma.materialYieldStepBatch.findUnique.mockResolvedValue(stored);
+    });
+
+    it('đúng người, đúng nội dung -> trả lại kết quả cũ', async () => {
+      const r = await service.recordSharedPoolStepBatch(dto, 'tk', null, 'k2');
+      expect(r.id).toBe('2');
+    });
+
+    it('khác công nhân -> 422', async () => {
+      await expect(
+        service.recordSharedPoolStepBatch({ ...dto, workerId: 'w2' }, 'tk', null, 'k2'),
+      ).rejects.toThrow(KEY_REUSED);
+    });
+
+    it('khác số lượng / công thức / công đoạn / người nhập -> 422', async () => {
+      await expect(
+        service.recordSharedPoolStepBatch({ ...dto, qty: 6 }, 'tk', null, 'k2'),
+      ).rejects.toThrow(KEY_REUSED);
+      await expect(
+        service.recordSharedPoolStepBatch({ ...dto, recipeId: '10' }, 'tk', null, 'k2'),
+      ).rejects.toThrow(KEY_REUSED);
+      await expect(
+        service.recordSharedPoolStepBatch({ ...dto, step: 'UON' }, 'tk', null, 'k2'),
+      ).rejects.toThrow(KEY_REUSED);
+      await expect(service.recordSharedPoolStepBatch(dto, 'tk2', null, 'k2')).rejects.toThrow(
+        KEY_REUSED,
+      );
+    });
+
+    it('khoá đã dùng cho dòng theo lệnh (không phải tồn chung) -> 422', async () => {
+      prisma.materialYieldStepBatch.findUnique.mockResolvedValue({
+        ...stored,
+        productionInvoiceId: 5n,
+        warehouseId: null,
+      });
+      await expect(service.recordSharedPoolStepBatch(dto, 'tk', null, 'k2')).rejects.toThrow(
+        KEY_REUSED,
+      );
+    });
+
+    it('đường cũ không gửi workerId: khác số vẫn trả kết quả cũ', async () => {
+      const r = await service.recordSharedPoolStepBatch(
+        { recipeId: '9', step: 'CAT', qty: 99 },
+        'tk',
+        null,
+        'k2',
+      );
+      expect(r.id).toBe('2');
+    });
   });
 
   describe('submitStep', () => {

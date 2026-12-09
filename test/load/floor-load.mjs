@@ -46,7 +46,7 @@ const NET = process.env.FACTORY_NET ?? '10.77';
 const PREFIX = process.env.LOAD_PREFIX ?? 'load';
 const QLSX_USER = process.env.QLSX_USER ?? 'qlsx';
 const QLSX_PASS = process.env.QLSX_PASS ?? 'demo1234';
-const PIN = '246810';
+const PIN = 'MatKhauThu246810'; // mật khẩu thử (>= 8 ký tự theo luật QLSX đặt mật khẩu)
 const W = Number(args.workers ?? 24);
 const ROUNDS = Number(args.rounds ?? 6);
 const DURATION_S = Number(args.duration ?? 60);
@@ -235,9 +235,15 @@ async function setup() {
 
   // công nhân thử: tạo (hoặc dùng lại) + tự đặt PIN, mỗi người một IP riêng
   const made = await pool(phones, 4, async (p) => {
-    const c = await Q('setup', 'mk-worker', 'POST', '/floor/workers', { body: { username: p.u, firstName: p.firstName, lastName: p.lastName, stage: p.stage } });
+    // Từ 09/12/2026 /auth/pin-setup luôn 403 (QLSX đặt mật khẩu): đặt mật khẩu ngay khi tạo; dùng lại (409) thì reset-pin.
+    // Công nhân Phôi / Hàn / Sơn cần xưởng (QLSX không gắn xưởng bắt buộc chọn): lấy xưởng của máy cắt có sẵn.
+    const c = await Q('setup', 'mk-worker', 'POST', '/floor/workers', { body: { username: p.u, firstName: p.firstName, lastName: p.lastName, stage: p.stage, password: PIN, ...(machines.cut.workshopId ? { workshopId: String(machines.cut.workshopId) } : {}) } });
     if (c.status !== 201 && c.status !== 409) die(`tạo ${p.u} -> ${c.status} ${JSON.stringify(c.json?.message)}`);
-    await call('setup', 'pin-setup', 'POST', '/auth/pin-setup', { ip: p.ip, body: { username: p.u, pin: PIN, confirmPin: PIN } });
+    if (c.status === 409) {
+      const list = (await Q('setup', 'workers', 'GET', '/floor/workers')).data ?? [];
+      const found = (Array.isArray(list) ? list : list.items ?? []).find((x) => x.username === p.u);
+      if (found) await Q('setup', 'reset-pin', 'POST', `/floor/workers/${found.id}/reset-pin`, { body: { password: PIN } });
+    }
     return c.status;
   });
   info(`${phones.length} công nhân thử (${made.filter((s) => s === 201).length} mới, ${made.filter((s) => s === 409).length} dùng lại): ${['PHOI', 'HAN', 'SON'].map((s) => `${s} ${byStage(s).length}`).join(' · ')}`);

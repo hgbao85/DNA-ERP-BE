@@ -771,7 +771,11 @@ describe('UB13 floor-scan.myOutput: kcs của lần báo (AC41, QA)', () => {
   });
 
   function buildOut(rows: unknown[]) {
-    const prisma = { floorReport: { findMany: jest.fn().mockResolvedValue(rows) } };
+    const prisma = {
+      floorReport: { findMany: jest.fn().mockResolvedValue(rows) },
+      pieceStepBatch: { findMany: jest.fn().mockResolvedValue([]) },
+      materialYieldStepBatch: { findMany: jest.fn().mockResolvedValue([]) },
+    };
     const service = new FloorScanService(
       prisma as unknown as PrismaServiceType,
       {} as unknown as SteelIssuesService,

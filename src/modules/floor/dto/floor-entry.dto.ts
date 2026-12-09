@@ -18,6 +18,13 @@ export class FloorEntryListQueryDto {
   stage!: (typeof STATS_ENTRY_STAGES)[number];
 }
 
+/** Query của `GET /floor/entry/workers/unassigned-count` (09/12/2026): chỉ tổ, không theo xưởng. */
+export class FloorEntryUnassignedQueryDto {
+  @ApiProperty({ enum: STATS_ENTRY_STAGES })
+  @IsIn(STATS_ENTRY_STAGES, { message: 'Chỉ chọn tổ Phôi, Hàn, Sơn' })
+  stage!: (typeof STATS_ENTRY_STAGES)[number];
+}
+
 export class FloorEntryRecentQueryDto extends FloorEntryListQueryDto {
   @ApiPropertyOptional({ description: 'Số dòng tối đa (mặc định 20, tối đa 100)' })
   @IsOptional()

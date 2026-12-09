@@ -246,6 +246,78 @@ describe('FloorReviewService.listOpen', () => {
     expect(cutWhere).toMatchObject({ isTeam: true, status: { in: ['AWAITING_QC', 'QC_PASSED'] } });
   });
 
+  it('V3: closedTeam mỗi loại chỉ lấy tối đa 60 mục MỚI NHẤT (đợt cắt / nhóm công đoạn phụ / lô mảnh), vẫn trong 30 ngày', async () => {
+    // Giả lập DB: tôn trọng orderBy + take của truy vấn (id càng lớn càng mới).
+    const honour =
+      (all: { id: bigint }[], key: string) =>
+      (a: {
+        where: { isTeam?: boolean };
+        orderBy?: Record<string, 'asc' | 'desc'>;
+        take?: number;
+      }) => {
+        if (!a.where.isTeam) return Promise.resolve([]);
+        const dir = a.orderBy?.[key] === 'desc' ? -1 : 1;
+        const sorted = [...all].sort((x, y) => dir * Number(x.id - y.id));
+        return Promise.resolve(a.take ? sorted.slice(0, a.take) : sorted);
+      };
+    const ids = Array.from({ length: 80 }, (_, i) => BigInt(i + 1));
+    prisma.cutBundle.findMany.mockImplementation(
+      honour(
+        ids.map((id) => ({
+          id,
+          status: 'AWAITING_QC',
+          steelIssue: { productionInvoice: pi },
+          floorReports: [],
+        })),
+        'createdAt',
+      ),
+    );
+    prisma.stepBundle.findMany.mockImplementation(
+      honour(
+        ids.map((id) => ({
+          id,
+          status: 'AWAITING_QC',
+          productionInvoiceId: 45n,
+          productionInvoice: pi,
+          batches: [],
+        })),
+        'submittedAt',
+      ),
+    );
+    prisma.productionBatch.findMany.mockImplementation(
+      honour(
+        ids.map((id) => ({
+          id,
+          stage: 'PHOI',
+          status: 'AWAITING_QC',
+          productionOrder: { productionInvoiceItem: { productionInvoice: pi } },
+          floorReports: [],
+        })),
+        'reportedAt',
+      ),
+    );
+
+    const r = await service.listOpen('PHOI');
+
+    for (const list of [
+      r.closedTeam.cutBundles.map((b) => b.cutBundleId),
+      r.closedTeam.stepBundles.map((b) => b.stepBundleId),
+      r.closedTeam.pieceBatches.map((b) => b.productionBatchId),
+    ]) {
+      expect(list).toHaveLength(60);
+      expect(list).toContain('80'); // mới nhất còn
+      expect(list).not.toContain('20'); // cũ nhất bị bỏ
+    }
+    const teamCall = (m: jest.Mock) =>
+      (m.mock.calls as { where: { isTeam?: boolean; createdAt?: { gte: Date } } }[][]).find(
+        (c) => c[0].where.isTeam,
+      )![0];
+    expect(teamCall(prisma.cutBundle.findMany)).toMatchObject({
+      orderBy: { createdAt: 'desc' },
+      take: 60,
+    });
+  });
+
   it('Gói 2: tổ Hàn - closedTeam chỉ có lô mảnh (không đụng đợt cắt / công đoạn phụ)', async () => {
     const r = await service.listOpen('HAN');
     expect(r.closedTeam.cutBundles).toEqual([]);

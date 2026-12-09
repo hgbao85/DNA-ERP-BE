@@ -10,6 +10,8 @@ import {
 } from './floor-entry.service';
 import type { FloorScanService } from './floor-scan.service';
 
+const MISSING_KEY_MESSAGE = 'Thiếu mã chống gửi trùng - tải lại trang rồi nhập lại';
+
 /** Gói 2 (08/12/2026): lối vào /floor/entry - quyền theo statsStages, xưởng bật, công nhân hợp lệ, nhập tay. */
 describe('FloorEntryService', () => {
   type UserRow = Record<string, unknown>;
@@ -39,7 +41,7 @@ describe('FloorEntryService', () => {
 
   let users: Map<string, UserRow>;
   let prisma: {
-    user: { findUnique: jest.Mock; findMany: jest.Mock };
+    user: { findUnique: jest.Mock; findMany: jest.Mock; count: jest.Mock };
     workshop: { findUnique: jest.Mock; findMany: jest.Mock; findFirst: jest.Mock };
     warehouse: { findUnique: jest.Mock };
     workstation: { findUnique: jest.Mock; findMany: jest.Mock };
@@ -83,6 +85,7 @@ describe('FloorEntryService', () => {
           Promise.resolve(users.get(where.id) ?? null),
         ),
         findMany: jest.fn().mockResolvedValue([]),
+        count: jest.fn().mockResolvedValue(0),
       },
       workshop: {
         findUnique: jest.fn(() => Promise.resolve(workshopRow)),
@@ -293,6 +296,34 @@ describe('FloorEntryService', () => {
     });
   });
 
+  describe('số công nhân chưa gắn xưởng (09/12)', () => {
+    it('đếm công nhân đang hoạt động của tổ, chưa gắn xưởng', async () => {
+      prisma.user.count.mockResolvedValue(4);
+      await expect(service.countUnassignedWorkers('tk', { stage: 'PHOI' })).resolves.toEqual({
+        count: 4,
+      });
+      expect(prisma.user.count).toHaveBeenCalledWith({
+        where: {
+          deletedAt: null,
+          isActive: true,
+          mfgRole: 'PHOI',
+          workshopId: null,
+          roles: { some: { role: { name: 'FLOOR_WORKER' } } },
+        },
+      });
+    });
+
+    it('sai tổ -> 403; tài khoản không phải thống kê -> 403; không đếm', async () => {
+      await expect(service.countUnassignedWorkers('tk', { stage: 'SON' })).rejects.toThrow(
+        new ForbiddenException('Tài khoản không được nhập cho tổ Sơn'),
+      );
+      await expect(service.countUnassignedWorkers('kho', { stage: 'PHOI' })).rejects.toThrow(
+        ForbiddenException,
+      );
+      expect(prisma.user.count).not.toHaveBeenCalled();
+    });
+  });
+
   describe('ngữ cảnh máy', () => {
     it('xưởng chưa bật -> 400 "Xưởng … chưa bật thống kê nhập thay"', async () => {
       workshopRow.statsEntryEnabled = false;
@@ -444,7 +475,7 @@ describe('FloorEntryService', () => {
           productionInvoiceId: null,
           workstation: { code: 'L1', name: 'Laser 1' },
           worker: { firstName: 'An', lastName: 'Nguyễn', username: 'cn1' },
-          reportedBy: { firstName: 'Linh', lastName: 'Phạm', username: 'tk' },
+          reportedBy: { firstName: 'A', lastName: 'Thống Kê', username: 'tk' },
           lines: [{ qty: 6, segmentSpec: { cutLengthMm: 500 }, piece: null }],
           cutBundle: { productionOrder: { mfgProduct: { factoryCode: 'SKU-1' } } },
           stepBatch: null,
@@ -457,7 +488,7 @@ describe('FloorEntryService', () => {
           floorReportId: '9',
           createdAt: new Date('2026-12-08T03:00:00Z'),
           workerName: 'Nguyễn An',
-          enteredByName: 'Phạm Linh',
+          enteredByName: 'Thống Kê A',
           workstationName: 'Laser 1',
           lsxCode: null,
           skuCode: 'SKU-1',
@@ -575,7 +606,39 @@ describe('FloorEntryService', () => {
     it('piece-step: thiếu Idempotency-Key -> 400', async () => {
       await expect(
         service.manualRecordPieceStep({ id: 'tk', warehouseScope: null }, '8', pieceDto, undefined),
-      ).rejects.toThrow('Header Idempotency-Key là bắt buộc');
+      ).rejects.toThrow(MISSING_KEY_MESSAGE);
+    });
+
+    it('Lưu đợt / chân nhôm / tồn chung: thiếu Idempotency-Key (hoặc chỉ khoảng trắng) -> 400, không ghi', async () => {
+      const u = { id: 'tk', warehouseScope: null };
+      for (const key of [undefined, '', '   ']) {
+        await expect(
+          service.manualRecordProductionBatch(
+            u,
+            '8',
+            { stage: 'PHOI', pieceId: '5', qty: 2, workerId: 'w1' } as never,
+            key,
+          ),
+        ).rejects.toThrow(new BadRequestException(MISSING_KEY_MESSAGE));
+        await expect(
+          service.manualRecordMaterialYieldStep(
+            u,
+            '7',
+            { recipeId: '9', workerId: 'w1' } as never,
+            key,
+          ),
+        ).rejects.toThrow(new BadRequestException(MISSING_KEY_MESSAGE));
+        await expect(
+          service.manualRecordSharedPool(
+            u,
+            { recipeId: '9', workshopId: '3', workerId: 'w1' } as never,
+            key,
+          ),
+        ).rejects.toThrow(new BadRequestException(MISSING_KEY_MESSAGE));
+      }
+      expect(batches.recordProductionBatch).not.toHaveBeenCalled();
+      expect(yieldSvc.recordStepBatch).not.toHaveBeenCalled();
+      expect(yieldSvc.recordSharedPoolStepBatch).not.toHaveBeenCalled();
     });
 
     it('Lưu đợt: chỉ stage PHOI; có actor ở tham số cuối (sau ctx)', async () => {
@@ -633,13 +696,13 @@ describe('FloorEntryService', () => {
       await service.manualRecordSharedPool(
         u,
         { recipeId: '9', workshopId: '3', workerId: 'w1' } as never,
-        undefined,
+        'k2',
       );
       expect(yieldSvc.recordSharedPoolStepBatch).toHaveBeenCalledWith(
         { recipeId: '9', workshopId: '3', workerId: 'w1' },
         'admin',
         null,
-        undefined,
+        'k2',
       );
       await expect(
         service.manualSubmitSharedPool({ id: 'son', warehouseScope: null }, {} as never),

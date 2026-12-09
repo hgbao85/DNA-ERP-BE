@@ -16,6 +16,7 @@ describe('FloorAdminService - công nhân chuyền kiểm / đóng gói gắn kh
     role: { findUnique: jest.Mock };
     user: { findUnique: jest.Mock; findFirst: jest.Mock; findMany: jest.Mock; create: jest.Mock };
     warehouse: { findUnique: jest.Mock; findMany: jest.Mock };
+    workshop: { findUnique: jest.Mock };
     $transaction: jest.Mock;
   };
   let service: FloorAdminService;
@@ -67,6 +68,7 @@ describe('FloorAdminService - công nhân chuyền kiểm / đóng gói gắn kh
         findUnique: jest.fn().mockResolvedValue(goodWh),
         findMany: jest.fn().mockResolvedValue([{ code: 'kho-tp-1', name: 'Kho TP 1' }]),
       },
+      workshop: { findUnique: jest.fn().mockResolvedValue({ id: 1n, isActive: true }) },
       $transaction: jest.fn((fn: (t: typeof tx) => unknown) => fn(tx)),
     };
     service = new FloorAdminService(
@@ -119,7 +121,12 @@ describe('FloorAdminService - công nhân chuyền kiểm / đóng gói gắn kh
   });
 
   it('Phôi / Hàn / Sơn: giữ kho phoi-son-han, không trả kho thành phẩm', async () => {
-    const w = await service.createWorker({ ...base, stage: 'PHOI', fgWarehouseCode: 'kho-tp-1' });
+    const w = await service.createWorker({
+      ...base,
+      stage: 'PHOI',
+      workshopId: '1',
+      fgWarehouseCode: 'kho-tp-1',
+    });
     expect(dataOf(prisma.user.create).warehouseScope).toBe(MFG_FLOOR_WAREHOUSE_SCOPE);
     expect(prisma.warehouse.findUnique).not.toHaveBeenCalled();
     expect(w.fgWarehouseCode).toBeNull();

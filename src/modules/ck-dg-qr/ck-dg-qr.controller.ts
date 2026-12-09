@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Headers, Param, Post, Query } from '@nestjs/common';
+import { Body, Controller, ForbiddenException, Get, Param, Post, Query } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { MfgRole, PermissionAction } from '../../generated/prisma/client';
 import { PERMISSION_MODULES } from '../../common/constants/permission-modules.constant';
@@ -14,9 +14,10 @@ import {
   GradeTransferCheckBatchDto,
   ListPackingReportsQueryDto,
   ListTransferCheckBatchesQueryDto,
-  ReportPackingDto,
-  ReportTransferCheckBatchDto,
 } from './dto/ck-dg-qr.dto';
+
+/** 09/12/2026: câu 403 của 2 route công nhân quét báo chuyền kiểm / đóng gói. */
+const WORKER_NO_SELF_REPORT = 'Công nhân không tự báo nữa - thủ kho thành phẩm nhập ở màn kho';
 
 const floor = (action: PermissionAction) => ({ module: PERMISSION_MODULES.FLOOR_REPORT, action });
 // Kho Thành phẩm: cùng quyền màn Chuyền kiểm / Đóng gói đang dùng (PRODUCTION_INVOICE VIEW để xem, UPDATE để ghi).
@@ -60,25 +61,18 @@ export class CkDgQrController {
   @Post('scan/:token/transfer-check')
   @RequirePermissions(floor(PermissionAction.CREATE))
   @RequireMfgRole(MfgRole.CHUYEN_KIEM)
-  reportTransferCheck(
-    @Param('token') token: string,
-    @Body() dto: ReportTransferCheckBatchDto,
-    @CurrentUser() user: AuthenticatedUser,
-    @Headers('idempotency-key') idempotencyKey: string | undefined,
-  ) {
-    return this.service.reportTransferCheck(token, user, dto, idempotencyKey);
+  reportTransferCheck(): never {
+    // 09/12/2026: công nhân không tự báo chuyền kiểm bằng quét nữa - thủ kho thành phẩm nhập ở màn kho. Chặn TRƯỚC khi đụng DB; giữ
+    // route để app cũ nhận câu rõ ràng. service.reportTransferCheck còn giữ cho test / đường nội bộ.
+    throw new ForbiddenException(WORKER_NO_SELF_REPORT);
   }
 
   @Post('scan/:token/packing')
   @RequirePermissions(floor(PermissionAction.CREATE))
   @RequireMfgRole(MfgRole.DONG_GOI)
-  reportPacking(
-    @Param('token') token: string,
-    @Body() dto: ReportPackingDto,
-    @CurrentUser() user: AuthenticatedUser,
-    @Headers('idempotency-key') idempotencyKey: string | undefined,
-  ) {
-    return this.service.reportPacking(token, user, dto, idempotencyKey);
+  reportPacking(): never {
+    // 09/12/2026: như reportTransferCheck - công nhân đóng gói không tự báo nữa.
+    throw new ForbiddenException(WORKER_NO_SELF_REPORT);
   }
 
   // ─── KCS chuyền kiểm ─────────────────────────────────────────────────────────────────────

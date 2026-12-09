@@ -70,6 +70,19 @@ export class CreateFloorWorkerDto {
   @IsString()
   @MaxLength(60)
   fgWarehouseCode?: string;
+
+  /**
+   * Xưởng của công nhân (09/12/2026). QLSX gắn xưởng: bỏ trống = xưởng của mình, gửi xưởng khác -> 403. QLSX / Admin không gắn xưởng:
+   * bắt buộc với tổ Phôi / Hàn / Sơn; Chuyền kiểm / Đóng gói / KCS chuyền kiểm tuỳ chọn.
+   */
+  @ApiPropertyOptional({
+    description:
+      'Id xưởng của công nhân - bắt buộc với tổ Phôi / Hàn / Sơn khi người tạo không gắn xưởng',
+  })
+  @IsOptional()
+  @IsString()
+  @Matches(/^[1-9]\d*$/, { message: 'Mã xưởng phải là số nguyên dương' })
+  workshopId?: string;
 }
 
 /** Body `POST /floor/workers/:id/reset-pin` - QLSX đặt mật khẩu mới cho công nhân. */
@@ -108,6 +121,13 @@ export class UpdateFloorWorkerDto {
   @IsString()
   @MaxLength(60)
   fgWarehouseCode?: string;
+
+  /** Đổi xưởng (09/12/2026): không gửi = giữ nguyên, null = bỏ xưởng (QLSX gắn xưởng không bỏ được). Đổi thật thì đăng xuất mọi máy. */
+  @ApiPropertyOptional({ nullable: true, type: String })
+  @IsOptional()
+  @IsString()
+  @Matches(/^[1-9]\d*$/, { message: 'Mã xưởng phải là số nguyên dương' })
+  workshopId?: string | null;
 
   /** Khoá/mở tài khoản (nghỉ việc, mất máy) - khoá thì thu hồi luôn phiên đăng nhập. */
   @ApiPropertyOptional()
