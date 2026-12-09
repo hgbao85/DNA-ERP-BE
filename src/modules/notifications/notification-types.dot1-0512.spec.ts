@@ -102,12 +102,15 @@ describe('E04: tên vật tư + đơn vị hiển thị trong tin nhận hàng /
     expect(msg).not.toContain('SAT-002');
   });
 
-  it('STEEL_ISSUE_TO_PHOI 07/12 (gộp xuất + nhận sắt): received -> "cắt được ngay", không bảo quét Khu nhận sắt; thiếu cờ giữ câu cũ', () => {
+  // 09/12/2026 (bỏ quét QR của công nhân): chưa nhận -> người thống kê xác nhận ở "Nhập sản lượng › Nhận sắt" (không còn tem Khu nhận sắt).
+  it('STEEL_ISSUE_TO_PHOI 07/12 (gộp xuất + nhận sắt): received -> "cắt được ngay", không bảo quét Khu nhận sắt; thiếu cờ -> thống kê nhận ở Nhận sắt', () => {
     const base = { piCode: 'PI-1', materialCode: 'SAT-001', barCount: 4 };
     const t = title('STEEL_ISSUE_TO_PHOI', { ...base, received: true });
     expect(t).toContain('cắt được ngay');
     expect(t).not.toContain('Khu nhận sắt');
-    expect(title('STEEL_ISSUE_TO_PHOI', base)).toContain('Khu nhận sắt');
+    const chuaNhan = title('STEEL_ISSUE_TO_PHOI', base);
+    expect(chuaNhan).toContain('Nhận sắt');
+    expect(chuaNhan).not.toContain('Khu nhận sắt');
   });
 });
 
