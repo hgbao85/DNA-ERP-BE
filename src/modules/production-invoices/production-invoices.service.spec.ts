@@ -114,7 +114,6 @@ describe('ProductionInvoicesService', () => {
     packagingRecord: { create: jest.Mock; aggregate: jest.Mock; groupBy: jest.Mock };
     auditLog: { create: jest.Mock };
     systemConfig: { findUniqueOrThrow: jest.Mock };
-    user: { findMany: jest.Mock };
     transferCheckKcsDefect: { groupBy: jest.Mock };
     $transaction: jest.Mock;
     $executeRaw: jest.Mock;
@@ -286,7 +285,7 @@ describe('ProductionInvoicesService', () => {
         aggregate: jest.fn().mockResolvedValue({ _sum: { qty: 100 } }),
       },
       warehouse: { findUnique: jest.fn() },
-      user: { findUnique: jest.fn(), findMany: jest.fn() },
+      user: { findUnique: jest.fn(), findMany: jest.fn().mockResolvedValue([]) },
       warehouseTransferPieceItem: {
         groupBy: jest.fn().mockResolvedValue([]),
         aggregate: jest.fn().mockResolvedValue({ _sum: { quantity: null } }),
@@ -303,7 +302,6 @@ describe('ProductionInvoicesService', () => {
           .fn()
           .mockResolvedValue({ solverMergeWindowDays: 3, solverMergeMaxSkus: 5, lsxPrefixes: [] }),
       },
-      user: { findMany: jest.fn().mockResolvedValue([]) },
       transferCheckKcsDefect: { groupBy: jest.fn().mockResolvedValue([]) },
       $transaction: jest.fn((cb: (tx: unknown) => unknown) => Promise.resolve(cb(prisma))),
       $executeRaw: jest.fn(),
