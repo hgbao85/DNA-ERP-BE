@@ -420,8 +420,13 @@ function build(world: World, kind: 'CUT' | 'STEP') {
     },
     productionBatch: { groupBy: jest.fn().mockResolvedValue([]) },
     steelIssue: {
-      // pickCutTargetIssue: 1 lần giao đã nhận (id 100), chưa có đợt cắt đang mở của người báo
-      findMany: jest.fn().mockResolvedValue([{ id: 100n, bundles: [] }]),
+      // pickCutTargetIssue: 1 lần giao đã nhận (id 100), chưa có đợt cắt đang mở của người báo.
+      // 09/12/2026: lô đã xuất chờ nhận (status ISSUED, cho receiveState) - không có.
+      findMany: jest.fn((args?: { where?: { status?: unknown } }) =>
+        Promise.resolve(
+          args?.where?.status === SteelIssueStatus.ISSUED ? [] : [{ id: 100n, bundles: [] }],
+        ),
+      ),
       groupBy: jest.fn().mockResolvedValue([{ materialId: MAT, _count: { _all: 1 } }]),
     },
     floorReport: {
