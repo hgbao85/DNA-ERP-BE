@@ -59,11 +59,13 @@ export interface FloorStatRow {
 
 /** "Đã làm" của 1 người theo loại việc (Gói 2) - không cộng lẫn đơn vị. */
 export interface DoneByKind {
-  kind: 'CUT' | 'STEP' | 'PIECE';
+  /** PIECE_STEP / MATERIAL_YIELD: lần NHẬP TAY mảnh theo công đoạn / vật tư ra (chân nhôm, pat, chốt) - không có phiếu báo sàn. */
+  kind: 'CUT' | 'STEP' | 'PIECE' | 'PIECE_STEP' | 'MATERIAL_YIELD';
   step: ProcessStep | null;
   stage: MfgStage | null;
   label: string;
-  unit: 'đoạn' | 'mảnh';
+  /** 'đoạn' | 'mảnh' hoặc đơn vị hiển thị của vật tư ra ('cái', 'kg'...). */
+  unit: string;
   qty: number;
 }
 
@@ -572,7 +574,62 @@ export class FloorStatsService {
           reversalOf: { select: kindSelect },
         },
       });
+      // V2 (sửa Gói 2): lần nhập tay mảnh theo công đoạn / vật tư ra có workerId = mình (không có FloorReport, không có lần huỷ).
+      const manualWhere = { workerId: userId, reportedAt: inRange };
+      const [pieceBatches, yieldBatches] = await Promise.all([
+        this.prisma.pieceStepBatch.findMany({
+          where: manualWhere,
+          select: {
+            pieceId: true,
+            step: true,
+            qty: true,
+            piece: { select: { name: true } },
+          },
+        }),
+        this.prisma.materialYieldStepBatch.findMany({
+          where: manualWhere,
+          select: {
+            recipeId: true,
+            step: true,
+            qty: true,
+            warehouseId: true,
+            recipe: { select: { outputMaterial: { select: { name: true, unit: true } } } },
+          },
+        }),
+      ]);
       const acc = new Map<string, DoneByKind>();
+      for (const b of pieceBatches) {
+        const key = `PIECE_STEP|${b.pieceId}|${b.step}`;
+        const cur = acc.get(key);
+        if (cur) cur.qty += b.qty;
+        else {
+          acc.set(key, {
+            kind: 'PIECE_STEP',
+            step: b.step,
+            stage: MfgStage.PHOI,
+            label: `${b.piece.name} · ${processStepLabel(b.step)}`,
+            unit: 'mảnh',
+            qty: b.qty,
+          });
+        }
+      }
+      for (const b of yieldBatches) {
+        const m = b.recipe.outputMaterial;
+        const pool = b.warehouseId != null;
+        const key = `MATERIAL_YIELD|${b.recipeId}|${pool ? 'pool' : 'pi'}|${b.step}`;
+        const cur = acc.get(key);
+        if (cur) cur.qty += b.qty;
+        else {
+          acc.set(key, {
+            kind: 'MATERIAL_YIELD',
+            step: b.step,
+            stage: MfgStage.PHOI,
+            label: `${m.name}${pool ? ' (tồn chung)' : ''} · ${processStepLabel(b.step)}`,
+            unit: m.unit,
+            qty: b.qty,
+          });
+        }
+      }
       for (const r of rows) {
         const step = r.stepBatch?.step ?? r.reversalOf?.stepBatch?.step ?? null;
         const stage = r.productionBatch?.stage ?? r.reversalOf?.productionBatch?.stage ?? null;

@@ -1,4 +1,13 @@
-import { Body, Controller, Get, HttpCode, HttpStatus, Ip, Post } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  ForbiddenException,
+  Get,
+  HttpCode,
+  HttpStatus,
+  Ip,
+  Post,
+} from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { Throttle } from '@nestjs/throttler';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
@@ -9,7 +18,6 @@ import { AuthService } from './auth.service';
 import { AuthTokensDto } from './dto/auth-tokens.dto';
 import { ChangePasswordDto } from './dto/change-password.dto';
 import { LoginDto } from './dto/login.dto';
-import { PinSetupDto } from './dto/pin-setup.dto';
 import { PinStatusDto } from './dto/pin-status.dto';
 import { RefreshTokenDto } from './dto/refresh-token.dto';
 import { SwitchWarehouseDto } from './dto/switch-warehouse.dto';
@@ -47,13 +55,14 @@ export class AuthController {
     return this.authService.pinStatus(dto.username, ip);
   }
 
-  // Công nhân đặt PIN lần đầu - cùng giới hạn chặt như /login.
+  // Luồng "công nhân tự đặt PIN lần đầu" đã bỏ (QLSX đặt mật khẩu): chặn TRƯỚC khi đụng DB (cũng không kiểm body, nên body sai vẫn nhận 403) - không đổi gì, không lộ tài khoản có tồn
+  // tại không. Vẫn giữ giới hạn chặt như /login. AuthService.pinSetup còn nguyên (spec cũ), chỉ route bị chặn.
   @Throttle({ default: { limit: 8, ttl: 60_000 }, perIp: { limit: 120, ttl: 60_000 } })
   @Public()
   @Post('pin-setup')
   @HttpCode(HttpStatus.OK)
-  pinSetup(@Body() dto: PinSetupDto, @Ip() ip: string): Promise<AuthTokensDto> {
-    return this.authService.pinSetup(dto, ip);
+  pinSetup(): Promise<AuthTokensDto> {
+    throw new ForbiddenException('Đặt PIN lần đầu đã bỏ - báo QLSX đặt mật khẩu');
   }
 
   @Public()

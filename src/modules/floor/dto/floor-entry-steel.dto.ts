@@ -15,6 +15,6 @@ export class FloorEntryReceiveSteelDto extends FloorEntrySteelQueryDto {
   @ApiPropertyOptional({ description: 'Số cây thực nhận; bỏ trống = đúng số kho đã xuất' })
   @IsOptional()
   @IsInt({ message: 'Số cây nhận phải là số nguyên' })
-  @Min(0, { message: 'Số cây nhận không được âm' })
+  @Min(1, { message: 'Số cây nhận phải từ 1' })
   receivedBarCount?: number;
 }

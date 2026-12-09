@@ -615,7 +615,7 @@ export class FloorScanService {
       },
     });
 
-    return rows.map((r) => {
+    const reportRows = rows.map((r) => {
       let piCode: string | null = null;
       let state: 'OPEN' | 'AWAITING_QC' | 'QC_DONE' | 'REMOVED' = 'REMOVED';
       let reviews: { failedQty: number; shortQty: number }[] = [];
@@ -693,6 +693,114 @@ export class FloorScanService {
         })),
       };
     });
+
+    // V2 (sửa Gói 2): pat / mảnh vật tư TP / chân nhôm / chốt / pat tồn chung NHẬP TAY không có FloorReport, chỉ có workerId trên lần
+    // nhập -> gộp thêm để công nhân thấy số đã nhập thay mình. Trạng thái KCS theo nhóm gửi KCS của lần nhập.
+    const bundleState = (b: { status: string } | null | undefined) =>
+      !b ? 'OPEN' : b.status === 'AWAITING_QC' ? 'AWAITING_QC' : 'QC_DONE';
+    const bundleKcs = (
+      state: string,
+      reviews: { failedQty: number; shortQty: number }[] | undefined,
+    ) =>
+      state === 'QC_DONE' && reviews && reviews.length > 0
+        ? {
+            failedQty: reviews.reduce((n, v) => n + v.failedQty, 0),
+            shortQty: reviews.reduce((n, v) => n + v.shortQty, 0),
+          }
+        : null;
+    const manualWhere = { workerId: userId, reportedAt: { gte: fromDate, lte: toDate } };
+    const bundleSelect = {
+      select: { status: true, qcReviews: { select: { failedQty: true, shortQty: true } } },
+    };
+    const [pieceBatches, yieldBatches] = await Promise.all([
+      this.prisma.pieceStepBatch.findMany({
+        where: manualWhere,
+        orderBy: { reportedAt: 'desc' },
+        take: 500,
+        include: {
+          piece: { select: { code: true, name: true } },
+          reportedBy: { select: { firstName: true, lastName: true, username: true } },
+          pieceStepBundle: bundleSelect,
+          productionOrder: {
+            select: {
+              productionInvoiceItem: { select: { productionInvoice: { select: { code: true } } } },
+            },
+          },
+        },
+      }),
+      this.prisma.materialYieldStepBatch.findMany({
+        where: manualWhere,
+        orderBy: { reportedAt: 'desc' },
+        take: 500,
+        include: {
+          reportedBy: { select: { firstName: true, lastName: true, username: true } },
+          materialYieldStepBundle: bundleSelect,
+          productionInvoice: { select: { code: true } },
+          recipe: {
+            select: { outputMaterial: { select: { code: true, name: true, unit: true } } },
+          },
+        },
+      }),
+    ]);
+    const pieceRows = pieceBatches.map((b) => {
+      const state = bundleState(b.pieceStepBundle);
+      return {
+        id: `PSB:${b.id.toString()}`,
+        kind: 'PIECE_STEP' as const,
+        createdAt: b.reportedAt,
+        piCode: b.productionOrder.productionInvoiceItem.productionInvoice?.code ?? null,
+        step: b.step,
+        workstation: null,
+        state,
+        kcs: bundleKcs(state, b.pieceStepBundle?.qcReviews),
+        batchKey: b.pieceStepBundleId != null ? `PSBUNDLE:${b.pieceStepBundleId.toString()}` : null,
+        enteredByName: fullName(b.reportedBy),
+        enteredById: b.reportedById,
+        isTeam: false,
+        reversed: null,
+        lines: [
+          {
+            qty: b.qty,
+            segment: null,
+            piece: { code: b.piece.code, name: b.piece.name },
+          },
+        ],
+      };
+    });
+    const yieldRows = yieldBatches.map((b) => {
+      const state = bundleState(b.materialYieldStepBundle);
+      const m = b.recipe.outputMaterial;
+      return {
+        id: `MYB:${b.id.toString()}`,
+        kind: 'MATERIAL_YIELD' as const,
+        createdAt: b.reportedAt,
+        piCode: b.productionInvoice?.code ?? null,
+        step: b.step,
+        workstation: null,
+        state,
+        kcs: bundleKcs(state, b.materialYieldStepBundle?.qcReviews),
+        batchKey:
+          b.materialYieldStepBundleId != null
+            ? `MYBUNDLE:${b.materialYieldStepBundleId.toString()}`
+            : null,
+        enteredByName: fullName(b.reportedBy),
+        enteredById: b.reportedById,
+        isTeam: false,
+        reversed: null,
+        lines: [
+          {
+            qty: b.qty,
+            segment: null,
+            piece: null,
+            material: { code: m.code, name: m.name, unit: m.unit },
+          },
+        ],
+        ...(b.warehouseId != null ? { pool: 'TON_CHUNG' as const } : {}),
+      };
+    });
+    return [...reportRows, ...pieceRows, ...yieldRows]
+      .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())
+      .slice(0, 500);
   }
 
   /**
@@ -1095,6 +1203,25 @@ export class FloorScanService {
       _count: { _all: true },
     });
     const receivedSet = new Set(received.map((r) => r.materialId.toString()));
+    // 09/12/2026: lô kho đã xuất mà chưa ai nhận, theo loại sắt - FE phân biệt "kho chưa xuất" (báo thủ kho) với "đã xuất, chờ nhận"
+    // (nút Nhận ngay). Từ 07/12 có chữ ký là đã nhận nên thường rỗng, chỉ còn lô cũ.
+    const toReceive = await this.prisma.steelIssue.findMany({
+      where: { productionInvoiceId: piId, status: SteelIssueStatus.ISSUED },
+      orderBy: { issuedAt: 'asc' },
+      select: { id: true, materialId: true },
+    });
+    const toReceiveByMaterial = new Map<string, string[]>();
+    for (const r of toReceive) {
+      const key = r.materialId.toString();
+      toReceiveByMaterial.set(key, [...(toReceiveByMaterial.get(key) ?? []), r.id.toString()]);
+    }
+    // Chưa nhận mà cũng chưa có lô nào chờ nhận = kho chưa xuất loại sắt này cho lệnh.
+    const receiveStateOf = (materialId: string): 'NOT_ISSUED' | 'TO_RECEIVE' | 'RECEIVED' =>
+      receivedSet.has(materialId)
+        ? 'RECEIVED'
+        : toReceiveByMaterial.has(materialId)
+          ? 'TO_RECEIVE'
+          : 'NOT_ISSUED';
     return {
       ...base,
       materials: progress.map((m) => ({
@@ -1102,6 +1229,8 @@ export class FloorScanService {
         materialCode: m.materialCode,
         materialName: m.materialName,
         hasReceivedSteel: receivedSet.has(m.materialId),
+        receiveState: receiveStateOf(m.materialId),
+        toReceiveIssueIds: toReceiveByMaterial.get(m.materialId) ?? [],
         segments: m.segments.map((s) => ({
           segmentSpecId: s.segmentSpecId,
           cutLengthMm: s.cutLengthMm,

@@ -9,7 +9,7 @@ import type { ViTriKhoService } from '../vi-tri-kho/vi-tri-kho.service';
 import { assertManualCkDgAllowed } from './ck-dg-qr.config';
 import { CkDgQrService } from './ck-dg-qr.service';
 
-/** Đợt 2 lượt 3 (28/11/2026): câu 10 KCS chuyền kiểm tự thêm nguyên nhân lỗi; câu 12 bật QR thì khoá nhập tay. */
+/** Đợt 2 lượt 3 (28/11/2026): câu 10 KCS chuyền kiểm tự thêm nguyên nhân lỗi; câu 12 (đã bỏ 09/12: bật QR không khoá nhập tay nữa). */
 describe('Chuyền kiểm QR - lượt 3', () => {
   const prev = process.env.CK_DG_QR_ENABLED;
   afterEach(() => {
@@ -77,10 +77,10 @@ describe('Chuyền kiểm QR - lượt 3', () => {
       delete process.env.CK_DG_QR_ENABLED;
       expect(() => assertManualCkDgAllowed('chuyền kiểm')).not.toThrow();
     });
-    it('bật QR -> chặn nhập tay chuyền kiểm và đóng gói', () => {
+    it('09/12: bật QR vẫn cho thủ kho nhập tay chuyền kiểm và đóng gói (công nhân không còn quét báo)', () => {
       process.env.CK_DG_QR_ENABLED = 'true';
-      expect(() => assertManualCkDgAllowed('chuyền kiểm')).toThrow(/không nhập tay chuyền kiểm/);
-      expect(() => assertManualCkDgAllowed('đóng gói')).toThrow(/không nhập tay đóng gói/);
+      expect(() => assertManualCkDgAllowed('chuyền kiểm')).not.toThrow();
+      expect(() => assertManualCkDgAllowed('đóng gói')).not.toThrow();
     });
   });
 });

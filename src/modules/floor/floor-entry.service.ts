@@ -30,6 +30,7 @@ import type {
   FloorEntryListQueryDto,
   FloorEntryRecentQueryDto,
   FloorEntryReportDto,
+  FloorEntryUnassignedQueryDto,
 } from './dto/floor-entry.dto';
 import type {
   FloorEntryReceiveSteelDto,
@@ -246,6 +247,26 @@ export class FloorEntryService {
           a.username.localeCompare(b.username),
       )
       .map(({ id, fullName, username }) => ({ id, fullName, username }));
+  }
+
+  /**
+   * 09/12/2026: số công nhân đang hoạt động của tổ mà CHƯA gắn xưởng - màn Nhập sản lượng dùng để nhắc "báo QLSX gắn xưởng" khi
+   * danh sách công nhân trống (listWorkers ẩn người chưa gắn xưởng).
+   */
+  async countUnassignedWorkers(userId: string, query: FloorEntryUnassignedQueryDto) {
+    const access = await this.loadAccess(userId);
+    const stage = query.stage as MfgStage;
+    this.assertStage(access, stage);
+    const count = await this.prisma.user.count({
+      where: {
+        deletedAt: null,
+        isActive: true,
+        mfgRole: stage as MfgRole,
+        workshopId: null,
+        roles: { some: { role: { name: BUSINESS_ROLES.FLOOR_WORKER } } },
+      },
+    });
+    return { count };
   }
 
   // ─── Nhận sắt (thay tem "Khu nhận sắt") ──────────────────────────────────────
@@ -481,7 +502,9 @@ export class FloorEntryService {
   }
 
   private requireKey(key: string | undefined): string {
-    if (!key?.trim()) throw new BadRequestException('Header Idempotency-Key là bắt buộc');
+    if (!key?.trim()) {
+      throw new BadRequestException('Thiếu mã chống gửi trùng - tải lại trang rồi nhập lại');
+    }
     return key.trim();
   }
 
@@ -557,6 +580,7 @@ export class FloorEntryService {
     key: string | undefined,
   ) {
     const access = await this.assertPhoiAccess(user.id);
+    const idem = this.requireKey(key);
     this.assertPhoiStage(dto.stage);
     await this.guardOrder(access, orderId);
     this.requireWorker(dto.workerId);
@@ -566,7 +590,7 @@ export class FloorEntryService {
       dto,
       user.id,
       null,
-      key?.trim() || undefined,
+      idem,
       undefined,
       actor,
     );
@@ -618,9 +642,10 @@ export class FloorEntryService {
     key: string | undefined,
   ) {
     const access = await this.assertPhoiAccess(user.id);
+    const idem = this.requireKey(key);
     await this.guardInvoice(access, piId);
     this.requireWorker(dto.workerId);
-    return this.yieldProduction.recordStepBatch(piId, dto, user.id, null, key?.trim() || undefined);
+    return this.yieldProduction.recordStepBatch(piId, dto, user.id, null, idem);
   }
 
   async manualSubmitMaterialYieldStep(
@@ -639,14 +664,10 @@ export class FloorEntryService {
     key: string | undefined,
   ) {
     const access = await this.assertPhoiAccess(user.id);
+    const idem = this.requireKey(key);
     await this.guardSharedPool(access, dto.workshopId);
     this.requireWorker(dto.workerId);
-    return this.yieldProduction.recordSharedPoolStepBatch(
-      dto,
-      user.id,
-      null,
-      key?.trim() || undefined,
-    );
+    return this.yieldProduction.recordSharedPoolStepBatch(dto, user.id, null, idem);
   }
 
   async manualSubmitSharedPool(user: FloorEntryUser, dto: SubmitSharedPoolStepDto) {

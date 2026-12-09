@@ -93,6 +93,8 @@ describe('UB2 FloorScanService Gói 2: chặn công nhân, my-mode, my-output, l
     steelIssue: { findMany: jest.Mock; groupBy: jest.Mock; findUnique: jest.Mock };
     productionInvoiceItem: { findMany: jest.Mock };
     floorReport: { findMany: jest.Mock; findUnique: jest.Mock };
+    pieceStepBatch: { findMany: jest.Mock };
+    materialYieldStepBatch: { findMany: jest.Mock };
     bomPiece: { findMany: jest.Mock };
   };
   let steelIssues: {
@@ -171,13 +173,15 @@ describe('UB2 FloorScanService Gói 2: chặn công nhân, my-mode, my-output, l
       },
       productionBatch: { groupBy: jest.fn().mockResolvedValue([]) },
       steelIssue: {
-        findMany: jest.fn(),
+        findMany: jest.fn().mockResolvedValue([]),
         groupBy: jest.fn().mockResolvedValue([]),
         findUnique: jest.fn().mockResolvedValue({ productionInvoiceId: 45n }),
       },
       productionInvoiceItem: {
         findMany: jest.fn().mockResolvedValue([{ productionInvoiceId: 45n, workshopId: 1n }]),
       },
+      pieceStepBatch: { findMany: jest.fn().mockResolvedValue([]) },
+      materialYieldStepBatch: { findMany: jest.fn().mockResolvedValue([]) },
       floorReport: {
         findMany: jest.fn().mockResolvedValue([]),
         findUnique: jest

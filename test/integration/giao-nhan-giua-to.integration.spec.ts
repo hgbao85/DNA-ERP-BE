@@ -394,7 +394,7 @@ describe('Giao nhận giữa tổ (integration, real Postgres)', () => {
       await cut(world, issueId, 2);
       const e = await err(cut(world, issueId, 1));
       expect(e).toBeInstanceOf(BadRequestException);
-      expect(msg(e)).toContain('vượt 2% sắt đã nhận');
+      expect(msg(e)).toContain('đã báo cắt hết phần được phép (theo sắt đã nhận)');
       await handover.createOverride(
         {
           productionInvoiceId: world.piId.toString(),

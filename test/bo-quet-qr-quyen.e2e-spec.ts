@@ -494,10 +494,11 @@ describe('Bỏ quét QR: mật khẩu công nhân, nhận sắt, công tắc xư
       });
     });
 
-    it('AC53: số cây không hợp lệ (âm, lẻ, chữ) -> 400 câu Việt, không đổi dữ liệu; 0 BE vẫn nhận (FE chặn bằng câu riêng)', async () => {
+    it('AC53: số cây không hợp lệ (0, âm, lẻ, chữ) -> 400 câu Việt, không đổi dữ liệu; bỏ trống = nhận đủ', async () => {
       const lot = await newLot(wsPA, 10);
       const cases: Array<[unknown, string]> = [
-        [-1, 'Số cây nhận không được âm'],
+        [0, 'Số cây nhận phải từ 1'],
+        [-1, 'Số cây nhận phải từ 1'],
         [2.5, 'Số cây nhận phải là số nguyên'],
         ['abc', 'Số cây nhận phải là số nguyên'],
       ];
@@ -507,8 +508,20 @@ describe('Bỏ quét QR: mật khẩu công nhân, nhận sắt, công tắc xư
         expect(messageOf(res)).toContain(text);
       }
       expect((await statusOf(lot)).status).toBe(SteelIssueStatus.ISSUED);
-      ok(await receive('tkPh', lot, wsPA, { receivedBarCount: 0 }), 201);
-      expect((await statusOf(lot)).receivedBarCount).toBe(0);
+      ok(await receive('tkPh', lot, wsPA, {}), 201);
+      expect((await statusOf(lot)).status).toBe(SteelIssueStatus.RECEIVED);
+    });
+
+    it('T1: POST /auth/pin-setup luôn 403 câu Việt, không kiểm body', async () => {
+      const res = await c.call('admin', 'post', '/auth/pin-setup', {
+        username: 'khong-ton-tai',
+        pin: '1234',
+        confirmPin: '1234',
+      });
+      expect(res.status).toBe(403);
+      expect(messageOf(res)).toContain('Đặt PIN lần đầu đã bỏ - báo QLSX đặt mật khẩu');
+      const empty = await c.call('admin', 'post', '/auth/pin-setup', {});
+      expect(empty.status).toBe(403);
     });
 
     it('R2: nhận sắt qua tem "Khu nhận sắt" thật (đường công nhân) -> 403 đúng câu, lô vẫn chờ nhận, kể cả tài khoản tổ Phôi cũ', async () => {

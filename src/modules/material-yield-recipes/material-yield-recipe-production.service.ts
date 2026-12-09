@@ -25,6 +25,7 @@ import {
   assertPiHasActiveFloor,
   assertPiHasActiveFloorLocked,
 } from '../../common/utils/floor-gate.util';
+import { StatsEntryKeyReusedException } from '../../common/utils/floor-report.util';
 import { parseBigIntId } from '../../common/utils/parse-bigint-id.util';
 import { paginate } from '../../common/utils/paginate.util';
 import { PRISMA_SERVICE, PrismaServiceType, PrismaTx } from '../../prisma/prisma.service';
@@ -118,7 +119,12 @@ export class MaterialYieldRecipeProductionService {
       const existing = await this.prisma.materialYieldStepBatch.findUnique({
         where: { idempotencyKey },
       });
-      if (existing) return this.toBatchResponseDto(existing);
+      if (existing) {
+        this.assertStatsReplayMatches(existing, reportedById, dto, {
+          productionInvoiceId: parseBigIntId(productionInvoiceId),
+        });
+        return this.toBatchResponseDto(existing);
+      }
     }
 
     const piId = parseBigIntId(productionInvoiceId);
@@ -371,7 +377,10 @@ export class MaterialYieldRecipeProductionService {
       const existing = await this.prisma.materialYieldStepBatch.findUnique({
         where: { idempotencyKey },
       });
-      if (existing) return this.toBatchResponseDto(existing);
+      if (existing) {
+        this.assertStatsReplayMatches(existing, reportedById, dto, { productionInvoiceId: null });
+        return this.toBatchResponseDto(existing);
+      }
     }
 
     const recipe = await this.loadSharedRecipeForStep(dto.recipeId, dto.step);
@@ -732,6 +741,40 @@ export class MaterialYieldRecipeProductionService {
    * Gói 2: người làm của 1 lần báo chân nhôm / chốt / pat. Xưởng tắt (hoặc chưa tra được xưởng): người làm = người nhập như hôm nay
    * (`workerId` gửi lên bị bỏ qua). Xưởng bật: bắt buộc chọn công nhân, đúng tổ Phôi + đúng xưởng.
    */
+  /**
+   * T4 (09/12/2026): gửi lại cùng Idempotency-Key từ đường nhập thay (body có `workerId`) mà khoá đã dùng cho người nhập / người làm /
+   * nội dung khác -> 422 (không trả kết quả của lần khác). Đường cũ (không có `workerId`) giữ nguyên: trả kết quả cũ. Xưởng tắt lúc ghi
+   * thì người làm đã lưu = người nhập (workerId bị bỏ qua) nên không so người làm. Tồn chung không so kho (xưởng suy ra từ tài khoản).
+   */
+  private assertStatsReplayMatches(
+    existing: {
+      productionInvoiceId: bigint | null;
+      recipeId: bigint;
+      step: string;
+      qty: number;
+      reportedById: string;
+      workerId: string | null;
+    },
+    reportedById: string,
+    dto: { recipeId: string; step: string; qty: number; workerId?: string },
+    scope: { productionInvoiceId: bigint | null },
+  ): void {
+    if (!dto.workerId) return;
+    const storedWorker = existing.workerId ?? existing.reportedById;
+    const workerMatches =
+      storedWorker === dto.workerId || existing.workerId === existing.reportedById;
+    if (
+      existing.reportedById !== reportedById ||
+      !workerMatches ||
+      existing.productionInvoiceId !== scope.productionInvoiceId ||
+      existing.recipeId !== parseBigIntId(dto.recipeId) ||
+      existing.step !== dto.step ||
+      existing.qty !== dto.qty
+    ) {
+      throw new StatsEntryKeyReusedException();
+    }
+  }
+
   private async resolveWorkerId(
     workshopId: bigint | null,
     requested: string | undefined,

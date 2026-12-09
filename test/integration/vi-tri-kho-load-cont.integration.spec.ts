@@ -23,10 +23,12 @@ import {
   P1Harness,
   P1World,
   createHarness,
+  ensureRoleRow,
   expectNoServerFault,
   lockSql,
   msg,
   oneWinner,
+  purgeRoleRows,
   raceWith,
 } from './p1-kcs.fixture';
 
@@ -318,8 +320,10 @@ describe('Vị trí kho Thành phẩm + load cont (integration, real Postgres)',
 
     // Lượt 6 (Nhân chốt 30/11/2026 câu 16): xuất THIẾU -> thông báo BOOKING_SHIPPED tới cả nhóm Sales + KHSX (không chỉ người tạo).
     const roleUsers: string[] = [];
+    const createdRoleIds: string[] = [];
     for (const name of ['SALES_STAFF', 'PRODUCTION_PLANNER']) {
-      const role = await h.prisma.role.upsert({ where: { name }, update: {}, create: { name } });
+      const role = await ensureRoleRow(h.prisma, name);
+      if (role.created) createdRoleIds.push(role.id);
       const u = await h.prisma.user.create({
         data: {
           username: w.code(`u-${name}`).toLowerCase(),
@@ -355,6 +359,7 @@ describe('Vị trí kho Thành phẩm + load cont (integration, real Postgres)',
     } finally {
       await h.prisma.notificationRecipient.deleteMany({ where: { userId: { in: roleUsers } } });
       await h.prisma.user.deleteMany({ where: { id: { in: roleUsers } } });
+      await purgeRoleRows(h.prisma, createdRoleIds);
     }
     expect(
       msg(
