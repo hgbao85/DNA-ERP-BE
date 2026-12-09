@@ -2306,7 +2306,7 @@ export class CuttingProposalsService implements OnApplicationBootstrap {
     const reason = await this.preSolvedStockShortReason(cuttingProposalId, invoiceId, workshopId);
     if (reason) {
       throw new ConflictException(
-        `Tồn kho đã thay đổi từ lúc tính cắt nháp - ${reason}. Từ chối lệnh này để QLSX tính lại nháp với tồn mới.`,
+        `Tồn kho đã thay đổi từ lúc tính cắt nháp - ${reason}. Lệnh chưa gửi Sếp: KHSX bấm "Trả lệnh về" ở Lệnh sản xuất; lệnh đang chờ Sếp: Sếp từ chối. Sau đó QLSX tính lại nháp với tồn mới.`,
       );
     }
   }

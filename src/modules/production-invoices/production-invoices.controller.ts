@@ -209,6 +209,19 @@ export class ProductionInvoicesController {
     );
   }
 
+  /** Luồng mới 08/12/2026: KHSX trả lệnh CHƯA gửi Sếp về "Tối ưu cắt sắt" (thay QLSX từ chối ở luồng cũ).
+   *  Xem ProductionInvoicesService.returnUnsentByPlanner(). */
+  @Post(':id/khsx-return')
+  @RequirePermissions(UPDATE)
+  @RequireRole(BUSINESS_ROLES.PRODUCTION_PLANNER)
+  returnUnsentByPlanner(
+    @Param('id') id: string,
+    @Body() dto: RejectItemDto,
+    @CurrentUser('id') userId: string,
+  ) {
+    return this.productionInvoicesService.returnUnsentByPlanner(id, dto.reason, userId);
+  }
+
   // ─── QLSX (mfgRole = PRODUCTION_MANAGER) ────────────────────────────────────
 
   @Post(':id/items/:itemId/send-to-boss')

@@ -1979,6 +1979,80 @@ describe('ProductionInvoicesService', () => {
     });
   });
 
+  describe('Luồng mới 08/12/2026: returnUnsentByPlanner (KHSX trả lệnh chưa gửi Sếp về)', () => {
+    it('SKU chưa gửi / bị trả lại / kẹt chờ QLSX -> về "chưa gom" kèm lý do, gỡ phương án, xoá lệnh, đóng tin chờ QLSX', async () => {
+      prisma.productionInvoice.findUnique.mockResolvedValue(
+        pi({
+          items: [
+            piItem({ id: 20n, prodApprovalStatus: null }),
+            piItem({ id: 21n, prodApprovalStatus: 'REJECTED' }),
+            piItem({ id: 22n, prodApprovalStatus: 'WAITING_QLSX' }),
+          ],
+        }),
+      );
+      prisma.productionInvoiceItem.updateMany.mockResolvedValue({ count: 3 });
+      prisma.productionInvoiceItem.count.mockResolvedValue(0);
+
+      const result = await service.returnUnsentByPlanner('7', 'Tồn đổi', 'user-khsx');
+
+      expect(prisma.productionInvoiceItem.updateMany).toHaveBeenCalledWith({
+        where: {
+          productionInvoiceId: 7n,
+          OR: [
+            { id: 20n, prodApprovalStatus: null },
+            { id: 21n, prodApprovalStatus: 'REJECTED' },
+            { id: 22n, prodApprovalStatus: 'WAITING_QLSX' },
+          ],
+        },
+        data: expect.objectContaining({
+          productionInvoiceId: null,
+          prodApprovalStatus: 'REJECTED',
+          rejectReason: 'Tồn đổi',
+          decidedById: 'user-khsx',
+        }) as unknown,
+      });
+      expect(cuttingProposalsService.releaseForInvoice).toHaveBeenCalledWith(prisma, 7n);
+      expect(prisma.productionInvoice.delete).toHaveBeenCalledWith({ where: { id: 7n } });
+      expect(notificationsService.resolve).toHaveBeenCalledWith(
+        expect.objectContaining({ entityId: '7', types: ['PI_SENT_TO_QLSX'] }),
+      );
+      expect(result.movedItemIds).toEqual(['20', '21', '22']);
+    });
+
+    it('CHẶN khi lệnh có SKU đã gửi Sếp / đã duyệt - không ghi gì', async () => {
+      prisma.productionInvoice.findUnique.mockResolvedValue(
+        pi({
+          items: [
+            piItem({ id: 20n, prodApprovalStatus: null }),
+            piItem({ id: 21n, prodApprovalStatus: 'WAITING_BOSS' }),
+          ],
+        }),
+      );
+      await expect(service.returnUnsentByPlanner('7', 'lý do', 'user-khsx')).rejects.toThrow(
+        /đã gửi Sếp hoặc đã duyệt/,
+      );
+      expect(prisma.productionInvoiceItem.updateMany).not.toHaveBeenCalled();
+      expect(prisma.productionInvoice.delete).not.toHaveBeenCalled();
+    });
+
+    it('CHẶN (409, rollback) khi 1 yêu cầu khác vừa đổi trạng thái 1 SKU', async () => {
+      prisma.productionInvoice.findUnique.mockResolvedValue(
+        pi({
+          items: [
+            piItem({ id: 20n, prodApprovalStatus: null }),
+            piItem({ id: 21n, prodApprovalStatus: null }),
+          ],
+        }),
+      );
+      prisma.productionInvoiceItem.updateMany.mockResolvedValue({ count: 1 });
+      prisma.productionInvoiceItem.count.mockResolvedValue(1);
+      await expect(service.returnUnsentByPlanner('7', 'lý do', 'user-khsx')).rejects.toThrow(
+        ConflictException,
+      );
+      expect(prisma.productionInvoice.delete).not.toHaveBeenCalled();
+    });
+  });
+
   describe('sendItemToBoss', () => {
     it('Tính cắt nháp câu 4 (07/12/2026): phương án nháp còn DRAFT mà tồn đã đổi -> chặn, KHÔNG chuyển WAITING_BOSS; kiểm theo xưởng QLSX chọn', async () => {
       prisma.productionInvoice.findUnique.mockResolvedValue(pi());

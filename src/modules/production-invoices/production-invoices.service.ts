@@ -2482,6 +2482,72 @@ export class ProductionInvoicesService implements OnModuleInit {
   }
 
   /**
+   * Luồng mới 08/12/2026: KHSX trả lệnh CHƯA tới Sếp về "Tối ưu cắt sắt" - thay QLSX từ chối ở luồng cũ (bỏ bước QLSX thì lệnh
+   * KHSX tạo mà phương án tính trước không còn đúng, VD tồn đổi làm gửi Sếp bị chặn, không còn ai gỡ được). Mọi SKU của lệnh phải
+   * chưa tới Sếp (chưa gửi / bị trả lại / kẹt Chờ QLSX từ luồng cũ); SKU rời lệnh về "chưa gom" kèm lý do, phương án cắt gỡ khỏi
+   * lệnh (SUPERSEDED), lệnh bị xoá - cùng cách rejectBatchByQlsx(). Lệnh đang chờ Sếp thì để Sếp từ chối.
+   */
+  async returnUnsentByPlanner(
+    piId: string,
+    reason: string,
+    actorUserId: string,
+  ): Promise<{ movedItemIds: string[] }> {
+    const pi = await this.findOneOrThrow(piId);
+    if (pi.items.length === 0) {
+      throw new ConflictException(`${pi.code} không còn SKU nào`);
+    }
+    const returnable: (ProdApprovalStatus | null)[] = [
+      null,
+      ProdApprovalStatus.REJECTED,
+      ProdApprovalStatus.WAITING_QLSX,
+    ];
+    const blocked = pi.items.filter((it) => !returnable.includes(it.prodApprovalStatus));
+    if (blocked.length > 0) {
+      throw new ConflictException(
+        `Lệnh ${lenhDisplayCode(pi, pi.items)} có SKU đã gửi Sếp hoặc đã duyệt (${blocked
+          .map((it) => it.mfgProduct.factoryCode)
+          .join(', ')}) - không trả về được; lệnh đang chờ Sếp thì để Sếp từ chối`,
+      );
+    }
+    const decidedAt = new Date();
+    const data = {
+      productionInvoiceId: null,
+      prodApprovalStatus: ProdApprovalStatus.REJECTED,
+      rejectReason: reason,
+      decidedAt,
+      decidedById: actorUserId,
+    };
+    await this.prisma.$transaction(async (tx) => {
+      // Lọc kèm trạng thái lúc đọc + so count (cùng idiom rejectBatchByQlsx): 1 yêu cầu khác vừa gửi Sếp 1 SKU thì không kéo nhầm ra.
+      const { count } = await tx.productionInvoiceItem.updateMany({
+        where: {
+          productionInvoiceId: pi.id,
+          OR: pi.items.map((it) => ({ id: it.id, prodApprovalStatus: it.prodApprovalStatus })),
+        },
+        data,
+      });
+      const remaining = await tx.productionInvoiceItem.count({
+        where: { productionInvoiceId: pi.id },
+      });
+      if (count !== pi.items.length || remaining > 0) {
+        throw new ConflictException(
+          `${pi.code} vừa bị 1 yêu cầu khác thay đổi trong lúc KHSX trả lệnh về - tải lại rồi thử lại`,
+        );
+      }
+      await this.cuttingProposalsService.releaseForInvoice(tx, pi.id);
+      await tx.productionInvoice.delete({ where: { id: pi.id } });
+    });
+    for (const item of pi.items) {
+      await this.auditItemApprovalTransition(item, { ...item, ...data });
+    }
+    if (pi.items.some((it) => it.prodApprovalStatus === ProdApprovalStatus.WAITING_QLSX)) {
+      await this.resolvePiNotifications('PRODUCTION_INVOICE', pi.id, ['PI_SENT_TO_QLSX']);
+    }
+    this.publishRealtime('PRODUCTION_INVOICE', pi.id, 'REJECTED', actorUserId);
+    return { movedItemIds: pi.items.map((it) => it.id.toString()) };
+  }
+
+  /**
    * Sếp duyệt cuối - SKU bắt đầu sản xuất; PI tự chuyển PRODUCING khi mọi item đã duyệt. Mirror
    * approveItemByBoss() mock. Ném ConflictException NGAY (không ghi gì) nếu sản phẩm chưa có
    * BomRevision ACTIVE - xem ProductionOrdersService.assertActiveBomRevisionExists().
