@@ -1666,147 +1666,8 @@ describe('ProductionInvoicesService', () => {
     });
   });
 
-  describe('sendItemToQlsx', () => {
-    it('moves an unsent item to WAITING_QLSX', async () => {
-      prisma.productionInvoice.findUnique.mockResolvedValue(pi());
-      prisma.productionInvoiceItem.findUnique.mockResolvedValue(piItem());
-      prisma.productionInvoiceItem.update.mockResolvedValue(
-        piItem({ prodApprovalStatus: 'WAITING_QLSX' }),
-      );
-
-      const result = await service.sendItemToQlsx('7', '20', 'user-khsx');
-      expect(result.prodApprovalStatus).toBe('WAITING_QLSX');
-      /* eslint-disable @typescript-eslint/no-unsafe-assignment -- jest matcher typing */
-      expect(prisma.auditLog.create).toHaveBeenCalledWith({
-        data: expect.objectContaining({
-          tableName: 'ProductionInvoiceItem',
-          recordId: '20',
-          action: 'UPDATE',
-          oldValue: expect.objectContaining({ prodApprovalStatus: null }),
-          newValue: expect.objectContaining({ prodApprovalStatus: 'WAITING_QLSX' }),
-        }),
-      });
-      /* eslint-enable @typescript-eslint/no-unsafe-assignment */
-    });
-
-    it('rejects re-sending an item that is already WAITING_BOSS', async () => {
-      prisma.productionInvoice.findUnique.mockResolvedValue(pi());
-      prisma.productionInvoiceItem.findUnique.mockResolvedValue(
-        piItem({ prodApprovalStatus: 'WAITING_BOSS' }),
-      );
-
-      await expect(service.sendItemToQlsx('7', '20', 'user-khsx')).rejects.toThrow(
-        ConflictException,
-      );
-    });
-
-    // Medium fix "race điều kiện chuỗi duyệt/từ chối PI item" - 2 request gần như đồng thời đều
-    // pass check in-memory (assertNoApprovalOrRejected) rồi cùng update, ghi đè lẫn nhau trong
-    // audit trail. updateMany+count guard chặn: count=0 nghĩa là 1 yêu cầu khác đã đổi status
-    // của dòng này TRƯỚC khi request này kịp ghi.
-    it('rejects with ConflictException when another request already moved the item away from NULL/REJECTED (race guard)', async () => {
-      prisma.productionInvoice.findUnique.mockResolvedValue(pi());
-      prisma.productionInvoiceItem.findUnique.mockResolvedValue(piItem());
-      prisma.productionInvoiceItem.updateMany.mockResolvedValue({ count: 0 });
-
-      await expect(service.sendItemToQlsx('7', '20', 'user-khsx')).rejects.toThrow(
-        ConflictException,
-      );
-      expect(prisma.auditLog.create).not.toHaveBeenCalled();
-    });
-  });
-
   // Gửi cả phiếu 1 lần (2026-08-18) - bù chỗ lệch: Sếp đã có approveBatch/rejectBatch từ trước,
   // KHSX/QLSX thì vẫn phải mở hộp thoại chọn lại từng SKU dù PI gộp có nhiều SKU.
-  describe('sendBatchToQlsx', () => {
-    it('gửi MỌI SKU đủ điều kiện trong 1 lần (chưa gửi + bị QLSX trả lại), bỏ qua SKU đã gửi rồi', async () => {
-      prisma.productionInvoice.findUnique.mockResolvedValue(
-        pi({
-          items: [
-            piItem({ id: 20n, prodApprovalStatus: null }), // chưa gửi -> gửi
-            piItem({ id: 21n, prodApprovalStatus: 'REJECTED' }), // bị trả lại -> gửi lại
-            piItem({ id: 22n, prodApprovalStatus: 'WAITING_BOSS' }), // đã đi tiếp -> BỎ QUA
-          ],
-        }),
-      );
-      prisma.productionInvoiceItem.updateMany.mockResolvedValue({ count: 2 });
-
-      await service.sendBatchToQlsx('7', 'user-khsx');
-
-      // Chỉ 2 SKU đủ điều kiện được đụng tới - SKU đang WAITING_BOSS không bị kéo ngược trạng thái.
-      expect(prisma.productionInvoiceItem.updateMany).toHaveBeenCalledWith({
-        where: {
-          id: { in: [20n, 21n] },
-          productionInvoiceId: 7n,
-          OR: [{ prodApprovalStatus: null }, { prodApprovalStatus: 'REJECTED' }],
-        },
-        data: expect.objectContaining({
-          prodApprovalStatus: 'WAITING_QLSX',
-          requestedById: 'user-khsx',
-          rejectReason: null,
-        }) as unknown,
-      });
-      // Audit ghi cho ĐÚNG 2 SKU vừa đổi, không phải cả 3.
-      expect(prisma.auditLog.create).toHaveBeenCalledTimes(2);
-    });
-
-    it('ném ConflictException khi không còn SKU nào gửi được (không im lặng làm gì cả)', async () => {
-      prisma.productionInvoice.findUnique.mockResolvedValue(
-        pi({ items: [piItem({ prodApprovalStatus: 'WAITING_BOSS' })] }),
-      );
-
-      await expect(service.sendBatchToQlsx('7', 'user-khsx')).rejects.toThrow(ConflictException);
-      expect(prisma.productionInvoiceItem.updateMany).not.toHaveBeenCalled();
-    });
-
-    it('itemIds THU HẸP tập gửi (người dùng bỏ tick vài SKU) nhưng KHÔNG nới điều kiện trạng thái', async () => {
-      prisma.productionInvoice.findUnique.mockResolvedValue(
-        pi({
-          items: [
-            piItem({ id: 20n, prodApprovalStatus: null }),
-            piItem({ id: 21n, prodApprovalStatus: null }), // bị bỏ tick
-            piItem({ id: 22n, prodApprovalStatus: 'WAITING_BOSS' }), // có tick nhưng KHÔNG đủ điều kiện
-          ],
-        }),
-      );
-      prisma.productionInvoiceItem.updateMany.mockResolvedValue({ count: 1 });
-
-      await service.sendBatchToQlsx('7', 'user-khsx', ['20', '22']);
-
-      // Chỉ 20n: 21n bị bỏ tick, 22n có tick nhưng đã WAITING_BOSS nên vẫn bị loại.
-      expect(prisma.productionInvoiceItem.updateMany).toHaveBeenCalledWith({
-        where: expect.objectContaining({ id: { in: [20n] } }) as unknown,
-        data: expect.objectContaining({ prodApprovalStatus: 'WAITING_QLSX' }) as unknown,
-      });
-    });
-
-    it('L2 16/11: 1 SKU vừa bị yêu cầu khác gửi/duyệt trong lúc này (count lệch) -> 409, không ghi audit', async () => {
-      prisma.productionInvoice.findUnique.mockResolvedValue(
-        pi({
-          items: [
-            piItem({ id: 20n, prodApprovalStatus: null }),
-            piItem({ id: 21n, prodApprovalStatus: null }),
-          ],
-        }),
-      );
-      prisma.productionInvoiceItem.updateMany.mockResolvedValue({ count: 1 });
-
-      await expect(service.sendBatchToQlsx('7', 'user-khsx')).rejects.toThrow(ConflictException);
-      expect(prisma.auditLog.create).not.toHaveBeenCalled();
-    });
-
-    // KHÁC approveBatch có chủ đích: gửi đi xử lý không có ràng buộc "cắt chung cây sắt" nên PI
-    // thường nhiều SKU cũng phải gộp gửi được (xem comment tại service).
-    it('CHẠY ĐƯỢC trên PI thường (không phải đợt gộp) - khác approveBatch', async () => {
-      prisma.productionInvoice.findUnique.mockResolvedValue(
-        pi({ isMerged: false, items: [piItem({ id: 20n, prodApprovalStatus: null })] }),
-      );
-      prisma.productionInvoiceItem.updateMany.mockResolvedValue({ count: 1 });
-
-      await expect(service.sendBatchToQlsx('7', 'user-khsx')).resolves.toBeDefined();
-    });
-  });
-
   describe('sendBatchToBoss', () => {
     it('gửi mọi SKU đang chờ QLSX lên Sếp với CHUNG 1 kho thành phẩm', async () => {
       prisma.productionInvoice.findUnique.mockResolvedValue(
@@ -2180,7 +2041,17 @@ describe('ProductionInvoicesService', () => {
   });
 
   // ─── Phần A – Đợt 3 (YC10): tự lưu ngày đề xuất lúc gửi QLSX + báo KHSX khi xưởng đổi số ngày ───
-  describe('tự lưu ngày đề xuất khi KHSX gửi QLSX (Phần A – Đợt 3, Q2)', () => {
+  // Luồng mới 08/12/2026: tự lưu mốc chạy lúc KHSX gửi Sếp (sendBatchToBossByPlanner) - test gọi thẳng hàm dùng chung.
+  describe('tự lưu ngày đề xuất khi KHSX gửi lệnh (Phần A – Đợt 3, Q2)', () => {
+    const autofill = async () => {
+      const svc = service as unknown as {
+        findOneOrThrow(id: string): Promise<{ id: bigint }>;
+        findItemOrThrow(piId: bigint, itemId: string): Promise<unknown>;
+        autofillSuggestedDeadlines(pi: unknown, items: unknown[]): Promise<number>;
+      };
+      const p = await svc.findOneOrThrow('7');
+      return svc.autofillSuggestedDeadlines(p, [await svc.findItemOrThrow(p.id, '20')]);
+    };
     const day = (iso: string) => new Date(`${iso}T00:00:00.000Z`);
     const mfg240 = { ...mfgProduct, loadCont: 80 };
     // 240 bộ, load 80 = 3 cont; 1,3 cont/ngày -> X = Xđg = 3. FRAME đã lưu 13/11 -> N = 13/11 - (3+1) = 09/11.
@@ -2222,7 +2093,7 @@ describe('ProductionInvoicesService', () => {
       prisma.productionInvoice.findUnique.mockResolvedValue(pi());
       prisma.productionInvoiceItem.findUnique.mockResolvedValue(item240());
 
-      await service.sendItemToQlsx('7', '20', 'user-khsx');
+      await autofill();
 
       expect(prisma.productionInvoiceItem.update).toHaveBeenCalledTimes(1);
       expect(prisma.productionInvoiceItem.update).toHaveBeenCalledWith({
@@ -2281,7 +2152,7 @@ describe('ProductionInvoicesService', () => {
         }),
       );
 
-      await service.sendItemToQlsx('7', '20', 'user-khsx');
+      await autofill();
 
       // N = 10/11: M3 = (N+14) - 1 = 23/11 (04/12/2026, trước đây - 7); M1 đã có nên KHÔNG có trong data.
       expect(prisma.productionInvoiceItem.update).toHaveBeenCalledWith({
@@ -2302,7 +2173,7 @@ describe('ProductionInvoicesService', () => {
         item240({ mfgProduct: { ...mfgProduct, loadCont: null } }),
       );
 
-      await service.sendItemToQlsx('7', '20', 'user-khsx');
+      await autofill();
 
       // FRAME 13/11, X = 1 -> N = 11/11; Phôi xong 11/11, Hàn 12/11, Sơn 13/11.
       expect(createdStages()).toMatchObject({
@@ -2317,7 +2188,7 @@ describe('ProductionInvoicesService', () => {
       prisma.productionInvoice.findUnique.mockResolvedValue(pi());
       prisma.productionInvoiceItem.findUnique.mockResolvedValue(item240({ stages: [] }));
 
-      await service.sendItemToQlsx('7', '20', 'user-khsx');
+      await autofill();
 
       expect(prisma.productionInvoiceItem.update).not.toHaveBeenCalled();
       expect(prisma.productionInvoiceItemStage.upsert).not.toHaveBeenCalled();
@@ -2327,7 +2198,7 @@ describe('ProductionInvoicesService', () => {
       prisma.productionInvoice.findUnique.mockResolvedValue(pi({ deadline: day('2026-12-10') }));
       prisma.productionInvoiceItem.findUnique.mockResolvedValue(item240({ stages: [] }));
 
-      await service.sendItemToQlsx('7', '20', 'user-khsx');
+      await autofill();
 
       expect(createdStages().PHOI_START).toBe('2026-11-21');
     });
@@ -2346,7 +2217,7 @@ describe('ProductionInvoicesService', () => {
         }),
       );
 
-      await service.sendItemToQlsx('7', '20', 'user-khsx');
+      await autofill();
 
       expect(createdStages()).toMatchObject({
         PHOI_START: '2026-10-31',
@@ -2355,7 +2226,7 @@ describe('ProductionInvoicesService', () => {
     });
 
     // 24/11/2026 (nghiệp vụ): bỏ chặn khung N ngày - PI gộp mốc cách 12 ngày vẫn gửi QLSX được.
-    it('PI gộp mốc cần sắt cách 12 ngày vẫn gửi QLSX được (bỏ chặn khung ngày 24/11)', async () => {
+    it('PI gộp mốc cần sắt cách 12 ngày vẫn tự lưu được (bỏ chặn khung ngày 24/11)', async () => {
       prisma.productionInvoice.findUnique.mockResolvedValue(pi({ isMerged: true }));
       prisma.productionInvoiceItem.findUnique.mockResolvedValue(item240());
       prisma.productionInvoiceItem.findMany.mockResolvedValue([
@@ -2363,23 +2234,22 @@ describe('ProductionInvoicesService', () => {
         piItem({ id: 21n, materialDeadline: day('2026-11-20') }),
       ]);
 
-      await expect(service.sendItemToQlsx('7', '20', 'user-khsx')).resolves.toBeDefined();
-      expect(prisma.productionInvoiceItem.updateMany).toHaveBeenCalled();
+      await expect(autofill()).resolves.toBeDefined();
     });
 
-    it('gửi cả phiếu: tự lưu cho từng SKU trống mốc trong 1 giao dịch, rồi mới đổi trạng thái', async () => {
+    it('KHSX gửi Sếp cả phiếu: tự lưu cho từng SKU trống mốc trong 1 giao dịch, rồi mới đổi trạng thái', async () => {
       prisma.productionInvoice.findUnique.mockResolvedValue(
         pi({
           items: [
-            item240({ id: 20n }),
-            item240({ id: 21n }),
-            item240({ id: 22n, prodApprovalStatus: 'WAITING_BOSS' }),
+            item240({ id: 20n, workshopId: 3n }),
+            item240({ id: 21n, workshopId: 3n }),
+            item240({ id: 22n, prodApprovalStatus: 'WAITING_BOSS', workshopId: 3n }),
           ],
         }),
       );
       prisma.productionInvoiceItem.updateMany.mockResolvedValue({ count: 2 });
 
-      await service.sendBatchToQlsx('7', 'user-khsx');
+      await service.sendBatchToBossByPlanner('7', 'tp', 'Kho TP', undefined, 'user-khsx');
 
       // 1 giao dịch tự lưu mốc + 1 giao dịch đổi trạng thái (L2 16/11: có điều kiện + so count).
       expect(prisma.$transaction).toHaveBeenCalledTimes(2);
@@ -2389,8 +2259,10 @@ describe('ProductionInvoicesService', () => {
       expect(Object.keys(createdStages(21n))).toHaveLength(8);
       expect(createdStages(22n)).toEqual({});
       expect(prisma.productionInvoiceItem.updateMany).toHaveBeenCalledWith({
-        where: expect.objectContaining({ id: { in: [20n, 21n] } }) as unknown,
-        data: expect.objectContaining({ prodApprovalStatus: 'WAITING_QLSX' }) as unknown,
+        where: expect.objectContaining({
+          OR: [expect.objectContaining({ id: 20n }), expect.objectContaining({ id: 21n })],
+        }) as unknown,
+        data: expect.objectContaining({ prodApprovalStatus: 'WAITING_BOSS' }) as unknown,
       });
     });
   });
@@ -3263,7 +3135,7 @@ describe('ProductionInvoicesService', () => {
       prisma.productionInvoiceItem.count.mockResolvedValue(1); // còn SKU khác -> không xoá PI
       const result = await service.rejectItemByQlsx('7', '20', 'Không đủ kho', 'user-qlsx');
 
-      // updateMany+count guard (Medium fix) thay cho update() đơn - xem sendItemToQlsx.
+      // updateMany+count guard (Medium fix) thay cho update() đơn (cùng idiom các đường gửi lệnh).
 
       const updateCall = (
         prisma.productionInvoiceItem.updateMany.mock.calls as unknown[][]
@@ -3499,45 +3371,58 @@ describe('ProductionInvoicesService', () => {
     });
   });
 
-  describe('gửi QLSX bắt buộc số LSX (Phần A – Đợt 2)', () => {
-    it('sendItemToQlsx: dòng thiếu LSX -> 400 nêu mã SKU, không ghi', async () => {
-      prisma.productionInvoice.findUnique.mockResolvedValue(pi());
-      prisma.productionInvoiceItem.findUnique.mockResolvedValue(piItem({ lsxCode: null }));
-      await expect(service.sendItemToQlsx('7', '20', 'user-khsx')).rejects.toThrow(
+  describe('KHSX gửi Sếp bắt buộc số LSX (Phần A – Đợt 2)', () => {
+    it('dòng thiếu LSX -> 400 nêu mã SKU, không ghi', async () => {
+      prisma.productionInvoice.findUnique.mockResolvedValue(
+        pi({ items: [piItem({ id: 20n, lsxCode: null, workshopId: 3n })] }),
+      );
+      await expect(
+        service.sendBatchToBossByPlanner('7', 'tp', 'Kho TP', undefined, 'user-khsx'),
+      ).rejects.toThrow(
         new BadRequestException("Chưa nhập số LSX cho SKU SKU-01 - nhập ở ô 'Số LSX' rồi gửi lại"),
       );
       expect(prisma.productionInvoiceItem.updateMany).not.toHaveBeenCalled();
     });
 
-    it('sendBatchToQlsx: liệt kê MỌI SKU thiếu LSX trong tập sẽ gửi, không gửi gì', async () => {
+    it('liệt kê MỌI SKU thiếu LSX trong tập sẽ gửi, không gửi gì', async () => {
       prisma.productionInvoice.findUnique.mockResolvedValue(
         pi({
           items: [
-            piItem({ id: 20n, lsxCode: 'MY-1' }),
+            piItem({ id: 20n, lsxCode: 'MY-1', workshopId: 3n }),
             piItem({
               id: 21n,
               lsxCode: null,
+              workshopId: 3n,
               mfgProduct: { ...mfgProduct, factoryCode: 'SKU-02' },
             }),
             piItem({
               id: 22n,
               lsxCode: null,
+              workshopId: 3n,
               mfgProduct: { ...mfgProduct, factoryCode: 'SKU-03' },
             }),
           ],
         }),
       );
-      await expect(service.sendBatchToQlsx('7', 'user-khsx')).rejects.toThrow(/SKU-02, SKU-03/);
+      await expect(
+        service.sendBatchToBossByPlanner('7', 'tp', 'Kho TP', undefined, 'user-khsx'),
+      ).rejects.toThrow(/SKU-02, SKU-03/);
       expect(prisma.productionInvoiceItem.updateMany).not.toHaveBeenCalled();
     });
 
-    it('sendBatchToQlsx: SKU thiếu LSX nhưng bị bỏ tick (ngoài tập gửi) thì không chặn', async () => {
+    it('SKU thiếu LSX nhưng ngoài tập gửi (itemIds) thì không chặn', async () => {
       prisma.productionInvoice.findUnique.mockResolvedValue(
         pi({
-          items: [piItem({ id: 20n, lsxCode: 'MY-1' }), piItem({ id: 21n, lsxCode: null })],
+          items: [
+            piItem({ id: 20n, lsxCode: 'MY-1', workshopId: 3n }),
+            piItem({ id: 21n, lsxCode: null, workshopId: 3n }),
+          ],
         }),
       );
-      await expect(service.sendBatchToQlsx('7', 'user-khsx', ['20'])).resolves.toBeDefined();
+      prisma.productionInvoiceItem.updateMany.mockResolvedValue({ count: 1 });
+      await expect(
+        service.sendBatchToBossByPlanner('7', 'tp', 'Kho TP', undefined, 'user-khsx', ['20']),
+      ).resolves.toBeDefined();
     });
 
     it('sendItemToBoss/approve KHÔNG chặn thiếu LSX (lệnh cũ đang chờ sẵn)', async () => {
@@ -4128,70 +4013,6 @@ describe('ProductionInvoicesService', () => {
       });
     });
 
-    describe('send-to-qlsx ghi workshopId', () => {
-      it('sendItemToQlsx có workshopId -> ghi xưởng vào dòng', async () => {
-        prisma.productionInvoice.findUnique.mockResolvedValue(
-          pi({ items: [piItem({ id: 20n, lsxCode: 'MY-1' })] }),
-        );
-        prisma.productionInvoiceItem.findUnique.mockResolvedValue(
-          piItem({ id: 20n, lsxCode: 'MY-1' }),
-        );
-        prisma.workshop.findUnique.mockResolvedValue({
-          id: 2n,
-          code: 'PHUOC_AN',
-          name: 'Xưởng Phước An',
-          isActive: true,
-        });
-        await service.sendItemToQlsx('7', '20', 'khsx', '2');
-        /* eslint-disable @typescript-eslint/no-unsafe-assignment -- jest matcher typing */
-        expect(prisma.productionInvoiceItem.updateMany).toHaveBeenCalledWith(
-          expect.objectContaining({
-            data: expect.objectContaining({ prodApprovalStatus: 'WAITING_QLSX', workshopId: 2n }),
-          }),
-        );
-        /* eslint-enable @typescript-eslint/no-unsafe-assignment */
-      });
-
-      it('sendBatchToQlsx có workshopId -> ghi xưởng; thiếu -> không đụng workshopId (FE cũ)', async () => {
-        prisma.productionInvoice.findUnique.mockResolvedValue(
-          pi({ items: [piItem({ id: 20n, lsxCode: 'MY-1' })] }),
-        );
-        prisma.workshop.findUnique.mockResolvedValue({
-          id: 2n,
-          code: 'PHUOC_AN',
-          name: 'Xưởng Phước An',
-          isActive: true,
-        });
-        await service.sendBatchToQlsx('7', 'khsx', undefined, '2');
-        const withWs = (
-          prisma.productionInvoiceItem.updateMany.mock.calls as unknown[][]
-        )[0][0] as {
-          data: Record<string, unknown>;
-        };
-        expect(withWs.data.workshopId).toBe(2n);
-
-        prisma.productionInvoiceItem.updateMany.mockClear();
-        await service.sendBatchToQlsx('7', 'khsx');
-        const without = (
-          prisma.productionInvoiceItem.updateMany.mock.calls as unknown[][]
-        )[0][0] as {
-          data: Record<string, unknown>;
-        };
-        expect('workshopId' in without.data).toBe(false);
-      });
-
-      it('xưởng không tồn tại -> 400, không ghi', async () => {
-        prisma.productionInvoice.findUnique.mockResolvedValue(
-          pi({ items: [piItem({ id: 20n, lsxCode: 'MY-1' })] }),
-        );
-        prisma.workshop.findUnique.mockResolvedValue(null);
-        await expect(service.sendBatchToQlsx('7', 'khsx', undefined, '99')).rejects.toThrow(
-          BadRequestException,
-        );
-        expect(prisma.productionInvoiceItem.updateMany).not.toHaveBeenCalled();
-      });
-    });
-
     describe('gửi Sếp / từ chối lệnh xưởng khác -> 403', () => {
       beforeEach(() => {
         getScopeMock.mockResolvedValue(SCOPE_PHU_AN);
@@ -4364,67 +4185,6 @@ describe('ProductionInvoicesService', () => {
           data: { workshopId: bigint | null };
         };
         expect(updated.data.workshopId).toBe(3n);
-      });
-    });
-
-    describe('gửi QLSX khoá xưởng theo phương án', () => {
-      beforeEach(() => {
-        prisma.productionInvoice.findUnique.mockResolvedValue(
-          pi({ items: [piItem({ id: 20n, lsxCode: 'MY-1' })] }),
-        );
-        prisma.productionInvoiceItem.findUnique.mockResolvedValue(
-          piItem({ id: 20n, lsxCode: 'MY-1' }),
-        );
-        // Phương án đã tính cho xưởng Phú An (id 3)
-        prisma.cuttingProposal.findFirst.mockResolvedValue({ solverOptions: { workshopId: '3' } });
-        prisma.workshop.findUnique.mockImplementation(({ where }: { where: { id: bigint } }) =>
-          Promise.resolve(where.id === 4n ? workshopMY : workshopPA),
-        );
-      });
-
-      it('sendItemToQlsx gửi xưởng KHÁC xưởng đã tính -> 400 nêu tên xưởng, không ghi gì', async () => {
-        await expect(service.sendItemToQlsx('7', '20', 'khsx', '4')).rejects.toThrow(
-          new BadRequestException(
-            'Lệnh MY-1 đã tính phương án cắt cho Phú An. Muốn làm ở xưởng khác: tính lại ở "Tối ưu cắt sắt" với xưởng mới, hoặc gửi đúng xưởng rồi bấm "Đổi xưởng" ở lệnh.',
-          ),
-        );
-        expect(prisma.productionInvoiceItem.updateMany).not.toHaveBeenCalled();
-        // Chỉ xét phương án đã tính xong, chưa huỷ
-        expect(prisma.cuttingProposal.findFirst).toHaveBeenCalledWith(
-          expect.objectContaining({
-            where: { productionInvoiceId: 7n, status: { in: ['DRAFT', 'APPROVED'] } },
-          }),
-        );
-      });
-
-      it('sendBatchToQlsx gửi xưởng KHÁC xưởng đã tính -> 400', async () => {
-        await expect(service.sendBatchToQlsx('7', 'khsx', undefined, '4')).rejects.toThrow(
-          /đã tính phương án cắt cho Phú An/,
-        );
-        expect(prisma.productionInvoiceItem.updateMany).not.toHaveBeenCalled();
-      });
-
-      it('gửi đúng xưởng đã tính -> qua; thiếu workshopId -> giữ xưởng sẵn có của dòng (không đụng workshopId)', async () => {
-        await service.sendItemToQlsx('7', '20', 'khsx', '3');
-        expect(prisma.productionInvoiceItem.updateMany).toHaveBeenCalledWith(
-          expect.objectContaining({
-            data: expect.objectContaining({ workshopId: 3n }) as unknown,
-          }),
-        );
-
-        prisma.productionInvoiceItem.updateMany.mockClear();
-        await service.sendBatchToQlsx('7', 'khsx');
-        const call = (prisma.productionInvoiceItem.updateMany.mock.calls as unknown[][])[0][0] as {
-          data: Record<string, unknown>;
-        };
-        expect('workshopId' in call.data).toBe(false);
-      });
-
-      it('lệnh cũ (phương án không ghi xưởng) -> giữ hành vi cũ, gửi xưởng nào cũng được', async () => {
-        prisma.cuttingProposal.findFirst.mockResolvedValue({ solverOptions: {} });
-        await expect(service.sendItemToQlsx('7', '20', 'khsx', '4')).resolves.toBeDefined();
-        prisma.cuttingProposal.findFirst.mockResolvedValue(null);
-        await expect(service.sendBatchToQlsx('7', 'khsx', undefined, '4')).resolves.toBeDefined();
       });
     });
 
@@ -4725,46 +4485,6 @@ describe('ProductionInvoicesService', () => {
   });
 
   describe('notifications (Phase 3a, mục 7.2)', () => {
-    it('sendItemToQlsx() emit PI_SENT_TO_QLSX với count=1, dedupeKey theo PI, loại trừ actor', async () => {
-      prisma.productionInvoice.findUnique.mockResolvedValue(pi());
-      prisma.productionInvoiceItem.findUnique.mockResolvedValue(piItem());
-      prisma.productionInvoiceItem.update.mockResolvedValue(
-        piItem({ prodApprovalStatus: 'WAITING_QLSX' }),
-      );
-
-      await service.sendItemToQlsx('7', '20', 'user-khsx');
-
-      expect(notificationsService.emit).toHaveBeenCalledWith(
-        'PI_SENT_TO_QLSX',
-        expect.objectContaining({
-          entityId: '7',
-          actorId: 'user-khsx',
-          dedupeKey: 'PI_SENT_TO_QLSX:7',
-          params: expect.objectContaining({ piCode: 'PI-7', count: 1 }) as unknown,
-        }),
-      );
-    });
-
-    it('sendBatchToQlsx() emit count = số SKU đủ điều kiện của lần gửi này', async () => {
-      prisma.productionInvoice.findUnique.mockResolvedValue(
-        pi({
-          items: [
-            piItem({ id: 20n, prodApprovalStatus: null }),
-            piItem({ id: 21n, prodApprovalStatus: 'REJECTED' }),
-            piItem({ id: 22n, prodApprovalStatus: 'WAITING_BOSS' }),
-          ],
-        }),
-      );
-      prisma.productionInvoiceItem.updateMany.mockResolvedValue({ count: 2 });
-
-      await service.sendBatchToQlsx('7', 'user-khsx');
-
-      expect(notificationsService.emit).toHaveBeenCalledWith(
-        'PI_SENT_TO_QLSX',
-        expect.objectContaining({ params: expect.objectContaining({ count: 2 }) as unknown }),
-      );
-    });
-
     it('sendItemToBoss() resolve PI_SENT_TO_QLSX khi KHÔNG còn SKU nào khác đang WAITING_QLSX, rồi emit PI_SENT_TO_BOSS', async () => {
       prisma.productionInvoice.findUnique.mockResolvedValue(pi()); // items:[] mặc định
       prisma.productionInvoiceItem.findUnique.mockResolvedValue(

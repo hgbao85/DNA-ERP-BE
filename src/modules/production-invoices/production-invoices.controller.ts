@@ -27,7 +27,7 @@ import { MergeProductionInvoiceDto } from './dto/merge-production-invoice.dto';
 import { RecordPackagingDto } from './dto/record-packaging.dto';
 import { RecordTransferCheckDto } from './dto/record-transfer-check.dto';
 import { RejectItemDto } from './dto/reject-item.dto';
-import { SendBatchDto, SendBatchToBossDto, SendToQlsxDto } from './dto/send-batch.dto';
+import { SendBatchToBossDto } from './dto/send-batch.dto';
 import { SendToBossDto } from './dto/send-to-boss.dto';
 import { UpdateProductionInvoiceItemDto } from './dto/update-production-invoice-item.dto';
 import { UpdateItemsDeadlinesDto } from './dto/update-items-deadlines.dto';
@@ -164,31 +164,8 @@ export class ProductionInvoicesController {
   // ─── KHSX (role PRODUCTION_PLANNER - đến từ User.isProductPlanner, KHÔNG phải mfgRole,
   // xem MFG_ROLE_TO_BUSINESS_ROLE) - cố ý siết hơn mock (mock không guard chỗ này) ──
 
-  @Post(':id/items/:itemId/send-to-qlsx')
-  @RequirePermissions(UPDATE)
-  @RequireRole(BUSINESS_ROLES.PRODUCTION_PLANNER)
-  sendItemToQlsx(
-    @Param('id') id: string,
-    @Param('itemId') itemId: string,
-    @Body() dto: SendToQlsxDto,
-    @CurrentUser('id') userId: string,
-  ) {
-    return this.productionInvoicesService.sendItemToQlsx(id, itemId, userId, dto.workshopId);
-  }
-
-  /** Gửi CẢ phiếu (mọi SKU chưa gửi / bị QLSX trả lại) trong 1 lần - cùng quyền với route lẻ ở
-   *  trên. Xem ProductionInvoicesService.sendBatchToQlsx() cho lý do tồn tại và vì sao KHÔNG giới
-   *  hạn ở đợt gộp như approve-batch. */
-  @Post(':id/send-to-qlsx-batch')
-  @RequirePermissions(UPDATE)
-  @RequireRole(BUSINESS_ROLES.PRODUCTION_PLANNER)
-  sendBatchToQlsx(
-    @Param('id') id: string,
-    @Body() dto: SendBatchDto,
-    @CurrentUser('id') userId: string,
-  ) {
-    return this.productionInvoicesService.sendBatchToQlsx(id, userId, dto.itemIds, dto.workshopId);
-  }
+  // Luồng mới 08/12/2026: bỏ 2 route KHSX gửi QLSX (send-to-qlsx, send-to-qlsx-batch) - KHSX gửi thẳng Sếp
+  // (khsx-send-to-boss-batch bên dưới), lệnh cũ còn kẹt Chờ QLSX vẫn gửi được qua route đó.
 
   /** Luồng mới 08/12/2026: KHSX gửi THẲNG Sếp (bỏ bước QLSX duyệt lệnh), kèm kho thành phẩm chung cho lần gửi.
    *  Xem ProductionInvoicesService.sendBatchToBossByPlanner(). */

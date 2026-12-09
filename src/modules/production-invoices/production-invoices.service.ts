@@ -377,7 +377,7 @@ export class ProductionInvoicesService implements OnModuleInit {
   /**
    * ProductionInvoiceItem bị loại khỏi AUDITED_MODELS (dòng con đổi liên tục theo vòng đời PI cha
    * - xem audit-log.extension.ts) nên createItem/updateItem không để lại vết, nhưng riêng 5 bước
-   * chuyển trạng thái duyệt sản xuất (sendItemToQlsx/sendItemToBoss/approveItem/rejectItemByQlsx/
+   * chuyển trạng thái duyệt sản xuất (sendBatchToBossByPlanner/sendItemToBoss/approveItem/rejectItemByQlsx/
    * rejectItem) đều overwrite field trên cùng 1 dòng - không có audit thì lịch sử duyệt trước đó
    * (ai gửi/ai duyệt lúc nào) biến mất hoàn toàn khi item đổi trạng thái tiếp theo, không tra lại
    * được qua đâu cả. Ghi thủ công bằng writeAuditLog() (bypass AUDITED_MODELS đúng như jsdoc của
@@ -1755,78 +1755,6 @@ export class ProductionInvoicesService implements OnModuleInit {
     // và thủ kho xưởng cũ lập phiếu chuyển hàng đang giữ (WorkshopMoveService, người B).
   }
 
-  /** KHSX gửi 1 SKU cho QLSX xử lý - mirror sendItemToQlsx() mock. */
-  async sendItemToQlsx(
-    piId: string,
-    itemId: string,
-    actorUserId: string,
-    workshopId?: string,
-  ): Promise<ProductionInvoiceItemResponseDto> {
-    const pi = await this.findOneOrThrow(piId);
-    const item = await this.findItemOrThrow(pi.id, itemId);
-    this.assertNoApprovalOrRejected(item);
-    // 13/11/2026: phương án cắt đã tính cho xưởng nào thì chỉ gửi đúng xưởng đó (xưởng khác ->
-    // 400).
-    await this.assertSendWorkshopMatchesProposal(pi, workshopId);
-    // QLSX theo xưởng: KHSX chọn xưởng lúc gửi; thiếu thì giữ như cũ (FE cũ còn chạy trong lúc deploy lệch).
-    const chosen = workshopId?.trim()
-      ? await this.resolveWorkshopForSend(pi, [item.id], workshopId)
-      : null;
-    // Phần A – Đợt 2: KHSX phải nhập số LSX trước khi gửi QLSX (lệnh cũ đang chờ sẵn không bị chặn ở bước sau).
-    if (!item.lsxCode) {
-      throw new BadRequestException(
-        `Chưa nhập số LSX cho SKU ${item.mfgProduct.factoryCode} - nhập ở ô 'Số LSX' rồi gửi lại`,
-      );
-    }
-    // Phần A – Đợt 3 (Q2): mốc nào còn trống thì tự lưu ngày đề xuất theo năng lực (vi phạm luật gộp -> 400, chưa đổi trạng thái).
-    const autoFilled = await this.autofillSuggestedDeadlines(pi, [item]);
-
-    const data = {
-      prodApprovalStatus: ProdApprovalStatus.WAITING_QLSX,
-      requestedAt: new Date(),
-      requestedById: actorUserId,
-      rejectReason: null,
-      // Ghi xưởng TRƯỚC khi phát thông báo để chỉ QLSX của xưởng đó nhận.
-      ...(chosen ? { workshopId: chosen.id } : {}),
-    };
-    // updateMany+count guard (pattern SkusService.approve()) - chặn 2 request gửi lại QLSX gần
-    // như đồng thời cho cùng item cùng pass check in-memory rồi cùng ghi đè, làm mất dấu ai gửi
-    // trước trong audit trail (Medium "Race điều kiện chuỗi duyệt/từ chối PI item").
-    // assertNoApprovalOrRejected() cho qua NULL hoặc REJECTED nên where phải khớp đúng OR đó.
-    const { count } = await this.prisma.productionInvoiceItem.updateMany({
-      where: {
-        id: item.id,
-        OR: [{ prodApprovalStatus: null }, { prodApprovalStatus: ProdApprovalStatus.REJECTED }],
-      },
-      data,
-    });
-    if (count === 0) {
-      throw new ConflictException(
-        `SKU ${item.mfgProduct.factoryCode} đã được xử lý bởi 1 yêu cầu khác trong lúc gửi QLSX - không ghi đè`,
-      );
-    }
-    // Đã tự lưu mốc -> đọc lại để phản hồi có đủ mốc mới.
-    const fresh = autoFilled > 0 || chosen ? await this.findItemOrThrow(pi.id, itemId) : item;
-    const updated = { ...fresh, ...data };
-    await this.auditItemApprovalTransition(item, { ...item, ...data });
-    // "n SKU" = mọi item KHÁC của PI này đang WAITING_QLSX (đọc từ pi.items TRƯỚC lệnh ghi trên,
-    // không đổi trạng thái) cộng chính item vừa gửi - dedupeKey gộp các lần gửi liên tiếp trước khi
-    // QLSX kịp xử lý thành 1 dòng duy nhất, count tự cập nhật theo lần gọi gần nhất (mục 15.2 style
-    // "best-effort NGOÀI tx").
-    const waitingQlsx =
-      pi.items.filter(
-        (it) => it.id !== item.id && it.prodApprovalStatus === ProdApprovalStatus.WAITING_QLSX,
-      ).length + 1;
-    await this.notifyPi(
-      'PI_SENT_TO_QLSX',
-      pi.id,
-      { piCode: pi.code, count: waitingQlsx },
-      `PI_SENT_TO_QLSX:${pi.id}`,
-      actorUserId,
-    );
-    return this.toItemResponseDto(updated);
-  }
-
   /** QLSX chọn kho thành phẩm làm điểm cuối rồi gửi Sếp duyệt - mirror sendItemToBoss() mock. */
   async sendItemToBoss(
     piId: string,
@@ -2159,106 +2087,6 @@ export class ProductionInvoicesService implements OnModuleInit {
   // được); còn "gửi đi xử lý" không có ràng buộc nào như vậy - PI thường nhiều SKU cũng cần gửi
   // 1 lần. Cả hai đều BỎ QUA item không đủ điều kiện thay vì ném lỗi (khác assert* của route lẻ):
   // gửi cả phiếu là thao tác gom, chặn cả mẻ chỉ vì 1 SKU đã gửi rồi là sai kỳ vọng người dùng.
-
-  /**
-   * KHSX gửi MỌI SKU chưa gửi (hoặc bị QLSX trả lại) của 1 phiếu sang QLSX trong 1 lần.
-   * Không nhận dữ liệu riêng theo từng SKU nên gộp là an toàn tuyệt đối - xem sendItemToQlsx().
-   */
-  async sendBatchToQlsx(
-    piId: string,
-    actorUserId: string,
-    itemIds?: string[],
-    workshopId?: string,
-  ): Promise<ProductionInvoiceResponseDto> {
-    const pi = await this.findOneOrThrow(piId);
-    // Đủ điều kiện = đúng tập mà assertNoApprovalOrRejected() của route lẻ cho qua.
-    // `itemIds` để trống = gửi hết (ca thường); có giá trị = KHSX bỏ tick vài SKU trên UI (vd SKU
-    // chưa khai xong mốc thời hạn) - lọc thêm nhưng KHÔNG nới điều kiện trạng thái.
-    const selected = itemIds ? new Set(itemIds) : null;
-    const targets = pi.items.filter(
-      (it) =>
-        (!it.prodApprovalStatus || it.prodApprovalStatus === ProdApprovalStatus.REJECTED) &&
-        (selected === null || selected.has(it.id.toString())),
-    );
-    if (targets.length === 0) {
-      throw new ConflictException(
-        `${pi.code} không còn SKU nào ở trạng thái gửi được (chưa gửi / bị QLSX trả lại)`,
-      );
-    }
-    // Phần A – Đợt 2: mọi SKU sẽ gửi phải có số LSX - thiếu thì không gửi gì, liệt kê hết.
-    const missingLsx = targets.filter((it) => !it.lsxCode);
-    if (missingLsx.length > 0) {
-      throw new BadRequestException(
-        `Chưa nhập số LSX cho SKU ${missingLsx
-          .map((it) => it.mfgProduct.factoryCode)
-          .join(', ')} - nhập ở ô 'Số LSX' rồi gửi lại`,
-      );
-    }
-    // 13/11/2026: phương án cắt đã tính cho xưởng nào thì chỉ gửi đúng xưởng đó (xưởng khác ->
-    // 400).
-    await this.assertSendWorkshopMatchesProposal(pi, workshopId);
-    // QLSX theo xưởng: KHSX chọn xưởng cho cả lần gửi; thiếu thì giữ như cũ.
-    const chosen = workshopId?.trim()
-      ? await this.resolveWorkshopForSend(
-          pi,
-          targets.map((it) => it.id),
-          workshopId,
-        )
-      : null;
-    // Phần A – Đợt 3 (Q2): tự lưu ngày đề xuất cho mốc còn trống của mọi SKU sẽ gửi.
-    await this.autofillSuggestedDeadlines(pi, targets);
-
-    const requestedAt = new Date();
-    // L2 16/11: chỉ ghi dòng VẪN đang ở trạng thái gửi được (chưa gửi / bị trả lại) và còn trong PI này - 1 yêu cầu
-    // khác vừa gửi/duyệt/từ chối dòng nào trong lúc này thì huỷ cả lượt (409), không kéo ngược trạng thái của nó.
-    await this.prisma.$transaction(async (tx) => {
-      const { count } = await tx.productionInvoiceItem.updateMany({
-        where: {
-          id: { in: targets.map((it) => it.id) },
-          productionInvoiceId: pi.id,
-          OR: [{ prodApprovalStatus: null }, { prodApprovalStatus: ProdApprovalStatus.REJECTED }],
-        },
-        data: {
-          prodApprovalStatus: ProdApprovalStatus.WAITING_QLSX,
-          requestedAt,
-          requestedById: actorUserId,
-          rejectReason: null,
-          ...(chosen ? { workshopId: chosen.id } : {}),
-        },
-      });
-      if (count !== targets.length) {
-        throw new ConflictException(
-          `Lệnh ${lenhDisplayCode(pi, pi.items)} vừa được xử lý bởi 1 yêu cầu khác trong lúc gửi QLSX - tải lại trang rồi thử lại`,
-        );
-      }
-    });
-    // updateMany() không trả từng dòng - dựng "after" từ "before" đã có, cùng cách approveBatch().
-    for (const item of targets) {
-      await this.auditItemApprovalTransition(item, {
-        ...item,
-        prodApprovalStatus: ProdApprovalStatus.WAITING_QLSX,
-        requestedAt,
-        requestedById: actorUserId,
-        rejectReason: null,
-        ...(chosen ? { workshopId: chosen.id } : {}),
-      });
-    }
-    const targetIds = new Set(targets.map((it) => it.id.toString()));
-    const waitingQlsx =
-      pi.items.filter(
-        (it) =>
-          !targetIds.has(it.id.toString()) &&
-          it.prodApprovalStatus === ProdApprovalStatus.WAITING_QLSX,
-      ).length + targets.length;
-    await this.notifyPi(
-      'PI_SENT_TO_QLSX',
-      pi.id,
-      { piCode: pi.code, count: waitingQlsx },
-      `PI_SENT_TO_QLSX:${pi.id}`,
-      actorUserId,
-    );
-    return this.findOne(piId);
-  }
 
   /**
    * QLSX gửi MỌI SKU đang chờ mình của 1 phiếu sang Sếp duyệt, DÙNG CHUNG 1 kho thành phẩm.
@@ -3044,7 +2872,7 @@ export class ProductionInvoicesService implements OnModuleInit {
    * về "chưa gom" (`productionInvoiceId=null`) để hiện lại ở "Tối ưu cắt sắt" - KHSX gộp/cắt riêng
    * lại tổ hợp khác, không còn đường "sửa rồi gửi lại từ chính PI cũ". Áp dụng cho CẢ PI thường lẫn
    * PI gộp (không gọi `assertMergedPi` - khác `rejectBatch` của Sếp chỉ dành riêng cho PI gộp, vì
-   * đây là bước QLSX chung cho cả 2 loại, xem sendBatchToQlsx()).
+   * đây là bước QLSX chung cho cả 2 loại - chỉ còn cho lệnh cũ kẹt Chờ QLSX, gửi QLSX đã bỏ từ 08/12/2026).
    *
    * Đòi MỌI SKU của PI đang WAITING_QLSX (không chỉ lọc ra rồi bỏ qua phần còn lại) - PI xoá cả
    * cụm nên không thể chỉ xoá "một phần" PI; còn SKU nào chưa tới lượt QLSX xử lý (VD vẫn REJECTED
@@ -4323,15 +4151,6 @@ export class ProductionInvoicesService implements OnModuleInit {
       throw new NotFoundException(`Không tìm thấy SKU ${id} trong lệnh ${piId}`);
     }
     return item;
-  }
-
-  /** sendItemToQlsx: gửi lại được khi chưa từng gửi hoặc vừa bị Sếp từ chối - mirror mock. */
-  private assertNoApprovalOrRejected(item: PIItemWithRefs): void {
-    if (item.prodApprovalStatus && item.prodApprovalStatus !== ProdApprovalStatus.REJECTED) {
-      throw new ConflictException(
-        `SKU ${item.mfgProduct.factoryCode} đang ở trạng thái ${item.prodApprovalStatus}, không thể gửi lại QLSX`,
-      );
-    }
   }
 
   /**
