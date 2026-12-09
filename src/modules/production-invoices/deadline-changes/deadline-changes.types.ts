@@ -20,6 +20,22 @@
 /** Q9-2 (Sếp chọn B): true = thứ tự mốc ngược là LỖI (chặn dòng); false = chỉ cảnh báo. */
 export const ORDER_VIOLATION_BLOCKS = true;
 
+/**
+ * File Kế hoạch SX của KHSX (Nhân trả lời 9 câu ngày 09/12/2026, file `docs/cau-hoi-tai-file-ke-hoach-sx-2026-12-09.docx` ở repo FE).
+ * CHỈ áp cho đường tải file Kế hoạch SX (`planFile`), form "Sửa thời hạn" và file Excel do phần mềm xuất giữ luật 06/11:
+ *  Câu 5 = b: mốc sản xuất sau hạn giao KHÔNG chặn dòng, chỉ cảnh báo "Trễ hạn X ngày" (các cặp mốc khác ngược thứ tự vẫn chặn).
+ *  Câu 9 = b: file Nhân đã ký coi như đã duyệt - dòng Sếp đã duyệt cũng đổi thẳng, không gom lô chờ Sếp duyệt lại; Sếp nhận thông báo
+ *        PLAN_FILE_APPLIED (kèm danh sách lệnh trễ hạn).
+ * Hai câu này đổi luật Sếp chốt 06/11 - tắt bằng 2 công tắc dưới nếu Sếp không đồng ý.
+ */
+export const PLAN_FILE_LATE_DELIVERY_WARNS = true;
+export const PLAN_FILE_APPROVED_DIRECT = true;
+
+/** Tuỳ chọn kiểm 1 lần lưu: `planFile` = dòng đến từ file Kế hoạch SX của KHSX (xem 2 công tắc trên). */
+export interface DeadlineEvaluateOpts {
+  planFile?: boolean;
+}
+
 /** Các mốc sửa được, ĐÚNG thứ tự cột Excel / form (Phú An). Hạn giao KHÔNG nằm ở đây (2.4). */
 export const DEADLINE_FIELDS = [
   { key: 'materialDeadline', label: 'Mua VT khung & đan' },
@@ -115,6 +131,10 @@ export interface DeadlineEntryCheck {
   changes: DeadlineFieldChange[];
   errors: string[];
   warnings: string[];
+  /** Chỉ đường file Kế hoạch SX: dòng Sếp đã duyệt (đổi thẳng theo file đã ký, Câu 9). */
+  approved?: boolean;
+  /** Chỉ đường file Kế hoạch SX: số ngày mốc sản xuất cuối trễ sau hạn giao (Câu 5); vắng = không trễ. */
+  lateDays?: number;
 }
 
 /** Kết quả 1 lần lưu (form "Sửa thời hạn" hoặc Xác nhận Excel). */
@@ -170,5 +190,87 @@ export interface DeadlineImportPreview {
   /** Chỉ dòng có đổi hoặc có lỗi / cảnh báo (dòng NO_CHANGE không cảnh báo thì bỏ). */
   rows: DeadlineImportRow[];
   /** Gửi lại nguyên cho `POST /deadline-plan/commit` (BE kiểm lại hết). Chỉ gồm dòng APPLY + NEEDS_APPROVAL. */
+  commitPayload: { fileName: string; items: DeadlineEntryInput[] };
+}
+
+// ─── File Kế hoạch SX của KHSX (`/deadline-plan/plan-file`, 09/12/2026) ─────────────────────────────
+
+/**
+ * Nội dung file Kế hoạch SX do FE đọc (thư viện xlsx) rồi gửi lên: mỗi sheet là lưới chữ theo dòng (dòng 1 của file = `rows[0]`). FE đổi ô
+ * kiểu ngày của Excel thành chữ `dd/mm/yyyy`. Lý do FE đọc: exceljs ở BE không mở được file Nhân gửi (ảnh chữ ký ghi không có tiền tố `xdr:`).
+ */
+export interface PlanFileInput {
+  fileName: string;
+  sheets: { name: string; rows: string[][] }[];
+}
+
+/** Cột lệch giữa file và phần mềm - chỉ báo, không đổi (Câu 4). */
+export interface PlanFileMismatch {
+  field: string;
+  file: string;
+  erp: string;
+}
+
+/** 1 dòng SKU trên phần mềm khớp với 1 dòng file. `kind` NO_CHANGE = ngày trong file trùng mốc hiện tại. */
+export interface PlanFileItemResult extends DeadlineEntryCheck {
+  /** Số LSX của dòng SKU trên phần mềm (`lsxCode`). */
+  lsxCode: string;
+}
+
+/**
+ * Kết quả 1 dòng file: APPLY có ít nhất 1 dòng SKU đổi · NO_CHANGE ngày trùng hết · ERROR lỗi của dòng file hoặc mọi dòng SKU khớp đều lỗi ·
+ * NOT_FOUND không thấy lệnh trên phần mềm (Câu 7) · NO_DATES dòng không có ngày nào (vd GP-208).
+ */
+export type PlanFileRowKind = 'APPLY' | 'NO_CHANGE' | 'ERROR' | 'NOT_FOUND' | 'NO_DATES';
+
+export interface PlanFileRow {
+  sheet: string;
+  /** Số dòng trong sheet (dòng đầu = 1, như Excel hiện). */
+  rowNumber: number;
+  /** Chữ ở cột Lệnh của file. */
+  lenh: string;
+  kind: PlanFileRowKind;
+  items: PlanFileItemResult[];
+  /** Lỗi của chính dòng file (ngày hỏng, đóng gói trước thu mảnh đủ, lệnh trùng dòng khác, không thấy lệnh). */
+  errors: string[];
+  /** Ghi chú: ô không có ngày giữ mốc cũ, tìm lệnh bằng mã đã bỏ phần trong ngoặc... */
+  notes: string[];
+  mismatches: PlanFileMismatch[];
+  /** Ngày trong file đã quy ra 'YYYY-MM-DD' (để FE hiện), vắng = ô không có ngày. */
+  fileDates: DeadlineValues;
+  /** Trễ hạn giao nhiều nhất trong các dòng SKU khớp (ngày); null = không trễ. */
+  lateDays: number | null;
+}
+
+export interface PlanFileSheetSummary {
+  name: string;
+  /** Số dòng lệnh đọc được (kể cả hàng gỗ). */
+  dataRows: number;
+  /** Lý do bỏ qua cả sheet / cột không thấy (null = đọc bình thường). */
+  note: string | null;
+}
+
+export interface PlanFilePreview {
+  fileName: string;
+  sheets: PlanFileSheetSummary[];
+  counts: {
+    rows: number;
+    apply: number;
+    noChange: number;
+    error: number;
+    notFound: number;
+    noDates: number;
+    /** Dòng hàng gỗ bỏ qua (Câu 7.1). */
+    wood: number;
+    /** Dòng có trễ hạn giao (theo hạn trên phần mềm, Câu 5.1). */
+    late: number;
+    /** Số dòng SKU sẽ đổi khi Xác nhận. */
+    skuApply: number;
+  };
+  /** Mã lệnh của dòng hàng gỗ đã bỏ qua. */
+  woodLenh: string[];
+  /** Mọi dòng lệnh trừ hàng gỗ, theo thứ tự sheet → dòng. */
+  rows: PlanFileRow[];
+  /** Gửi lại nguyên cho `POST /deadline-plan/plan-file/commit` (BE kiểm lại hết). Chỉ gồm dòng SKU APPLY. */
   commitPayload: { fileName: string; items: DeadlineEntryInput[] };
 }

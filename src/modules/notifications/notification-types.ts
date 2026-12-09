@@ -443,6 +443,18 @@ export interface SteelReturnShortNotificationParams {
 const deadlineChangeCodes = (codes: string[]) =>
   codes.slice(0, 3).join(', ') + (codes.length > 3 ? '…' : '');
 
+/** KHSX áp file Kế hoạch SX đã ký (09/12/2026, Câu 5 + 9): đổi thẳng cả lệnh đã duyệt - báo Sếp, kèm lệnh trễ hạn giao. */
+export interface PlanFileAppliedNotificationParams {
+  fileName: string;
+  actorName: string;
+  lenhCount: number;
+  skuCount: number;
+  /** Lệnh có mốc sản xuất sau hạn giao, số ngày trễ nhiều nhất của lệnh. */
+  late: { lenhCode: string; days: number }[];
+}
+
+const PLAN_FILE_LATE_SHOWN = 10;
+
 /** Phase 3b, nhóm 7.5-i (Sắt → Phôi → KCS). */
 export interface SteelIssueNotificationParams {
   piCode: string;
@@ -2787,6 +2799,31 @@ const notificationTypeDefinitions = {
     link: () => ({ module: 'production_plan', page: 'lenh-sx' }),
     recipients: (p: DeadlineChangeDecidedNotificationParams) => ({ userIds: [p.requestedById] }),
   } satisfies NotificationTypeDef<DeadlineChangeDecidedNotificationParams>,
+
+  /** KHSX áp file Kế hoạch SX đã ký - đổi thẳng mốc (kể cả lệnh Sếp đã duyệt, không chờ duyệt lại). Báo Sếp để thấy lệnh trễ hạn giao. */
+  PLAN_FILE_APPLIED: {
+    category: 'INFO',
+    severity: 'WARNING',
+    entityType: 'PLAN_FILE',
+    title: (p: PlanFileAppliedNotificationParams) =>
+      `Áp file Kế hoạch SX: ${p.lenhCount} lệnh đổi mốc` +
+      (p.late.length > 0 ? `, ${p.late.length} lệnh trễ hạn giao` : ''),
+    message: (p: PlanFileAppliedNotificationParams) => {
+      const head = `${p.actorName} áp file "${p.fileName}" (đã ký duyệt): đổi thẳng mốc ${p.skuCount} SKU, không chờ duyệt lại.`;
+      if (p.late.length === 0) return head;
+      const shown = p.late
+        .slice(0, PLAN_FILE_LATE_SHOWN)
+        .map((l) => `${l.lenhCode} (${l.days} ngày)`)
+        .join(', ');
+      const more =
+        p.late.length > PLAN_FILE_LATE_SHOWN
+          ? ` và ${p.late.length - PLAN_FILE_LATE_SHOWN} lệnh khác`
+          : '';
+      return `${head} Trễ hạn giao: ${shown}${more}.`;
+    },
+    link: () => ({ module: 'boss', page: 'thong-ke' }),
+    recipients: () => ({ roles: [BUSINESS_ROLES.BOSS] }),
+  } satisfies NotificationTypeDef<PlanFileAppliedNotificationParams>,
 
   // ─── Huỷ lệnh theo SKU - đợt 1 (23/11/2026) ──────────────────────────────────────────────────────────────────────────
   /** Đề nghị huỷ 1 SKU chờ Sếp. Tự đóng khi Sếp quyết hoặc KHSX rút lại. */
