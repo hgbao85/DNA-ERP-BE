@@ -7,6 +7,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import * as argon2 from 'argon2';
+import { MfgStage } from '../../generated/prisma/client';
 import {
   MFG_FLOOR_ROLES,
   MFG_FLOOR_WAREHOUSE_SCOPE,
@@ -149,11 +150,14 @@ export class UsersService {
     // B1 16/11: không phải ADMIN thì không sửa tài khoản ADMIN (kể cả gỡ vai trò ADMIN), và chỉ THÊM được vai trò mà mọi
     // quyền của nó mình đều có (vai trò đang có của người đó giữ nguyên được - FE luôn gửi cả danh sách).
     this.assertTargetNotAdmin(actor, current, 'sửa tài khoản quản trị viên');
-    if (dto.roleIds !== undefined) {
+    // Gói 2: tài khoản công nhân (FLOOR_WORKER) KHÔNG đổi vai trò ở form chung - form gửi `roleIds: []` làm mất vai công nhân.
+    // Vai công nhân chỉ đổi ở màn Sản lượng xưởng > Công nhân của QLSX, nên bỏ qua `roleIds` với tài khoản này.
+    const roleIds = this.hasRole(current, BUSINESS_ROLES.FLOOR_WORKER) ? undefined : dto.roleIds;
+    if (roleIds !== undefined) {
       const had = new Set(current.roles.map((r) => r.roleId));
       await this.assertCanAssignRoles(
         actor,
-        dto.roleIds.filter((r) => !had.has(r)),
+        roleIds.filter((r) => !had.has(r)),
         'gán vai trò này',
       );
     }
@@ -173,9 +177,12 @@ export class UsersService {
     if (dto.isActive === false && current.isActive) {
       await this.assertNoBuyerMaterials(id, 'khoá tài khoản');
     }
-    if (dto.roleIds !== undefined && this.hasRole(current, BUSINESS_ROLES.PURCHASER)) {
+
+    // Gói 2 (08/12/2026): tổ thống kê + xưởng của công nhân - chỉ ADMIN gán.
+    const statsStages = await this.resolveStatsFields(actor, current, dto);
+    if (roleIds !== undefined && this.hasRole(current, BUSINESS_ROLES.PURCHASER)) {
       const keepsPurchaser = await this.prisma.role.count({
-        where: { id: { in: dto.roleIds }, name: BUSINESS_ROLES.PURCHASER },
+        where: { id: { in: roleIds }, name: BUSINESS_ROLES.PURCHASER },
       });
       if (!keepsPurchaser) {
         await this.assertNoBuyerMaterials(id, 'bỏ chức năng Mua hàng');
@@ -190,6 +197,7 @@ export class UsersService {
           firstName: dto.firstName,
           lastName: dto.lastName,
           isActive: dto.isActive,
+          ...statsStages,
         },
       });
 
@@ -202,11 +210,11 @@ export class UsersService {
         });
       }
 
-      if (dto.roleIds) {
+      if (roleIds) {
         await tx.userRole.deleteMany({ where: { userId: id } });
-        if (dto.roleIds.length) {
+        if (roleIds.length) {
           await tx.userRole.createMany({
-            data: dto.roleIds.map((roleId) => ({ userId: id, roleId })),
+            data: roleIds.map((roleId) => ({ userId: id, roleId })),
           });
         }
       }
@@ -217,6 +225,50 @@ export class UsersService {
     return this.toResponseDto(user);
   }
 
+  /**
+   * Gói 2: `statsStages` (tổ được nhập thay, chỉ PHOI / HAN / SON) và `workshopId` của tài khoản FLOOR_WORKER. Chỉ ADMIN; không gửi
+   * thì không đụng. Trả phần `data` của `user.update` (khoá không gửi thì không có mặt).
+   */
+  private async resolveStatsFields(
+    actor: PrivilegeActor,
+    current: NonNullable<UserWithRoles>,
+    dto: UpdateUserDto,
+  ): Promise<{ statsStages?: MfgStage[]; workshopId?: bigint | null }> {
+    if (dto.statsStages === undefined && dto.workshopId === undefined) return {};
+    if (!isAdminActor(actor)) {
+      throw new ForbiddenException(
+        'Chỉ quản trị viên được gán tổ thống kê hoặc xưởng cho công nhân',
+      );
+    }
+    const out: { statsStages?: MfgStage[]; workshopId?: bigint | null } = {};
+    if (dto.statsStages !== undefined) {
+      out.statsStages = [...new Set(dto.statsStages)];
+      // Công nhân không được là người nhập thay (nhập thay được cho người khác qua /floor/entry).
+      if (out.statsStages.length > 0 && this.hasRole(current, BUSINESS_ROLES.FLOOR_WORKER)) {
+        throw new BadRequestException('Tài khoản công nhân không được gán tổ nhập thay');
+      }
+    }
+    if (dto.workshopId !== undefined) {
+      if (!this.hasRole(current, BUSINESS_ROLES.FLOOR_WORKER)) {
+        throw new BadRequestException(
+          'Chỉ tài khoản công nhân mới gán xưởng ở đây (QLSX / KCS gắn xưởng ở thuộc tính sản xuất)',
+        );
+      }
+      if (dto.workshopId === null) {
+        out.workshopId = null;
+      } else {
+        const workshopId = BigInt(dto.workshopId);
+        const workshop = await this.prisma.workshop.findFirst({
+          where: { id: workshopId, isActive: true },
+          select: { id: true },
+        });
+        if (!workshop) throw new BadRequestException('Xưởng không tồn tại hoặc đã ngừng dùng');
+        out.workshopId = workshopId;
+      }
+    }
+    return out;
+  }
+
   async updateMfgAttributes(
     id: string,
     dto: UpdateUserMfgAttributesDto,
@@ -224,12 +276,21 @@ export class UsersService {
   ): Promise<UserResponseDto> {
     const current = await this.findOneOrThrow(id);
     this.assertTargetNotAdmin(actor, current, 'sửa tài khoản quản trị viên');
+    // Gói 2: tài khoản công nhân - route chung này KHÔNG gắn lại vai đi kèm mfgRole và KHÔNG đổi xưởng (form sửa chung gửi
+    // mfgRole + workshopId null làm công nhân thành tài khoản tổ cũ, mất xưởng). Xưởng công nhân đổi ở `PATCH /users/:id`
+    // (Admin) hoặc màn QLSX; vai công nhân đổi ở màn QLSX.
+    const isWorker = this.hasRole(current, BUSINESS_ROLES.FLOOR_WORKER);
     // BM2 19/11: đổi mfgRole kéo theo gán vai trò nghiệp vụ đi kèm (QLSX, KCS…) - trước đây không qua "chỉ cấp quyền mình
     // đang có" và không chặn tự sửa, nên ai có USER:UPDATE tự gán mình vai trò QLSX được.
     if (id === actor.id && !isAdminActor(actor)) {
       throw new ForbiddenException('Bạn không thể tự sửa thuộc tính sản xuất của tài khoản mình');
     }
-    if (!isAdminActor(actor) && dto.mfgRole !== undefined && dto.mfgRole !== current.mfgRole) {
+    if (
+      !isWorker &&
+      !isAdminActor(actor) &&
+      dto.mfgRole !== undefined &&
+      dto.mfgRole !== current.mfgRole
+    ) {
       const targetName = dto.mfgRole ? MFG_ROLE_TO_BUSINESS_ROLE[dto.mfgRole] : undefined;
       if (targetName && !current.roles.some((r) => r.role.name === targetName)) {
         const target = await this.prisma.role.findFirst({
@@ -248,11 +309,17 @@ export class UsersService {
     // phoi-son-han cụ thể", không tin mù quáng giá trị bất kỳ).
     const effectiveMfgRole = dto.mfgRole !== undefined ? dto.mfgRole : current.mfgRole;
     const isFloorRole = !!effectiveMfgRole && MFG_FLOOR_ROLES.includes(effectiveMfgRole);
-    const warehouseScope = isFloorRole
-      ? isFamilyScope(dto.warehouseScope, 'phoi-son-han')
-        ? dto.warehouseScope
-        : MFG_FLOOR_WAREHOUSE_SCOPE
-      : dto.warehouseScope;
+    // 09/12/2026 (CK / ĐG ghi tên): công nhân tổ Chuyền kiểm / Đóng gói dùng warehouseScope = mã kho thành phẩm (QLSX gán ở màn công
+    // nhân) - form chung KHÔNG được đặt lại (không về phoi-son-han, không ghi đè).
+    const isFgWorker =
+      isWorker && (effectiveMfgRole === 'CHUYEN_KIEM' || effectiveMfgRole === 'DONG_GOI');
+    const warehouseScope = isFgWorker
+      ? undefined
+      : isFloorRole
+        ? isFamilyScope(dto.warehouseScope, 'phoi-son-han')
+          ? dto.warehouseScope
+          : MFG_FLOOR_WAREHOUSE_SCOPE
+        : dto.warehouseScope;
 
     // Đợt 7: danh sách kho đổi qua lại - luôn gồm kho đang làm; mã kho phải có thật. Không gửi = giữ nguyên.
     let warehouseScopes: string[] | undefined;
@@ -280,7 +347,9 @@ export class UsersService {
     // mfgRole khỏi 2 vai đó thì bỏ gắn xưởng để không còn phạm vi "mồ côi".
     const workshopRole = effectiveMfgRole === 'PRODUCTION_MANAGER' || effectiveMfgRole === 'KCS';
     let workshopId: bigint | null | undefined;
-    if (dto.workshopId !== undefined && dto.workshopId !== null) {
+    if (isWorker) {
+      workshopId = undefined;
+    } else if (dto.workshopId !== undefined && dto.workshopId !== null) {
       if (!workshopRole) {
         throw new BadRequestException('Chỉ tài khoản QLSX hoặc KCS mới được gắn xưởng');
       }
@@ -292,7 +361,13 @@ export class UsersService {
       if (!workshop) throw new BadRequestException('Xưởng không tồn tại hoặc đã ngừng dùng');
     } else if (dto.workshopId === null) {
       workshopId = null;
-    } else if (!workshopRole && current.workshopId != null) {
+    } else if (
+      !workshopRole &&
+      current.workshopId != null &&
+      // Gói 2 (08/12/2026): xưởng của tài khoản công nhân (QLSX gắn lúc tạo / Admin gán) quyết định công tắc thống kê nhập và danh
+      // sách công nhân để chọn - form sửa tài khoản chung gọi route này không gửi workshopId, KHÔNG được xoá xưởng của công nhân.
+      !this.hasRole(current, BUSINESS_ROLES.FLOOR_WORKER)
+    ) {
       workshopId = null;
     }
 
@@ -316,7 +391,7 @@ export class UsersService {
       // held and assign the one paired with the new mfgRole. Roles the admin assigned by
       // hand (anything not in MFG_ROLE_TO_BUSINESS_ROLE) are never touched. Only runs when
       // the caller actually sets mfgRole.
-      if (dto.mfgRole !== undefined) {
+      if (dto.mfgRole !== undefined && !isWorker) {
         const managedRoleNames = Object.values(MFG_ROLE_TO_BUSINESS_ROLE);
         const managedRoles = await tx.role.findMany({
           where: { name: { in: managedRoleNames } },
@@ -358,7 +433,11 @@ export class UsersService {
     // current access token (stateless JWT) still works until it expires - same trade-off
     // documented in AuthService.changePassword. Audit log redacts the password field.
     await this.prisma.$transaction(async (tx) => {
-      await tx.user.update({ where: { id }, data: { password: hashedPassword } });
+      // Tài khoản công nhân (đăng nhập web bằng mật khẩu QLSX / Admin đặt): xoá trạng thái chờ đặt PIN + mở khoá tạm để vào được ngay.
+      const workerReset = this.hasRole(target, BUSINESS_ROLES.FLOOR_WORKER)
+        ? { pinPending: false, pinClaimExpiresAt: null, failedLoginCount: 0, lockedUntil: null }
+        : {};
+      await tx.user.update({ where: { id }, data: { password: hashedPassword, ...workerReset } });
       await tx.refreshToken.updateMany({
         where: { userId: id, revokedAt: null },
         data: { revokedAt: new Date() },
@@ -477,7 +556,7 @@ export class UsersService {
   }
 
   private hasRole(user: NonNullable<UserWithRoles>, roleName: string): boolean {
-    return user.roles.some((r) => r.role.name === roleName);
+    return (user.roles ?? []).some((r) => r.role.name === roleName);
   }
 
   /** Used by AuthService to validate credentials without exposing the password hash elsewhere. */
@@ -531,6 +610,7 @@ export class UsersService {
       isMaterialsManager: user.isMaterialsManager,
       workshopId: user.workshopId != null ? user.workshopId.toString() : null,
       workshopName: user.workshop?.name ?? null,
+      statsStages: user.statsStages ?? [],
     });
   }
 }

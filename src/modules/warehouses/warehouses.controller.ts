@@ -13,9 +13,13 @@ import {
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { PermissionAction } from '../../generated/prisma/client';
 import { PERMISSION_MODULES } from '../../common/constants/permission-modules.constant';
+import { DEFAULT_ROLES } from '../../common/constants/roles.constant';
+import { CurrentUser } from '../../common/decorators/current-user.decorator';
+import { RequireRole } from '../../common/decorators/require-role.decorator';
 import { PaginationQueryDto } from '../../common/dto/pagination-query.dto';
 import { RequirePermissions } from '../../common/decorators/require-permissions.decorator';
 import { CreateWarehouseDto } from './dto/create-warehouse.dto';
+import { UpdateWarehouseStatsEntryDto } from './dto/update-warehouse-stats-entry.dto';
 import { UpdateWarehouseDto } from './dto/update-warehouse.dto';
 import { WarehousesService } from './warehouses.service';
 
@@ -47,6 +51,17 @@ export class WarehousesController {
   @RequirePermissions({ module: PERMISSION_MODULES.WAREHOUSE, action: PermissionAction.UPDATE })
   update(@Param('id') id: string, @Body() dto: UpdateWarehouseDto) {
     return this.warehousesService.update(id, dto);
+  }
+
+  /** CK / ĐG ghi tên (09/12/2026): chỉ ADMIN bật / tắt "thủ kho nhập thay công nhân" của kho thành phẩm. */
+  @Patch(':id/stats-entry')
+  @RequireRole(DEFAULT_ROLES.ADMIN)
+  setStatsEntry(
+    @Param('id') id: string,
+    @Body() dto: UpdateWarehouseStatsEntryDto,
+    @CurrentUser('id') actorId: string,
+  ) {
+    return this.warehousesService.setStatsEntry(id, dto.enabled, actorId);
   }
 
   @Delete(':id')

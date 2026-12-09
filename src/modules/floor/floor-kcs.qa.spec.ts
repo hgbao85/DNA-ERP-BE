@@ -204,6 +204,7 @@ function makeReviewHarness(
     },
     cutBundle: { findMany: jest.fn().mockResolvedValue([]) },
     stepBatch: { findMany: jest.fn().mockResolvedValue([]) },
+    stepBundle: { findMany: jest.fn().mockResolvedValue([]) },
     pieceStepBatch: { findMany: jest.fn().mockResolvedValue([]) },
     materialYieldStepBatch: { findMany: jest.fn().mockResolvedValue([]) },
     productionInvoice: {

@@ -260,7 +260,7 @@ describe('Chuyền kiểm + Đóng gói QR (integration, real Postgres)', () => 
 
   // ---------------------------------------------------------------------------------------------
 
-  it('(a) tắt công tắc: API mới không chạy, nhập tay đóng gói như cũ, không tạo điểm / tổ mới', async () => {
+  it('(a) tắt công tắc: API mới không chạy, nhập tay đóng gói như cũ, không tạo điểm / tổ KCS chuyền kiểm mới', async () => {
     setFlag(false);
     const world = await newLenh(5, { a: 0, b: 0 });
     await expect(ck.scanContext(ckToken, ckWorker)).resolves.toEqual({ enabled: false });
@@ -287,18 +287,18 @@ describe('Chuyền kiểm + Đóng gói QR (integration, real Postgres)', () => 
         ),
       ),
     ).toMatch(/CK_DG_QR_ENABLED/);
-    expect(
-      msg(
-        await err(
-          floorAdmin.createWorker({
-            username: w.code('ckx').toLowerCase(),
-            firstName: 'A',
-            lastName: 'B',
-            stage: 'CHUYEN_KIEM',
-          }),
-        ),
-      ),
-    ).toMatch(/CK_DG_QR_ENABLED/);
+    // 09/12/2026 (CK / ĐG ghi tên): tạo công nhân Chuyền kiểm / Đóng gói KHÔNG cần công tắc quét nữa - nhưng bắt chọn kho thành phẩm;
+    // tổ KCS chuyền kiểm (đợt sau) vẫn chỉ khi bật CK_DG_QR_ENABLED.
+    const mkWorker = (stage: 'CHUYEN_KIEM' | 'KCS_CHUYEN_KIEM') =>
+      floorAdmin.createWorker({
+        username: w.code('ckx').toLowerCase(),
+        firstName: 'A',
+        lastName: 'B',
+        stage,
+        password: `Mk-${crypto.randomUUID()}`,
+      });
+    expect(msg(await err(mkWorker('CHUYEN_KIEM')))).toMatch(/Chọn kho thành phẩm/);
+    expect(msg(await err(mkWorker('KCS_CHUYEN_KIEM')))).toMatch(/CK_DG_QR_ENABLED/);
     // Bật công tắc: từ 28/11/2026 (đợt 2 câu 12) kho không nhập tay đóng gói nữa - chặn luôn.
     setFlag(true);
     expect(

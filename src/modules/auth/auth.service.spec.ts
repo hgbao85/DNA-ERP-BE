@@ -161,13 +161,13 @@ describe('AuthService', () => {
         ...overrides,
       });
 
-    it('chưa có PIN (pinPending) -> 403 PIN_SETUP_REQUIRED để FE chuyển sang màn đặt PIN, không thử mật khẩu', async () => {
+    it('chưa có mật khẩu (pinPending) -> 403 báo QLSX đặt mật khẩu, không thử mật khẩu', async () => {
       usersService.findAuthProfileByUsername.mockResolvedValue(
         worker({ pinPending: true, pinClaimExpiresAt: new Date(Date.now() + 1e6) }) as never,
       );
       await expect(
         authService.login({ username: 'phoi.a', password: rawPassword }),
-      ).rejects.toThrow(ForbiddenException);
+      ).rejects.toThrow('Tài khoản chưa có mật khẩu - báo QLSX đặt mật khẩu');
       expect(prisma.user.update).not.toHaveBeenCalled();
     });
 
@@ -188,7 +188,7 @@ describe('AuthService', () => {
       prisma.user.update.mockResolvedValue({ failedLoginCount: 4 });
       await expect(
         authService.login({ username: 'phoi.a', password: 'wrong-pin' }),
-      ).rejects.toThrow(/còn 1 lần thử/);
+      ).rejects.toThrow(/Sai mật khẩu - còn 1 lần thử/);
       prisma.user.update.mockResolvedValue({ failedLoginCount: 1 });
       await expect(
         authService.login({ username: 'phoi.a', password: 'wrong-pin' }),
@@ -708,7 +708,8 @@ describe('AuthService', () => {
           currentPassword: 'wrong-password',
           newPassword: 'BrandNewPassword456!',
         }),
-      ).rejects.toThrow(UnauthorizedException);
+        // 09/12/2026 (QA V1): 400 - phiên vẫn hợp lệ, 401 làm FE đăng xuất người dùng.
+      ).rejects.toThrow(BadRequestException);
 
       expect(prisma.user.update).not.toHaveBeenCalled();
       expect(prisma.refreshToken.updateMany).not.toHaveBeenCalled();

@@ -23,7 +23,6 @@ import { isCkDgQrEnabled } from '../ck-dg-qr/ck-dg-qr.config';
 import { MFG_FLOOR_WAREHOUSE_SCOPE } from '../../common/constants/role-permissions.constant';
 import { BUSINESS_ROLES } from '../../common/constants/roles.constant';
 import { lockBusinessKey } from '../../common/utils/advisory-lock.util';
-import { PIN_CLAIM_HOURS } from '../../common/utils/pin.util';
 import { parseBigIntId } from '../../common/utils/parse-bigint-id.util';
 import { toMaterialChoiceRef } from '../../common/utils/material-choice-ref.util';
 import { NOT_CANCELLED_ORDER } from '../../common/utils/cancelled-order.util';
@@ -35,8 +34,8 @@ import { PRISMA_SERVICE, PrismaServiceType, PrismaTx } from '../../prisma/prisma
 import { ProductionBatchesService } from '../production-batches/production-batches.service';
 import { SteelIssuesService } from '../steel-issues/steel-issues.service';
 import {
-  CK_DG_ACCOUNT_STAGES,
   CreateFloorWorkerDto,
+  ResetFloorWorkerPasswordDto,
   FloorAccountStage,
   FloorWorkerStage,
   UpdateFloorWorkerDto,
@@ -74,14 +73,21 @@ const FG_KINDS: readonly WorkstationKind[] = [
 ];
 const CK_DG_STAGES: readonly MfgStage[] = [MfgStage.CHUYEN_KIEM, MfgStage.DONG_GOI];
 
-/** Tổ mới (Chuyền kiểm / Đóng gói / KCS chuyền kiểm) chỉ tạo / đổi sang được khi bật CK_DG_QR_ENABLED. */
+/**
+ * 09/12/2026 (CK / ĐG ghi tên): tổ Chuyền kiểm / Đóng gói tạo / đổi sang được KHÔNG cần công tắc quét (công nhân chỉ xem số, thủ kho
+ * thành phẩm nhập thay). Riêng KCS chuyền kiểm (đợt sau) vẫn chỉ khi bật CK_DG_QR_ENABLED.
+ */
 function assertAccountStageAllowed(stage: FloorAccountStage | undefined): void {
-  if (stage && CK_DG_ACCOUNT_STAGES.includes(stage) && !isCkDgQrEnabled()) {
-    throw new BadRequestException(
-      'Tổ Chuyền kiểm / Đóng gói / KCS chuyền kiểm chưa bật (CK_DG_QR_ENABLED)',
-    );
+  if (stage === 'KCS_CHUYEN_KIEM' && !isCkDgQrEnabled()) {
+    throw new BadRequestException('Tổ KCS chuyền kiểm chưa bật (CK_DG_QR_ENABLED)');
   }
 }
+
+/** Tổ công nhân gắn kho Thành phẩm (warehouseScope = mã kho): chỉ Chuyền kiểm / Đóng gói. */
+const FG_WORKER_STAGES: readonly string[] = ['CHUYEN_KIEM', 'DONG_GOI'];
+const isFgStage = (stage: string | null | undefined): boolean =>
+  !!stage && FG_WORKER_STAGES.includes(stage);
+const FG_WORKER_NEED_WAREHOUSE = 'Chọn kho thành phẩm cho công nhân chuyền kiểm / đóng gói';
 
 /** Cùng mức với TX_OPTIONS của cut-allocation.service.ts: mọi chỗ giữ khoá `cut-allocation:<xưởng>` chờ lâu như nhau. */
 const CUT_LOCK_TX_OPTIONS = { maxWait: 10_000, timeout: 30_000 } as const;
@@ -99,6 +105,7 @@ const WORKER_SELECT = {
   pinClaimExpiresAt: true,
   pinSetAt: true,
   lockedUntil: true,
+  warehouseScope: true,
 } as const;
 
 /**
@@ -459,11 +466,60 @@ export class FloorAdminService {
       orderBy: [{ mfgRole: 'asc' }, { username: 'asc' }],
       select: WORKER_SELECT,
     });
-    return rows.map((u) => this.toWorker(u));
+    const names = await this.fgWarehouseNames(rows);
+    return rows.map((u) => this.toWorker(u, names));
+  }
+
+  /** Kho thành phẩm của công nhân CK / ĐG: mã phải là kho THANH_PHAM đang dùng, không ảo, chưa xoá. */
+  private async assertFgWarehouseCode(code: string | undefined): Promise<string> {
+    const c = code?.trim();
+    if (!c) throw new BadRequestException(FG_WORKER_NEED_WAREHOUSE);
+    const wh = await this.prisma.warehouse.findUnique({
+      where: { code: c },
+      select: { code: true, kind: true, isActive: true, deletedAt: true, isVirtual: true },
+    });
+    if (
+      !wh ||
+      wh.deletedAt ||
+      wh.isVirtual ||
+      !wh.isActive ||
+      wh.kind !== WarehouseKind.THANH_PHAM
+    ) {
+      throw new BadRequestException(FG_WORKER_NEED_WAREHOUSE);
+    }
+    return wh.code;
+  }
+
+  /** Tên kho thành phẩm theo mã cho các công nhân CK / ĐG (1 truy vấn; không có công nhân CK / ĐG thì không truy vấn). */
+  private async fgWarehouseNames(
+    rows: { mfgRole: MfgRole | null; warehouseScope?: string | null }[],
+  ): Promise<Map<string, string>> {
+    const codes = [
+      ...new Set(
+        rows
+          .filter((u) => isFgStage(u.mfgRole) && u.warehouseScope)
+          .map((u) => u.warehouseScope as string),
+      ),
+    ];
+    if (codes.length === 0) return new Map();
+    // Chỉ kho THÀNH PHẨM (QA T6 09/12): dữ liệu lệch (công nhân CK / ĐG mang mã kho Phôi) phải hiện "chưa gắn kho thành phẩm",
+    // không hiện tên kho Phôi như thể đã gắn đúng.
+    const whs = await this.prisma.warehouse.findMany({
+      where: { code: { in: codes }, kind: WarehouseKind.THANH_PHAM },
+      select: { code: true, name: true },
+    });
+    return new Map(whs.map((w) => [w.code, w.name]));
+  }
+
+  private async workerView(u: Parameters<FloorAdminService['toWorker']>[0]) {
+    return this.toWorker(u, await this.fgWarehouseNames([u]));
   }
 
   async createWorker(dto: CreateFloorWorkerDto, userId?: string) {
     assertAccountStageAllowed(dto.stage);
+    const fgWarehouseCode = isFgStage(dto.stage)
+      ? await this.assertFgWarehouseCode(dto.fgWarehouseCode)
+      : null;
     const scope = await this.workshopScope.getScope(userId);
     const role = await this.prisma.role.findUnique({
       where: { name: BUSINESS_ROLES.FLOOR_WORKER },
@@ -475,9 +531,8 @@ export class FloorAdminService {
     const existing = await this.prisma.user.findUnique({ where: { username } });
     if (existing) throw new ConflictException(`Tên đăng nhập ${username} đã có người dùng`);
 
-    // Chưa có PIN: password là hash của chuỗi ngẫu nhiên không ai biết; công nhân tự đặt PIN ở lần đăng nhập đầu
-    // (AuthService.pinSetup) - QLSX không bao giờ biết PIN. Hạn đặt PIN PIN_CLAIM_HOURS giờ.
-    const password = await argon2.hash(crypto.randomBytes(32).toString('hex'));
+    // 09/12/2026: bỏ quét QR - công nhân đăng nhập web bằng mật khẩu QLSX đặt lúc tạo (không còn bước tự đặt PIN).
+    const password = await argon2.hash(dto.password);
     try {
       const created = await this.prisma.user.create({
         data: {
@@ -489,14 +544,15 @@ export class FloorAdminService {
           mfgRole: dto.stage as MfgRole,
           // X4: công nhân QLSX gắn xưởng tạo thuộc xưởng đó (quét QR cũng theo xưởng này).
           workshopId: scope.workshopId,
-          warehouseScope: MFG_FLOOR_WAREHOUSE_SCOPE,
-          pinPending: true,
-          pinClaimExpiresAt: new Date(Date.now() + PIN_CLAIM_HOURS * 3_600_000),
+          // CK / ĐG: warehouseScope = mã kho thành phẩm (so khớp item.warehouseCode); Phôi / Hàn / Sơn giữ kho phoi-son-han.
+          warehouseScope: fgWarehouseCode ?? MFG_FLOOR_WAREHOUSE_SCOPE,
+          pinPending: false,
+          pinClaimExpiresAt: null,
           roles: { create: { roleId: role.id } },
         },
         select: WORKER_SELECT,
       });
-      return this.toWorker(created);
+      return await this.workerView(created);
     } catch (e) {
       if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === 'P2002') {
         throw new ConflictException(`Tên đăng nhập ${username} đã có người dùng`);
@@ -507,7 +563,21 @@ export class FloorAdminService {
 
   async updateWorker(id: string, dto: UpdateFloorWorkerDto, userId?: string) {
     assertAccountStageAllowed(dto.stage);
-    await this.findWorkerOrThrow(id, userId);
+    const current = await this.findWorkerOrThrow(id, userId);
+    // Kho thành phẩm: đổi sang / ở lại tổ CK / ĐG thì phải có kho; rời tổ CK / ĐG thì về kho phoi-son-han.
+    const newStage: string | null = dto.stage ?? current.mfgRole;
+    let warehouseScope: string | undefined;
+    if (isFgStage(newStage)) {
+      const keepCurrent =
+        isFgStage(current.mfgRole) &&
+        !!current.warehouseScope &&
+        current.warehouseScope !== MFG_FLOOR_WAREHOUSE_SCOPE;
+      if (dto.fgWarehouseCode !== undefined || !keepCurrent) {
+        warehouseScope = await this.assertFgWarehouseCode(dto.fgWarehouseCode);
+      }
+    } else if (isFgStage(current.mfgRole)) {
+      warehouseScope = MFG_FLOOR_WAREHOUSE_SCOPE;
+    }
     const updated = await this.prisma.$transaction(async (tx) => {
       const u = await tx.user.update({
         where: { id },
@@ -516,11 +586,16 @@ export class FloorAdminService {
           lastName: dto.lastName?.trim(),
           mfgRole: dto.stage as MfgRole | undefined,
           isActive: dto.isActive,
+          warehouseScope,
         },
         select: WORKER_SELECT,
       });
-      // Khoá hoặc đổi tổ -> đăng xuất mọi máy (token cũ còn mang tổ cũ trong mfgRole).
-      if (dto.isActive === false || dto.stage) {
+      // Khoá, đổi tổ hoặc đổi kho THẬT -> đăng xuất mọi máy (token cũ còn mang tổ / kho cũ). Gửi lại đúng tổ / kho đang có (form sửa
+      // tên vẫn gửi kèm) thì không đăng xuất (tester-api 09/12: trước đây sửa tên làm công nhân bị đăng xuất vô cớ).
+      const stageChanged = dto.stage !== undefined && dto.stage !== current.mfgRole;
+      const scopeChanged =
+        warehouseScope !== undefined && warehouseScope !== current.warehouseScope;
+      if (dto.isActive === false || stageChanged || scopeChanged) {
         await tx.refreshToken.updateMany({
           where: { userId: id, revokedAt: null },
           data: { revokedAt: new Date() },
@@ -528,23 +603,23 @@ export class FloorAdminService {
       }
       return u;
     });
-    return this.toWorker(updated);
+    return this.workerView(updated);
   }
 
   /**
-   * "Cho đặt lại PIN" (quên PIN / nghi bị lộ): xoá PIN cũ (đổi sang hash ngẫu nhiên), tài khoản về trạng thái chờ đặt PIN trong
-   * PIN_CLAIM_HOURS giờ, mở khoá, đăng xuất mọi máy. Công nhân tự đặt PIN mới ở lần đăng nhập kế - QLSX không biết PIN.
+   * "Đặt lại mật khẩu" (path giữ tên reset-pin cho FE cũ): QLSX đặt mật khẩu mới cho công nhân, mở khoá, đăng xuất mọi máy
+   * (09/12/2026: bỏ luồng công nhân tự đặt PIN).
    */
-  async resetWorkerPin(id: string, userId?: string) {
+  async resetWorkerPin(id: string, dto: ResetFloorWorkerPasswordDto, userId?: string) {
     await this.findWorkerOrThrow(id, userId);
-    const password = await argon2.hash(crypto.randomBytes(32).toString('hex'));
+    const password = await argon2.hash(dto.password);
     const updated = await this.prisma.$transaction(async (tx) => {
       const u = await tx.user.update({
         where: { id },
         data: {
           password,
-          pinPending: true,
-          pinClaimExpiresAt: new Date(Date.now() + PIN_CLAIM_HOURS * 3_600_000),
+          pinPending: false,
+          pinClaimExpiresAt: null,
           failedLoginCount: 0,
           lockedUntil: null,
         },
@@ -556,7 +631,7 @@ export class FloorAdminService {
       });
       return u;
     });
-    return this.toWorker(updated);
+    return this.workerView(updated);
   }
 
   /** Mở khoá sớm tài khoản đang bị khoá tạm do nhập sai PIN quá 5 lần. */
@@ -567,7 +642,7 @@ export class FloorAdminService {
       data: { failedLoginCount: 0, lockedUntil: null },
       select: WORKER_SELECT,
     });
-    return this.toWorker(updated);
+    return this.workerView(updated);
   }
 
   /** Có `actorId` thì kiểm thêm công nhân thuộc xưởng người thao tác (hoặc chưa khai xưởng). */
@@ -578,7 +653,7 @@ export class FloorAdminService {
         deletedAt: null,
         roles: { some: { role: { name: BUSINESS_ROLES.FLOOR_WORKER } } },
       },
-      select: { id: true, workshopId: true },
+      select: { id: true, workshopId: true, mfgRole: true, warehouseScope: true },
     });
     if (!u) throw new NotFoundException(`Không có tài khoản công nhân ${id}`);
     if (actorId) {
@@ -591,19 +666,23 @@ export class FloorAdminService {
     return u;
   }
 
-  private toWorker(u: {
-    id: string;
-    username: string;
-    firstName: string;
-    lastName: string;
-    mfgRole: MfgRole | null;
-    isActive: boolean;
-    createdAt: Date;
-    pinPending: boolean;
-    pinClaimExpiresAt: Date | null;
-    pinSetAt: Date | null;
-    lockedUntil: Date | null;
-  }) {
+  private toWorker(
+    u: {
+      id: string;
+      username: string;
+      firstName: string;
+      lastName: string;
+      mfgRole: MfgRole | null;
+      isActive: boolean;
+      createdAt: Date;
+      pinPending: boolean;
+      pinClaimExpiresAt: Date | null;
+      pinSetAt: Date | null;
+      lockedUntil: Date | null;
+      warehouseScope?: string | null;
+    },
+    fgNames?: Map<string, string>,
+  ) {
     const now = new Date();
     // ADMIN_SET: tài khoản tạo từ trước khi có luồng tự đặt PIN (pinSetAt trống) - PIN do QLSX đặt nên QLSX biết;
     // nên cho đặt lại để chính công nhân giữ PIN.
@@ -629,7 +708,25 @@ export class FloorAdminService {
       pinSetAt: u.pinSetAt,
       /** Còn khoá tạm (nhập sai PIN quá 5 lần) đến giờ này; null = không khoá. */
       lockedUntil: u.lockedUntil && u.lockedUntil > now ? u.lockedUntil : null,
+      /** Kho thành phẩm của công nhân CK / ĐG (mã + tên); null với Phôi / Hàn / Sơn và khi mã không phải kho thành phẩm. */
+      ...this.fgWarehouseOf(u, fgNames),
     };
+  }
+
+  /**
+   * Có `fgNames` (danh sách, chỉ chứa kho THÀNH PHẨM): mã không có trong đó = dữ liệu lệch -> null cả mã lẫn tên (QA T6 09/12). Không
+   * có `fgNames` (vừa tạo / sửa - mã đã qua `assertFgWarehouseCode`): trả mã, tên null.
+   */
+  private fgWarehouseOf(
+    u: { mfgRole: MfgRole | null; warehouseScope?: string | null },
+    fgNames?: Map<string, string>,
+  ): { fgWarehouseCode: string | null; fgWarehouseName: string | null } {
+    if (!isFgStage(u.mfgRole) || !u.warehouseScope) {
+      return { fgWarehouseCode: null, fgWarehouseName: null };
+    }
+    if (!fgNames) return { fgWarehouseCode: u.warehouseScope, fgWarehouseName: null };
+    const name = fgNames.get(u.warehouseScope) ?? null;
+    return { fgWarehouseCode: name ? u.warehouseScope : null, fgWarehouseName: name };
   }
 
   /** Tiến độ của tổ trên 1 PI - xem `progressFrom`. */

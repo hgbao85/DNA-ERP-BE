@@ -22,6 +22,7 @@ import { ChangeWorkshopDto } from './dto/change-workshop.dto';
 import { UpdateItemLsxDto } from './dto/update-item-lsx.dto';
 import { CreateProductionInvoiceDto } from './dto/create-production-invoice.dto';
 import { ClaimSoloDto } from './dto/claim-solo.dto';
+import { FgEntryKindQueryDto, FgEntryRecentQueryDto } from './dto/fg-entry.dto';
 import { MergeProductionInvoiceDto } from './dto/merge-production-invoice.dto';
 import { RecordPackagingDto } from './dto/record-packaging.dto';
 import { RecordTransferCheckDto } from './dto/record-transfer-check.dto';
@@ -494,6 +495,39 @@ export class ProductionInvoicesController {
     return this.productionInvoicesService.recordPackaging(id, itemId, dto, userId, {
       roles: user.roles,
       warehouseScope: user.warehouseScope ?? null,
+    });
+  }
+
+  // ─── CK / ĐG ghi tên (09/12/2026): thủ kho thành phẩm nhập thay công nhân ───────────────
+
+  /** Công tắc + công nhân hợp lệ của kho chứa SKU (ô chọn người làm). Thủ kho đúng kho hoặc Admin. */
+  @Get(':id/items/:itemId/fg-workers')
+  @RequirePermissions(VIEW)
+  listFgWorkers(
+    @Param('id') id: string,
+    @Param('itemId') itemId: string,
+    @Query() query: FgEntryKindQueryDto,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.productionInvoicesService.listFgWorkersForItem(id, itemId, query.kind, {
+      roles: user.roles,
+      warehouseScope: user.warehouseScope ?? null,
+    });
+  }
+
+  /**
+   * Các lần nhập gần nhất ("Lần nhập gần đây"). Path 2 đoạn 'fg-entry/recent' - CỐ Ý không dùng 1 đoạn: @Get(':id') (findOne,
+   * khai TRƯỚC) sẽ nuốt path 1 đoạn thành id (cùng lý do 'transfer-check/batch').
+   */
+  @Get('fg-entry/recent')
+  @RequirePermissions(VIEW)
+  listRecentFgEntries(
+    @Query() query: FgEntryRecentQueryDto,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.productionInvoicesService.listRecentFgEntries(query.kind, query.limit ?? 20, {
+      id: user.id,
+      roles: user.roles,
     });
   }
 }

@@ -1,5 +1,5 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import { IsEnum, IsIn, IsOptional, IsString } from 'class-validator';
+import { IsBoolean, IsEnum, IsIn, IsOptional, IsString } from 'class-validator';
 import { ProcessStep } from '../../../generated/prisma/client';
 import { FLOOR_WORKER_STAGES, FloorWorkerStage } from './floor-worker.dto';
 
@@ -47,6 +47,12 @@ export class SendStepGroupDto {
   @IsOptional()
   @IsString()
   workerId?: string | null;
+
+  /** Gói 2: true = nhóm cả tổ (thống kê nhập thay), không gửi workerId. */
+  @ApiPropertyOptional({ type: Boolean })
+  @IsOptional()
+  @IsBoolean()
+  isTeam?: boolean;
 }
 
 export class ScanContextQueryDto {

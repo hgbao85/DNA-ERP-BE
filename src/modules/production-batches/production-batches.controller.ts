@@ -5,18 +5,21 @@ import {
   ForbiddenException,
   Get,
   Headers,
+  Inject,
   Param,
   Post,
   Query,
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
-import { MfgRole, PermissionAction } from '../../generated/prisma/client';
+import { MfgRole, MfgStage, PermissionAction } from '../../generated/prisma/client';
 import { LEGACY_HAN_SON_REPORT_CLOSED_MESSAGE } from '../../common/constants/legacy-floor-report.constant';
 import { PERMISSION_MODULES } from '../../common/constants/permission-modules.constant';
 import { PaginationQueryDto } from '../../common/dto/pagination-query.dto';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { RequireMfgRole } from '../../common/decorators/require-mfg-role.decorator';
 import { RequirePermissions } from '../../common/decorators/require-permissions.decorator';
+import { PRISMA_SERVICE, PrismaServiceType } from '../../prisma/prisma.service';
+import { phoiWorkshopOfOrder, resolveManualActor } from '../floor/floor-entry-worker.util';
 import { CreatePieceStepBatchDto } from './dto/create-piece-step-batch.dto';
 import { CreateProductionBatchDto } from './dto/create-production-batch.dto';
 import { ListPieceStepBundlesQueryDto } from './dto/list-piece-step-bundles-query.dto';
@@ -44,7 +47,10 @@ function rejectHanSon(mfgRole: string | null): void {
 @ApiBearerAuth()
 @Controller({ version: '1' })
 export class ProductionBatchesController {
-  constructor(private readonly productionBatchesService: ProductionBatchesService) {}
+  constructor(
+    private readonly productionBatchesService: ProductionBatchesService,
+    @Inject(PRISMA_SERVICE) private readonly prisma: PrismaServiceType,
+  ) {}
 
   // ─── Tổ Phôi/Hàn/Sơn (mfgRole = PHOI|HAN|SON) - báo sản lượng ────────────────
   // PHOI ở đây là "Phôi tự báo cắt xong vật tư thành phẩm" (needsHan=false, vd chân nhôm) - khác
@@ -95,13 +101,8 @@ export class ProductionBatchesController {
     @Headers('idempotency-key') idempotencyKey: string | undefined,
   ) {
     rejectHanSon(mfgRole);
-    return this.productionBatchesService.recordProductionBatch(
-      id,
-      dto,
-      userId,
-      mfgRole,
-      idempotencyKey,
-    );
+    // Gói 2: xưởng Phôi của lệnh bật thống kê nhập thì phải chọn công nhân (đợt cả tổ); xưởng tắt thì như cũ (actor = undefined).
+    return this.recordWithActor(id, dto, userId, mfgRole, idempotencyKey);
   }
 
   /** "Gửi KCS" - đóng ProductionBatch đang OPEN, chuyển AWAITING_QC (+ trừ tồn đoạn sắt nếu có -
@@ -183,12 +184,15 @@ export class ProductionBatchesController {
     if (!idempotencyKey) {
       throw new BadRequestException('Header Idempotency-Key là bắt buộc');
     }
-    return this.productionBatchesService.recordPieceStepBatch(
-      id,
-      dto,
-      userId,
-      mfgRole,
-      idempotencyKey,
+    return this.manualActor(id, userId, dto.workerId).then((actor) =>
+      this.productionBatchesService.recordPieceStepBatch(
+        id,
+        dto,
+        userId,
+        mfgRole,
+        idempotencyKey,
+        actor,
+      ),
     );
   }
 
@@ -230,5 +234,35 @@ export class ProductionBatchesController {
   @RequirePermissions(VIEW)
   findAllPieceStepBundles(@Query() query: ListPieceStepBundlesQueryDto) {
     return this.productionBatchesService.findAllPieceStepBundles(query);
+  }
+
+  /** "Lưu đợt": Phôi thì phải chọn công nhân khi xưởng của lệnh bật thống kê nhập; Hàn / Sơn (route cũ đã đóng) không đổi. */
+  private async recordWithActor(
+    id: string,
+    dto: RecordProductionBatchDto,
+    userId: string,
+    mfgRole: string | null,
+    idempotencyKey: string | undefined,
+  ) {
+    const actor =
+      dto.stage === MfgStage.PHOI ? await this.manualActor(id, userId, dto.workerId) : undefined;
+    return this.productionBatchesService.recordProductionBatch(
+      id,
+      dto,
+      userId,
+      mfgRole,
+      idempotencyKey,
+      undefined,
+      actor,
+    );
+  }
+
+  /** Gói 2: người làm của lần nhập tay Phôi (xem `resolveManualActor`); id lệnh sai thì để service báo 404 như cũ. */
+  private async manualActor(orderId: string, userId: string, workerId: string | undefined) {
+    return resolveManualActor(this.prisma, {
+      enteredById: userId,
+      workerId,
+      workshopId: await phoiWorkshopOfOrder(this.prisma, orderId),
+    });
   }
 }

@@ -2,6 +2,7 @@ import { BadRequestException, Inject, Injectable } from '@nestjs/common';
 import {
   CutBundleStatus,
   MfgStage,
+  ProcessStep,
   ProductionBatchStatus,
   StepBundleStatus,
 } from '../../generated/prisma/client';
@@ -14,6 +15,7 @@ import {
   vnDayKey,
   vnDayStart,
 } from '../../common/utils/floor-stats.util';
+import { processStepLabel } from '../../common/constants/process-steps.constant';
 import { WorkshopScopeService } from '../../common/workshop-scope/workshop-scope.service';
 import { PRISMA_SERVICE, PrismaServiceType } from '../../prisma/prisma.service';
 import { FloorStatsQueryDto } from './dto/floor-stats.dto';
@@ -47,10 +49,22 @@ export interface FloorStatRow {
   /** NULL = đợt cũ chưa ghi người làm (trước QR) hoặc đợt công đoạn phụ gom nhiều người. */
   workerId: string | null;
   workerName: string | null;
+  /** Gói 2: đợt cả tổ (thống kê nhập thay) - xếp dưới dòng "Cả tổ" (workerId null), KHÔNG dưới tên tài khoản nhập. Chỉ có khi true. */
+  isTeam?: true;
   /** Cỡ đoạn + loại sắt ("185mm · Sắt phi 4") hoặc tên mảnh ("Mê ngồi"). */
   label: string;
   passed: number;
   failed: number;
+}
+
+/** "Đã làm" của 1 người theo loại việc (Gói 2) - không cộng lẫn đơn vị. */
+export interface DoneByKind {
+  kind: 'CUT' | 'STEP' | 'PIECE';
+  step: ProcessStep | null;
+  stage: MfgStage | null;
+  label: string;
+  unit: 'đoạn' | 'mảnh';
+  qty: number;
 }
 
 export interface FloorStatPending {
@@ -58,6 +72,8 @@ export interface FloorStatPending {
   /** Người làm (cùng quy ước FloorStatRow) - để màn hình lọc "đang chờ" theo công nhân cùng với số đã duyệt. */
   workerId: string | null;
   workerName: string | null;
+  /** Gói 2: nhóm cả tổ - xem FloorStatRow.isTeam. */
+  isTeam?: true;
   /** Đã báo, QLSX chưa gửi KCS. */
   notSent: number;
   /** Đã gửi, chờ KCS duyệt. */
@@ -70,6 +86,13 @@ const MAX_ROWS = 50_000;
 const USER_NAME = { select: { firstName: true, lastName: true, username: true } } as const;
 type NamedUser = { firstName: string; lastName: string; username: string } | null;
 const fullName = (u: NamedUser) => (u ? `${u.lastName} ${u.firstName}`.trim() || u.username : null);
+
+/** Gói 2: tên dòng của đợt cả tổ trong báo cáo. */
+const TEAM_NAME = 'Cả tổ';
+type Owner = { id: string | null; user: NamedUser; isTeam?: boolean };
+/** Người làm của 1 đợt: đợt cả tổ -> "Cả tổ" (không dưới tên người nhập, Q9); còn lại là chủ đợt như cũ. */
+const ownerOf = (isTeam: boolean | undefined, id: string | null, user: NamedUser): Owner =>
+  isTeam ? { id: null, user: null, isTeam: true } : { id, user };
 
 /** PI của lô mảnh - để lọc theo xưởng hàng đợi (X4 16/11). */
 const BATCH_PI = {
@@ -135,7 +158,7 @@ export class FloorStatsService {
             where: {
               cutBundleId: { not: null },
               reviewedAt,
-              ...(workerId ? { cutBundle: { openedById: workerId } } : {}),
+              ...(workerId ? { cutBundle: { openedById: workerId, isTeam: false } } : {}),
             },
             select: {
               reviewedAt: true,
@@ -144,6 +167,7 @@ export class FloorStatsService {
                 select: {
                   openedById: true,
                   openedBy: USER_NAME,
+                  isTeam: true,
                   steelIssue: { select: { productionInvoiceId: true } },
                   segments: { select: { segmentSpecId: true, qty: true, segmentSpec: SEG_SPEC } },
                 },
@@ -156,7 +180,7 @@ export class FloorStatsService {
             where: {
               stepBundleId: { not: null },
               reviewedAt,
-              ...(workerId ? { stepBundle: { reportedById: workerId } } : {}),
+              ...(workerId ? { stepBundle: { reportedById: workerId, isTeam: false } } : {}),
             },
             select: {
               reviewedAt: true,
@@ -167,6 +191,7 @@ export class FloorStatsService {
                   productionInvoiceId: true,
                   reportedById: true,
                   reportedBy: USER_NAME,
+                  isTeam: true,
                   batches: {
                     select: {
                       segments: {
@@ -185,7 +210,7 @@ export class FloorStatsService {
           reviewedAt,
           productionBatch: {
             stage: { in: stages },
-            ...(workerId ? { reportedById: workerId } : {}),
+            ...(workerId ? { reportedById: workerId, isTeam: false } : {}),
           },
         },
         select: {
@@ -197,6 +222,7 @@ export class FloorStatsService {
               reportedQty: true,
               reportedById: true,
               reportedBy: USER_NAME,
+              isTeam: true,
               piece: { select: { name: true } },
               productionOrder: BATCH_PI,
             },
@@ -232,13 +258,13 @@ export class FloorStatsService {
     const add = (
       reviewDate: Date,
       op: StatOp,
-      worker: { id: string | null; user: NamedUser },
+      worker: Owner,
       label: string,
       passed: number,
       failed: number,
     ) => {
       const bucket = bucketKey(reviewDate, groupBy);
-      const key = `${bucket}|${op}|${worker.id ?? ''}|${label}`;
+      const key = `${bucket}|${op}|${worker.isTeam ? 'team' : (worker.id ?? '')}|${label}`;
       const cur = rows.get(key);
       if (cur) {
         cur.passed += passed;
@@ -248,7 +274,8 @@ export class FloorStatsService {
           bucket,
           op,
           workerId: worker.id,
-          workerName: fullName(worker.user),
+          workerName: worker.isTeam ? TEAM_NAME : fullName(worker.user),
+          ...(worker.isTeam ? { isTeam: true as const } : {}),
           label,
           passed,
           failed,
@@ -269,7 +296,7 @@ export class FloorStatsService {
         add(
           r.reviewedAt,
           'CAT',
-          { id: b.openedById, user: b.openedBy },
+          ownerOf(b.isTeam, b.openedById, b.openedBy),
           specLabel(seg.segmentSpec),
           Math.max(0, seg.qty - failed - short),
           failed,
@@ -300,7 +327,7 @@ export class FloorStatsService {
         add(
           r.reviewedAt,
           b.step,
-          { id: b.reportedById, user: b.reportedBy },
+          ownerOf(b.isTeam, b.reportedById, b.reportedBy),
           specLabel(d.spec),
           Math.max(0, d.qty - failed - short),
           failed,
@@ -315,7 +342,7 @@ export class FloorStatsService {
       add(
         r.reviewedAt,
         pb.stage as StatOp,
-        { id: pb.reportedById, user: pb.reportedBy },
+        ownerOf(pb.isTeam, pb.reportedById, pb.reportedBy),
         pb.piece.name,
         pb.reportedQty,
         r.failedQty,
@@ -379,7 +406,7 @@ export class FloorStatsService {
             where: {
               cutBundle: {
                 status: { in: [CutBundleStatus.CUTTING, CutBundleStatus.AWAITING_QC] },
-                ...(workerId ? { openedById: workerId } : {}),
+                ...(workerId ? { openedById: workerId, isTeam: false } : {}),
               },
             },
             select: {
@@ -389,6 +416,7 @@ export class FloorStatsService {
                   status: true,
                   openedById: true,
                   openedBy: USER_NAME,
+                  isTeam: true,
                   steelIssue: { select: { productionInvoiceId: true } },
                 },
               },
@@ -403,7 +431,7 @@ export class FloorStatsService {
                   { stepBundleId: null },
                   { stepBundle: { status: StepBundleStatus.AWAITING_QC } },
                 ],
-                ...(workerId ? { reportedById: workerId } : {}),
+                ...(workerId ? { reportedById: workerId, isTeam: false } : {}),
               },
             },
             select: {
@@ -415,6 +443,7 @@ export class FloorStatsService {
                   stepBundleId: true,
                   reportedById: true,
                   reportedBy: USER_NAME,
+                  isTeam: true,
                 },
               },
             },
@@ -424,7 +453,7 @@ export class FloorStatsService {
         where: {
           status: { in: [ProductionBatchStatus.OPEN, ProductionBatchStatus.AWAITING_QC] },
           stage: { in: stages },
-          ...(workerId ? { reportedById: workerId } : {}),
+          ...(workerId ? { reportedById: workerId, isTeam: false } : {}),
         },
         select: {
           stage: true,
@@ -432,6 +461,7 @@ export class FloorStatsService {
           reportedQty: true,
           reportedById: true,
           reportedBy: USER_NAME,
+          isTeam: true,
           productionOrder: BATCH_PI,
         },
       }),
@@ -460,17 +490,13 @@ export class FloorStatsService {
     ]);
 
     const acc = new Map<string, FloorStatPending>();
-    const bump = (
-      op: StatOp,
-      worker: { id: string | null; user: NamedUser },
-      kind: 'notSent' | 'awaitingQc',
-      qty: number,
-    ) => {
-      const key = `${op}|${worker.id ?? ''}`;
-      const cur = acc.get(key) ?? {
+    const bump = (op: StatOp, worker: Owner, kind: 'notSent' | 'awaitingQc', qty: number) => {
+      const key = `${op}|${worker.isTeam ? 'team' : (worker.id ?? '')}`;
+      const cur: FloorStatPending = acc.get(key) ?? {
         op,
         workerId: worker.id,
-        workerName: fullName(worker.user),
+        workerName: worker.isTeam ? TEAM_NAME : fullName(worker.user),
+        ...(worker.isTeam ? { isTeam: true as const } : {}),
         notSent: 0,
         awaitingQc: 0,
       };
@@ -480,14 +506,14 @@ export class FloorStatsService {
     for (const s of cut)
       bump(
         'CAT',
-        { id: s.cutBundle.openedById, user: s.cutBundle.openedBy },
+        ownerOf(s.cutBundle.isTeam, s.cutBundle.openedById, s.cutBundle.openedBy),
         s.cutBundle.status === CutBundleStatus.AWAITING_QC ? 'awaitingQc' : 'notSent',
         s.qty,
       );
     for (const s of step)
       bump(
         s.stepBatch.step,
-        { id: s.stepBatch.reportedById, user: s.stepBatch.reportedBy },
+        ownerOf(s.stepBatch.isTeam, s.stepBatch.reportedById, s.stepBatch.reportedBy),
         s.stepBatch.stepBundleId ? 'awaitingQc' : 'notSent',
         s.qty,
       );
@@ -495,7 +521,7 @@ export class FloorStatsService {
       if ((STAT_OPS as readonly string[]).includes(b.stage)) {
         bump(
           b.stage as StatOp,
-          { id: b.reportedById, user: b.reportedBy },
+          ownerOf(b.isTeam, b.reportedById, b.reportedBy),
           b.status === ProductionBatchStatus.AWAITING_QC ? 'awaitingQc' : 'notSent',
           b.reportedQty,
         );
@@ -512,7 +538,72 @@ export class FloorStatsService {
    * gửi lên đều bị bỏ - công nhân A không bao giờ xem được số của công nhân B (người xem toàn xưởng là QLSX/BOSS/ADMIN
    * qua `getStats`).
    */
-  getMyStats(userId: string, q: Pick<FloorStatsQueryDto, 'from' | 'to' | 'groupBy'>) {
-    return this.getStats({ from: q.from, to: q.to, groupBy: q.groupBy, workerId: userId });
+  async getMyStats(userId: string, q: Pick<FloorStatsQueryDto, 'from' | 'to' | 'groupBy'>) {
+    const stats = await this.getStats({
+      from: q.from,
+      to: q.to,
+      groupBy: q.groupBy,
+      workerId: userId,
+    });
+    // Gói 2 (K8 / Q9): `doneByKind` = số ĐÃ LÀM theo NGƯỜI LÀM (FloorReport.workerId, mọi xưởng), tách theo loại việc để không cộng lẫn
+    // đơn vị (đoạn cắt / đoạn từng công đoạn phụ / mảnh từng tổ). Lần báo tính vào ngày của chính nó; dòng huỷ (qty âm) tính về
+    // NGÀY CỦA LẦN GỐC (reversalOf.createdAt) nên kỳ đã qua không bị trừ / âm vì huỷ muộn. Nhóm có số 0 thì bỏ.
+    const start = vnDayStart(stats.range.from);
+    const endDay = vnDayStart(stats.range.to);
+    const doneByKind: DoneByKind[] = [];
+    if (start && endDay) {
+      const inRange = { gte: start, lt: new Date(endDay.getTime() + 24 * 3600 * 1000) };
+      const kindSelect = {
+        stepBatch: { select: { step: true } },
+        productionBatch: { select: { stage: true } },
+      } as const;
+      const rows = await this.prisma.floorReport.findMany({
+        where: {
+          workerId: userId,
+          OR: [
+            { reversalOfId: null, createdAt: inRange },
+            { reversalOfId: { not: null }, reversalOf: { is: { createdAt: inRange } } },
+          ],
+        },
+        select: {
+          kind: true,
+          lines: { select: { qty: true } },
+          ...kindSelect,
+          reversalOf: { select: kindSelect },
+        },
+      });
+      const acc = new Map<string, DoneByKind>();
+      for (const r of rows) {
+        const step = r.stepBatch?.step ?? r.reversalOf?.stepBatch?.step ?? null;
+        const stage = r.productionBatch?.stage ?? r.reversalOf?.productionBatch?.stage ?? null;
+        let item: Omit<DoneByKind, 'qty'> | null = null;
+        if (r.kind === 'CUT') {
+          item = { kind: 'CUT', step: null, stage: null, label: 'Cắt', unit: 'đoạn' };
+        } else if (r.kind === 'STEP' && step) {
+          item = { kind: 'STEP', step, stage: null, label: processStepLabel(step), unit: 'đoạn' };
+        } else if (r.kind === 'PIECE' && stage) {
+          item = {
+            kind: 'PIECE',
+            step: null,
+            stage,
+            label: `Mảnh ${stage === MfgStage.HAN ? 'Hàn' : stage === MfgStage.SON ? 'Sơn' : 'Phôi'}`,
+            unit: 'mảnh',
+          };
+        }
+        // Đợt đã bị xoá hẳn (cả lần gốc lẫn dòng huỷ mất FK) thì không biết loại việc: bỏ, 2 phía triệt tiêu nhau.
+        if (!item) continue;
+        const key = `${item.kind}|${item.step ?? ''}|${item.stage ?? ''}`;
+        const qty = r.lines.reduce((n, l) => n + l.qty, 0);
+        const cur = acc.get(key);
+        if (cur) cur.qty += qty;
+        else acc.set(key, { ...item, qty });
+      }
+      const rank = (d: DoneByKind) =>
+        opRank((d.kind === 'CUT' ? 'CAT' : (d.step ?? d.stage)) as StatOp);
+      doneByKind.push(
+        ...[...acc.values()].filter((d) => d.qty !== 0).sort((a, b) => rank(a) - rank(b)),
+      );
+    }
+    return { ...stats, doneByKind };
   }
 }

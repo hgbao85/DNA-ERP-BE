@@ -63,13 +63,14 @@ describe('FloorScanService', () => {
   let prisma: {
     workstation: { findUnique: jest.Mock };
     warehouse: { findUnique: jest.Mock };
-    workshop: { findFirst: jest.Mock };
+    workshop: { findFirst: jest.Mock; findUnique: jest.Mock };
+    user: { findUnique: jest.Mock };
     productionOrder: { findMany: jest.Mock; findFirst: jest.Mock };
     productionInvoice: { findUniqueOrThrow: jest.Mock };
     productionBatch: { groupBy: jest.Mock };
     steelIssue: { findMany: jest.Mock; groupBy: jest.Mock; findUnique: jest.Mock };
     productionInvoiceItem: { findMany: jest.Mock };
-    floorReport: { findMany: jest.Mock };
+    floorReport: { findMany: jest.Mock; findUnique: jest.Mock };
     bomPiece: { findMany: jest.Mock };
   };
   let steelIssues: {
@@ -98,7 +99,13 @@ describe('FloorScanService', () => {
       workstation: { findUnique: jest.fn().mockResolvedValue(laser) },
       // Máy chưa gắn xưởng -> xưởng mặc định = xưởng của kho gốc 'phoi-son-han' (Phú An, id 1).
       warehouse: { findUnique: jest.fn().mockResolvedValue({ workshopId: 1n }) },
-      workshop: { findFirst: jest.fn().mockResolvedValue({ id: 1n }) },
+      workshop: {
+        findFirst: jest.fn().mockResolvedValue({ id: 1n }),
+        // Gói 2: công tắc thống kê nhập của xưởng - mặc định TẮT (xưởng nào cũng vậy).
+        findUnique: jest.fn().mockResolvedValue({ name: 'Phú An', statsEntryEnabled: false }),
+      },
+      // Gói 2: công nhân chưa gắn xưởng (chỉ xét xưởng của máy).
+      user: { findUnique: jest.fn().mockResolvedValue({ workshopId: null }) },
       productionOrder: { findMany: jest.fn().mockResolvedValue([]), findFirst: jest.fn() },
       productionInvoice: {
         findUniqueOrThrow: jest.fn().mockResolvedValue({ id: 45n, code: 'PI-45' }),
@@ -111,7 +118,10 @@ describe('FloorScanService', () => {
       },
       // Mock tôn trọng điều kiện lọc (PI trong danh sách, có xưởng) để bắt lỗi truy vấn sai PI.
       productionInvoiceItem: { findMany: jest.fn().mockImplementation(filterPiItems) },
-      floorReport: { findMany: jest.fn().mockResolvedValue([]) },
+      floorReport: {
+        findMany: jest.fn().mockResolvedValue([]),
+        findUnique: jest.fn().mockResolvedValue(null),
+      },
       bomPiece: { findMany: jest.fn().mockResolvedValue([]) },
     };
     steelIssues = {
@@ -435,6 +445,7 @@ describe('FloorScanService', () => {
       'cn-1',
       'k-1',
       { workstationId: 1n },
+      undefined,
     );
   });
 
@@ -468,6 +479,7 @@ describe('FloorScanService', () => {
       'HAN',
       'k-h',
       { workstationId: 2n },
+      undefined,
     );
   });
 
@@ -478,7 +490,7 @@ describe('FloorScanService', () => {
     );
     prisma.workstation.findUnique.mockResolvedValue(laser);
     await expect(service.receiveSteel('tok', worker('PHOI'), '43', 11)).rejects.toThrow(
-      BadRequestException,
+      ForbiddenException,
     );
     expect(steelIssues.receive).not.toHaveBeenCalled();
   });
@@ -502,6 +514,7 @@ describe('FloorScanService', () => {
         'cn-1',
         'k-s',
         { workstationId: 3n },
+        undefined,
       );
       expect(res).toEqual({ kind: 'STEP', stepBatch: { id: '9' } });
       expect(steelIssues.recordCutBatch).not.toHaveBeenCalled();
@@ -585,6 +598,8 @@ describe('FloorScanService', () => {
             where: {
               status: 'CUTTING',
               productionOrderId: 41n,
+              // Gói 2: đường riêng không lấy đợt cả tổ.
+              isTeam: false,
               OR: [{ openedById: 'cn-1' }, { openedById: null }],
             },
             select: { id: true },
@@ -603,80 +618,19 @@ describe('FloorScanService', () => {
   });
 
   describe('receiveSteel()', () => {
-    it('mã khu nhận sắt: nhận đúng lần giao với số cây công nhân đếm, id công nhân lấy từ token', async () => {
-      prisma.workstation.findUnique.mockResolvedValue({ ...laser, kind: 'STEEL_RECEIVE' });
-      steelIssues.receive.mockResolvedValue({ id: '43', status: 'RECEIVED' });
+    const MSG = 'Nhận sắt đã chuyển sang người thống kê làm ở mục Nhập sản lượng';
 
-      const res = await service.receiveSteel('tok', worker('PHOI'), '43', 11);
-
-      expect(steelIssues.receive).toHaveBeenCalledWith('43', 'cn-1', 11);
-      expect(res).toEqual({ id: '43', status: 'RECEIVED' });
-    });
-
-    it('lô sắt của xưởng khác xưởng của máy -> 409, không nhận', async () => {
-      prisma.workstation.findUnique.mockResolvedValue({
-        ...laser,
-        kind: 'STEEL_RECEIVE',
-        workshopId: 2n,
-      });
-      await expect(service.receiveSteel('tok', worker('PHOI'), '43', 11)).rejects.toThrow(
-        new ConflictException(
-          'Lô sắt này của xưởng khác. Lô của xưởng nào thì nhận bằng mã "Khu nhận sắt" của xưởng đó; nhầm thì báo thủ kho.',
-        ),
-      );
-      expect(steelIssues.receive).not.toHaveBeenCalled();
-    });
-
-    it('PI chưa có xưởng: máy chưa gắn xưởng nhận được; máy xưởng khác mặc định bị 409', async () => {
-      piItemRows = [{ productionInvoiceId: 45n, workshopId: null }];
-      steelIssues.receive.mockResolvedValue({ id: '43' });
-      prisma.workstation.findUnique.mockResolvedValue({ ...laser, kind: 'STEEL_RECEIVE' });
-      await service.receiveSteel('tok', worker('PHOI'), '43', 11);
-      expect(steelIssues.receive).toHaveBeenCalledTimes(1);
-
-      prisma.workstation.findUnique.mockResolvedValue({
-        ...laser,
-        kind: 'STEEL_RECEIVE',
-        workshopId: 2n,
-      });
-      await expect(service.receiveSteel('tok', worker('PHOI'), '43', 11)).rejects.toThrow(
-        ConflictException,
-      );
-      expect(steelIssues.receive).toHaveBeenCalledTimes(1);
-    });
-
-    it('lô sắt không tồn tại: không ném 409, để steelIssues.receive báo như cũ', async () => {
-      prisma.workstation.findUnique.mockResolvedValue({
-        ...laser,
-        kind: 'STEEL_RECEIVE',
-        workshopId: 2n,
-      });
-      prisma.steelIssue.findUnique.mockResolvedValue(null);
-      steelIssues.receive.mockRejectedValue(new NotFoundException('Không tìm thấy lần giao sắt'));
-      await expect(service.receiveSteel('tok', worker('PHOI'), '999', 11)).rejects.toThrow(
-        NotFoundException,
-      );
-      expect(steelIssues.receive).toHaveBeenCalledWith('999', 'cn-1', 11);
-    });
-
-    it('máy gắn đúng xưởng của lô sắt -> nhận như cũ', async () => {
-      prisma.workstation.findUnique.mockResolvedValue({
-        ...laser,
-        kind: 'STEEL_RECEIVE',
-        workshopId: 1n,
-      });
-      steelIssues.receive.mockResolvedValue({ id: '43' });
-      await service.receiveSteel('tok', worker('PHOI'), '43', 11);
-      expect(steelIssues.receive).toHaveBeenCalledWith('43', 'cn-1', 11);
-    });
-
-    it('tổ khác quét mã khu nhận sắt của Phôi -> 403, không nhận', async () => {
-      prisma.workstation.findUnique.mockResolvedValue({ ...laser, kind: 'STEEL_RECEIVE' });
-      await expect(service.receiveSteel('tok', worker('HAN'), '43', 11)).rejects.toThrow(
-        ForbiddenException,
-      );
-      expect(steelIssues.receive).not.toHaveBeenCalled();
-    });
+    it.each(['PHOI', 'HAN'])(
+      '09/12: quét tem Khu nhận sắt (tổ %s) luôn 403 đúng câu, không nhận, không đọc máy',
+      async (stage) => {
+        prisma.workstation.findUnique.mockResolvedValue({ ...laser, kind: 'STEEL_RECEIVE' });
+        await expect(service.receiveSteel('tok', worker(stage), '43', 11)).rejects.toThrow(
+          new ForbiddenException(MSG),
+        );
+        expect(steelIssues.receive).not.toHaveBeenCalled();
+        expect(prisma.workstation.findUnique).not.toHaveBeenCalled();
+      },
+    );
   });
 
   // ─── quét mã: dữ liệu màn hình công nhân ──────────────────────────────────────
@@ -1278,28 +1232,28 @@ describe('FloorScanService', () => {
           select: { bomRevisionId: true, pieceId: true },
         });
         expect(plans['41'].items[0]).toMatchObject({ pieceId: '73', palletOnly: true, maxNow: 10 });
-        expect(plans['41'].items[1]).not.toHaveProperty('palletOnly');
+        expect(plans['41'].items[1]).toMatchObject({ palletOnly: false });
         // Cùng mảnh 73 nhưng SKU 42 (bản 10) không đan -> báo tay như thường.
-        expect(plans['42'].items[0]).not.toHaveProperty('palletOnly');
-        expect(plans['42'].items[1]).not.toHaveProperty('palletOnly');
+        expect(plans['42'].items[0]).toMatchObject({ palletOnly: false });
+        expect(plans['42'].items[1]).toMatchObject({ palletOnly: false });
       });
 
-      it('tắt công tắc pallet Sơn: không đọc định mức mảnh, không mảnh nào có palletOnly (màn như cũ)', async () => {
+      it('tắt công tắc pallet Sơn: không đọc định mức mảnh, mọi mảnh palletOnly = false (Q7e luôn trả boolean)', async () => {
         delete process.env.PALLET_SON_ENABLED;
 
         const plans = await plansOf(service);
 
         expect(prisma.bomPiece.findMany).not.toHaveBeenCalled();
-        for (const it of allItems(plans)) expect(it).not.toHaveProperty('palletOnly');
+        for (const it of allItems(plans)) expect(it).toMatchObject({ palletOnly: false });
       });
 
-      it('tổ Hàn (công tắc bật): mảnh có đan vẫn báo tay, không có palletOnly', async () => {
+      it('tổ Hàn (công tắc bật): mảnh có đan vẫn báo tay, palletOnly = false', async () => {
         prisma.workstation.findUnique.mockResolvedValue({ ...sonMachine, stage: 'HAN' });
 
         const plans = await plansOf(service, 'HAN');
 
         expect(prisma.bomPiece.findMany).not.toHaveBeenCalled();
-        for (const it of allItems(plans)) expect(it).not.toHaveProperty('palletOnly');
+        for (const it of allItems(plans)) expect(it).toMatchObject({ palletOnly: false });
       });
 
       it('bật cả giao nhận giữa tổ: palletOnly vẫn đi kèm, cạnh số đã nhận (handover)', async () => {
@@ -1335,13 +1289,225 @@ describe('FloorScanService', () => {
           maxNow: 3,
           handover: { receivedLeft: 3 },
         });
-        expect(plans['41'].items[1]).not.toHaveProperty('palletOnly');
-        expect(plans['41'].items[1]).toMatchObject({ maxNow: 3, handover: { receivedLeft: 3 } });
+        expect(plans['41'].items[1]).toMatchObject({
+          palletOnly: false,
+          maxNow: 3,
+          handover: { receivedLeft: 3 },
+        });
       });
     });
   });
 
   // ─── "Sản lượng của tôi" ──────────────────────────────────────────────────────
+
+  // Gói 2 (08/12/2026): công tắc thống kê nhập theo xưởng - chặn công nhân, my-mode, nhập thay.
+  describe('Gói 2: thống kê nhập thay', () => {
+    const LOCK = (name: string) =>
+      `Xưởng ${name} đã chuyển sang thống kê nhập sản lượng; công nhân chỉ xem số của mình`;
+    /** Xưởng 1 = Phú An, xưởng 2 = Phước An; `on` = id xưởng đang bật. */
+    const shops = (on: bigint[]) =>
+      prisma.workshop.findUnique.mockImplementation((a: { where: { id: bigint } }) =>
+        Promise.resolve({
+          name: a.where.id === 1n ? 'Phú An' : 'Phước An',
+          statsEntryEnabled: on.includes(a.where.id),
+        }),
+      );
+    const actor = { enteredById: 'tk-gop', workerId: 'cn-a1', viaStats: true };
+    // Lô sắt đã nhận mặc định (pickCutTargetIssue) cho mọi ca báo cắt bên dưới.
+    beforeEach(() => {
+      prisma.steelIssue.findMany.mockResolvedValue([{ id: 40n, bundles: [] }]);
+    });
+
+    it('xưởng của MÁY bật: công nhân quét -> 403 đúng câu, không gọi hàm báo; GET ngữ cảnh cũng chặn', async () => {
+      shops([1n]);
+      const err = await service.report('tok', worker('PHOI'), cutDto, 'k').catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(ForbiddenException);
+      expect((err as Error).message).toBe(LOCK('Phú An'));
+      expect(steelIssues.recordCutBatch).not.toHaveBeenCalled();
+      await expect(service.getContext('tok', worker('PHOI'))).rejects.toThrow(ForbiddenException);
+    });
+
+    it('xưởng của CÔNG NHÂN bật (máy xưởng khác tắt): vẫn chặn (K4)', async () => {
+      shops([2n]);
+      prisma.user.findUnique.mockResolvedValue({ workshopId: 2n });
+      const err = await service.report('tok', worker('PHOI'), cutDto, 'k').catch((e: unknown) => e);
+      expect((err as Error).message).toBe(LOCK('Phước An'));
+    });
+
+    it('công nhân chưa gắn xưởng: chỉ xét xưởng của máy (Q8) - máy xưởng tắt thì báo được', async () => {
+      shops([2n]);
+      prisma.user.findUnique.mockResolvedValue({ workshopId: null });
+      await expect(service.report('tok', worker('PHOI'), cutDto, 'k')).resolves.toBeDefined();
+    });
+
+    it('Q12: gửi lại cùng khoá (đã có sổ) -> không chặn bằng công tắc, đi tiếp để trả kết quả cũ', async () => {
+      shops([1n]);
+      prisma.floorReport.findUnique.mockResolvedValue({ id: 9n });
+      await expect(service.report('tok', worker('PHOI'), cutDto, 'k-cu')).resolves.toBeDefined();
+      expect(steelIssues.recordCutBatch).toHaveBeenCalledTimes(1);
+    });
+
+    it('Khu nhận sắt (K11): xưởng bật vẫn mở ngữ cảnh, không chặn', async () => {
+      shops([1n]);
+      prisma.workstation.findUnique.mockResolvedValue({ ...laser, kind: 'STEEL_RECEIVE' });
+      prisma.steelIssue.findMany.mockResolvedValue([]);
+      await expect(service.getContext('tok', worker('PHOI'))).resolves.toHaveProperty(
+        'steelToReceive',
+      );
+    });
+
+    it('getMyMode: xưởng của công nhân bật -> canReport false + câu chặn; tắt / chưa gắn xưởng -> true', async () => {
+      shops([1n]);
+      prisma.user.findUnique.mockResolvedValue({ workshopId: 1n });
+      await expect(service.getMyMode(worker('PHOI'))).resolves.toEqual({
+        canReport: false,
+        reason: LOCK('Phú An'),
+        wsKind: null,
+      });
+      prisma.user.findUnique.mockResolvedValue({ workshopId: 2n });
+      await expect(service.getMyMode(worker('PHOI'))).resolves.toEqual({
+        canReport: true,
+        reason: null,
+        wsKind: null,
+      });
+      prisma.user.findUnique.mockResolvedValue({ workshopId: null });
+      await expect(service.getMyMode(worker('PHOI'))).resolves.toEqual({
+        canReport: true,
+        reason: null,
+        wsKind: null,
+      });
+    });
+
+    it('getMyMode với ws: trả loại tem (Khu nhận sắt / máy), tem không có hoặc máy tắt -> null, không ném lỗi, không kiểm tổ', async () => {
+      prisma.user.findUnique.mockResolvedValue({ workshopId: null });
+      prisma.workstation.findUnique.mockResolvedValue({ kind: 'STEEL_RECEIVE', isActive: true });
+      await expect(service.getMyMode(worker('HAN'), 'tok')).resolves.toMatchObject({
+        wsKind: 'STEEL_RECEIVE',
+      });
+      expect(prisma.workstation.findUnique).toHaveBeenCalledWith({
+        where: { qrToken: 'tok' },
+        select: { kind: true, isActive: true, workshopId: true },
+      });
+      prisma.workstation.findUnique.mockResolvedValue({ kind: 'CUT', isActive: false });
+      await expect(service.getMyMode(worker('PHOI'), 'tok')).resolves.toMatchObject({
+        wsKind: null,
+      });
+      prisma.workstation.findUnique.mockResolvedValue(null);
+      await expect(service.getMyMode(worker('PHOI'), 'sai')).resolves.toMatchObject({
+        wsKind: null,
+      });
+    });
+
+    it('getMyMode với ws (K4 chéo xưởng): tem máy thuộc xưởng BẬT -> canReport false dù công nhân xưởng tắt / chưa gắn xưởng; Khu nhận sắt không chặn', async () => {
+      shops([1n]);
+      prisma.workstation.findUnique.mockResolvedValue({
+        kind: 'CUT',
+        isActive: true,
+        workshopId: 1n,
+      });
+      for (const wid of [2n, null]) {
+        prisma.user.findUnique.mockResolvedValue({ workshopId: wid });
+        await expect(service.getMyMode(worker('PHOI'), 'tok')).resolves.toEqual({
+          canReport: false,
+          reason: LOCK('Phú An'),
+          wsKind: 'CUT',
+        });
+      }
+      prisma.workstation.findUnique.mockResolvedValue({
+        kind: 'STEEL_RECEIVE',
+        isActive: true,
+        workshopId: 1n,
+      });
+      prisma.user.findUnique.mockResolvedValue({ workshopId: null });
+      await expect(service.getMyMode(worker('PHOI'), 'tok')).resolves.toEqual({
+        canReport: true,
+        reason: null,
+        wsKind: 'STEEL_RECEIVE',
+      });
+    });
+
+    it('reportForStats: xưởng của máy tắt -> 400 "chưa bật thống kê nhập thay", không gọi hàm báo', async () => {
+      shops([]);
+      const err = await service.reportForStats(1n, actor, cutDto, 'k-1').catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(BadRequestException);
+      expect((err as Error).message).toBe('Xưởng Phú An chưa bật thống kê nhập thay');
+      expect(steelIssues.recordCutBatch).not.toHaveBeenCalled();
+    });
+
+    it('reportForStats (CUT): người nhập = actor.enteredById, actor viaStats vào hàm cắt; lô sắt ưu tiên đợt cả tổ; trả floorReportId', async () => {
+      shops([1n]);
+      prisma.steelIssue.findMany.mockResolvedValue([
+        { id: 40n, bundles: [] },
+        { id: 43n, bundles: [{ id: 52n }] },
+      ]);
+      prisma.floorReport.findUnique
+        .mockResolvedValueOnce(null) // kiểm khoá trước khi chặn
+        .mockResolvedValueOnce({ id: 777n }); // đọc lại để trả floorReportId
+
+      const res = await service.reportForStats(1n, actor, cutDto, 'k-1');
+
+      expect(res).toMatchObject({ kind: 'CUT', floorReportId: '777' });
+      expect(steelIssues.recordCutBatch).toHaveBeenCalledWith(
+        '43',
+        { productionOrderId: '41', segments: cutDto.segments },
+        'tk-gop',
+        'k-1',
+        { workstationId: 1n },
+        actor,
+      );
+      // Lọc đợt cả tổ, không theo người mở.
+      const arg = firstArg<{ select: { bundles: { where: Record<string, unknown> } } }>(
+        prisma.steelIssue.findMany,
+      );
+      expect(arg.select.bundles.where).toMatchObject({ isTeam: true });
+      expect(arg.select.bundles.where).not.toHaveProperty('OR');
+    });
+
+    it('reportForStats (PIECE Hàn): gọi recordProductionBatch với người nhập + actor, vai = tổ của máy', async () => {
+      shops([1n]);
+      prisma.workstation.findUnique.mockResolvedValue({
+        ...laser,
+        id: 2n,
+        stage: 'HAN',
+        kind: 'PIECE',
+      });
+      prisma.productionOrder.findFirst.mockResolvedValue({ id: 41n });
+      const dto = { ...cutDto, pieceId: '73', qty: 4 };
+
+      await service.reportForStats(2n, actor, dto, 'k-h');
+
+      expect(productionBatches.recordProductionBatch).toHaveBeenCalledWith(
+        '41',
+        { pieceId: '73', qty: 4, stage: 'HAN' },
+        'tk-gop',
+        'HAN',
+        'k-h',
+        { workstationId: 2n },
+        actor,
+      );
+    });
+
+    it('reportForStats: gửi lại cùng khoá (đã có sổ) -> không kiểm công tắc, hàm báo tự so vân tay', async () => {
+      shops([]);
+      prisma.floorReport.findUnique.mockResolvedValue({ id: 5n });
+      await expect(service.reportForStats(1n, actor, cutDto, 'k-cu')).resolves.toMatchObject({
+        floorReportId: '5',
+      });
+    });
+
+    it('getContextForStats: không kiểm tổ của tài khoản, xưởng tắt -> 400, bật -> cùng hình getContext', async () => {
+      shops([]);
+      await expect(service.getContextForStats(1n, {})).rejects.toThrow(
+        'Xưởng Phú An chưa bật thống kê nhập thay',
+      );
+      shops([1n]);
+      await expect(service.getContextForStats(1n, { workerId: 'cn-a1' })).resolves.toMatchObject({
+        workstation: { id: '1', stage: 'PHOI', kind: 'CUT' },
+        runningPi: null,
+        reworkPis: [],
+      });
+    });
+  });
 
   describe('myOutput()', () => {
     const at = new Date('2026-10-15T01:00:00Z');
@@ -1502,6 +1668,22 @@ describe('FloorScanService', () => {
       expect(r.reversed).toEqual({ reason: 'nhập nhầm số', at: reversedAt, byName: 'Trần Bình' });
     });
 
+    it('T-8: mỗi dòng có enteredById = id người nhập (reportedById)', async () => {
+      expect((await one({ reportedById: 'tk-gop' })).enteredById).toBe('tk-gop');
+    });
+
+    it('T5 (Gói 2): isTeam lấy từ đợt của lần báo (cắt / công đoạn phụ / lô mảnh), mặc định false', async () => {
+      expect((await one({ cutBundle: { ...cutBundle('CUTTING'), isTeam: true } })).isTeam).toBe(
+        true,
+      );
+      expect((await one({ stepBatch: { ...stepBatch(null), isTeam: true } })).isTeam).toBe(true);
+      expect((await one({ productionBatch: { ...prodBatch('OPEN'), isTeam: true } })).isTeam).toBe(
+        true,
+      );
+      expect((await one({ cutBundle: cutBundle('CUTTING') })).isTeam).toBe(false);
+      expect((await one({})).isTeam).toBe(false);
+    });
+
     it('người đảo không có họ tên -> hiện tên đăng nhập; chưa bị đảo -> reversed: null', async () => {
       const named = await one({
         reversedBy: {
@@ -1514,7 +1696,7 @@ describe('FloorScanService', () => {
       expect((await one({})).reversed).toBeNull();
     });
 
-    it('chỉ lấy lần báo CỦA MÌNH, bỏ các dòng đảo (reversalOfId), mới nhất trước, tối đa 500; id/kind/giờ/máy giữ nguyên', async () => {
+    it('chỉ lấy lần báo MÌNH LÀ NGƯỜI LÀM (workerId), bỏ các dòng đảo (reversalOfId), mới nhất trước, tối đa 500; id/kind/giờ/máy giữ nguyên', async () => {
       prisma.floorReport.findMany.mockResolvedValue([row({ id: 77n })]);
 
       const [r] = await service.myOutput(
@@ -1526,8 +1708,9 @@ describe('FloorScanService', () => {
       const arg = firstArg<{ where: unknown; orderBy: unknown; take: unknown }>(
         prisma.floorReport.findMany,
       );
+      // Gói 2 (K8): đọc theo NGƯỜI LÀM (workerId), không theo người nhập.
       expect(arg.where).toEqual({
-        reportedById: 'cn-1',
+        workerId: 'cn-1',
         reversalOfId: null,
         createdAt: {
           gte: new Date('2026-10-01T00:00:00.000Z'),

@@ -12,6 +12,10 @@ export class WorkshopResponseDto {
   /** Xưởng làm công đoạn Sơn cho xưởng này (null = tự sơn). */
   @Expose() @ApiProperty({ nullable: true, type: String }) paintWorkshopId!: string | null;
   @Expose() @ApiProperty() sortOrder!: number;
+  /** Gói 2: công tắc "thống kê nhập sản lượng thay công nhân" (mặc định tắt). */
+  @Expose() @ApiProperty() statsEntryEnabled!: boolean;
+  @Expose() @ApiProperty({ type: Date, nullable: true }) statsEntryChangedAt!: Date | null;
+  @Expose() @ApiProperty({ type: String, nullable: true }) statsEntryChangedById!: string | null;
 
   constructor(partial: Partial<WorkshopResponseDto>) {
     Object.assign(this, partial);

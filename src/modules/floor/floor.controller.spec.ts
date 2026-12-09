@@ -71,7 +71,11 @@ const MATRIX: Record<string, Rule> = {
   'GET pallets/:palletToken': { action: VIEW, mfg: [MfgRole.SON] },
   'POST scan/:token/pallets/:palletToken/paint': { action: CREATE, mfg: [MfgRole.SON] },
   'POST pallets/:palletToken/paint': { action: CREATE, mfg: [MfgRole.SON] },
+  // Gói 2 (08/12/2026): công nhân tổ Phôi / Hàn / Sơn xem mình có tự báo được không (xưởng bật thống kê nhập thì chỉ xem)
+  'GET my-mode': { action: VIEW, mfg: FLOOR_MFG },
   // số của CHÍNH người gọi (id lấy từ token) nên không cần giới hạn vai trò
+  // CK / ĐG ghi tên (09/12/2026): công nhân tổ Chuyền kiểm / Đóng gói xem số thủ kho nhập thay
+  'GET my-fg-output': { action: VIEW, mfg: [MfgRole.CHUYEN_KIEM, MfgRole.DONG_GOI] },
   'GET my-output': { action: VIEW },
   'GET my-stats': { action: VIEW },
   // báo cáo toàn xưởng: QLSX + Giám đốc + Admin (chỉ đọc); công nhân không gọi được

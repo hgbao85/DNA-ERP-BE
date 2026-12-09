@@ -154,6 +154,14 @@ function build(opts: { qtyPerUnit?: number; bomPiece?: boolean } = {}) {
   prisma.productionInvoiceItem = {
     findUniqueOrThrow: jest.fn().mockResolvedValue({ productionInvoiceId: 500n }),
     findFirst: jest.fn().mockResolvedValue(null),
+    // Gói 2: xưởng hàng đợi của PI -> công tắc thống kê nhập (tắt) của xưởng mặc định.
+    findUnique: jest.fn().mockResolvedValue({ productionInvoiceId: 500n }),
+    findMany: jest.fn().mockResolvedValue([]),
+  };
+  prisma.workshop = {
+    findFirst: jest.fn().mockResolvedValue({ id: 1n }),
+    findMany: jest.fn().mockResolvedValue([]),
+    findUnique: jest.fn().mockResolvedValue({ name: 'Phú An', statsEntryEnabled: false }),
   };
   prisma.bomPiece = {
     findUnique: jest.fn().mockResolvedValue(bomPieceRow),

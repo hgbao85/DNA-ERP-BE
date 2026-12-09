@@ -598,6 +598,10 @@ export interface QcResultNotificationParams {
   itemLabel?: string;
   passedQty?: number;
   shortQty?: number;
+  /** Gói 2 (08/12/2026, TUỲ CHỌN): xưởng của đợt đang bật "thống kê nhập sản lượng" - câu việc cần làm là "thống kê nhập bù" thay
+   *  "công nhân quét mã QR báo bù". `statsUserIds` = tài khoản thống kê (User.statsStages chứa tổ đó, đúng xưởng) nhận thêm tin. */
+  statsEntry?: boolean;
+  statsUserIds?: string[];
 }
 
 /** KCS chấm đạt (P1, 18/11/2026). `note` (vd câu "KCS ghi thiếu N ... so với số báo") thay câu mặc định "Không có lỗi.". */
@@ -1425,15 +1429,15 @@ const notificationTypeDefinitions = {
    *  ca "2 role khác tab" đã né ở PI_APPROVED_BY_BOSS (mục 16.2)/QC_FAILED (giữ nguyên không link,
    *  xem dưới). */
   STEEL_ISSUE_TO_PHOI: {
-    // Từ 16/11/2026 (đợt 1, bỏ màn thống kê tổ): sắt cây chỉ nhận bằng QR "Khu nhận sắt", tài khoản
-    // thống kê không còn việc phải làm nên chỉ là tin để biết (cơ chế tự đóng khi nhận giữ nguyên).
+    // Từ 16/11/2026 (đợt 1, bỏ màn thống kê tổ) sắt cây nhận bằng QR "Khu nhận sắt"; từ 09/12/2026 (bỏ quét QR của công nhân)
+    // người thống kê xác nhận nhận ở "Nhập sản lượng › Nhận sắt". Tin để biết (cơ chế tự đóng khi nhận giữ nguyên).
     category: 'INFO',
     severity: 'INFO',
     entityType: 'STEEL_ISSUE',
     title: (p: SteelIssueNotificationParams) =>
       p.received
         ? `${p.piCode}: sắt đã xuống xưởng - cắt được ngay`
-        : `${p.piCode}: sắt đã xuất - công nhân nhận bằng mã QR "Khu nhận sắt" của xưởng`,
+        : `${p.piCode}: sắt đã xuất - thống kê xác nhận nhận ở mục Nhập sản lượng › Nhận sắt`,
     // 05/12/2026 (E04): 1 phiếu xuất = 1 tin, liệt kê từng loại sắt bằng tên + "cây": "Phiếu XK-...: Sắt hộp 6zem 2 cây, Sắt phi 6 2 cây."
     message: (p: SteelIssueNotificationParams) =>
       p.lines?.length
@@ -1904,7 +1908,9 @@ const notificationTypeDefinitions = {
       if (!p.stageLabel) {
         return (
           p.todo ??
-          `Công nhân làm bù ${p.failedQty} rồi quét mã QR báo bù; KCS tự chấm đợt mới. Vật tư TP thì báo bù ở Lệnh sản xuất.`
+          (p.statsEntry
+            ? `Tổ làm bù ${p.failedQty} rồi thống kê nhập bù; KCS tự chấm đợt mới. Vật tư TP thì báo bù ở Lệnh sản xuất.`
+            : `Công nhân làm bù ${p.failedQty} rồi quét mã QR báo bù; KCS tự chấm đợt mới. Vật tư TP thì báo bù ở Lệnh sản xuất.`)
         );
       }
       const cause = p.detail?.trim().replace(/[.!?…]+$/u, '');
@@ -1912,7 +1918,9 @@ const notificationTypeDefinitions = {
         p.todo ??
         (/^vật tư/iu.test(p.itemLabel ?? '')
           ? 'Báo bù ở Lệnh sản xuất.'
-          : `Công nhân làm bù ${p.failedQty} rồi quét mã QR báo bù; KCS tự chấm đợt mới.`);
+          : p.statsEntry
+            ? `Tổ làm bù ${p.failedQty} rồi thống kê nhập bù; KCS tự chấm đợt mới.`
+            : `Công nhân làm bù ${p.failedQty} rồi quét mã QR báo bù; KCS tự chấm đợt mới.`);
       return cause ? `${cause}. ${next}` : next;
     },
     // 05/12/2026: tổ gửi (Phôi / Hàn / Sơn) mở "Lệnh sản xuất". QLSX không có tab đó (cùng phân hệ nên `alternatives` không
@@ -1920,6 +1928,8 @@ const notificationTypeDefinitions = {
     link: () => ({ module: 'production', page: 'phoi-lenh-sx' }),
     recipients: (p: QcResultNotificationParams) => ({
       roles: [p.senderRole, BUSINESS_ROLES.PRODUCTION_MANAGER],
+      // Gói 2: xưởng bật thống kê nhập thì tài khoản thống kê của tổ (đúng xưởng) nhận thêm tin để nhập bù.
+      ...(p.statsUserIds?.length ? { userIds: p.statsUserIds } : {}),
     }),
   } satisfies NotificationTypeDef<QcResultNotificationParams>,
 

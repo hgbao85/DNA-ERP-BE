@@ -38,6 +38,7 @@ import {
   assertPiHasActiveFloorLocked,
 } from '../../common/utils/floor-gate.util';
 import { lockBusinessKey } from '../../common/utils/advisory-lock.util';
+import { FloorActor, isTeamEntry, workerIdOf } from '../floor/floor-actor';
 import { assertWorkshopUnchanged, lockPisForIssue } from '../../common/utils/pi-workshop-lock.util';
 import {
   IdempotencyKeyInUseException,
@@ -146,7 +147,12 @@ function userName(
 const BUNDLE_REPORTERS_INCLUDE = {
   floorReports: {
     where: { reversalOfId: null },
-    select: { reportedBy: USER_NAME_SELECT, reversedBy: { select: { id: true } } },
+    // Gói 2: tên hiển thị = NGƯỜI LÀM (worker); dòng cũ chưa điền thì lấy người nhập.
+    select: {
+      reportedBy: USER_NAME_SELECT,
+      worker: USER_NAME_SELECT,
+      reversedBy: { select: { id: true } },
+    },
     orderBy: { createdAt: 'asc' as const },
   },
 } satisfies Prisma.CutBundleInclude;
@@ -1064,12 +1070,18 @@ export class SteelIssuesService {
     reportedById: string,
     idempotencyKey?: string | null,
     ctx?: FloorReportContext,
+    // Gói 2 (08/12/2026): thống kê nhập thay -> đợt CẢ TỔ; không truyền = như cũ (đợt riêng của người báo, người làm = người báo).
+    actor?: FloorActor,
   ): Promise<CutBundleResponseDto> {
+    const isTeam = isTeamEntry(actor);
+    const workerId = workerIdOf(reportedById, actor);
     // Gửi lại cùng khoá -> trả đợt đã cộng, không cộng lần 2 (2026-10-12, xem FloorReport). Từ 20/11/2026 (T4-4) có so vân
     // tay (người, máy, cỡ đoạn + số, lô sắt trên route): khác thì 422, không trả đợt của người / lần báo khác.
     const expectedCut: FloorReportReplayExpected = {
       kind: FloorReportKind.CUT,
       reportedById,
+      workerId,
+      viaStats: isTeam,
       workstationId: ctx?.workstationId,
       lines: dto.segments.map((seg) => ({
         segmentSpecId: parseBigIntId(seg.segmentSpecId),
@@ -1182,7 +1194,11 @@ export class SteelIssuesService {
             `cut-cap:${issue.productionInvoiceId}:${issue.materialId}:${order.id}`,
           );
           // Xếp hàng các lần báo của CÙNG người cho CÙNG lô + SKU, để không mở 2 đợt song song.
-          await lockBusinessKey(tx, `cut-report:${issue.id}:${order.id}:${reportedById}`);
+          // Đợt cả tổ (Gói 2): khoá `:team` - không theo người, 2 thống kê nhập cùng lúc vẫn chỉ 1 đợt mở.
+          await lockBusinessKey(
+            tx,
+            `cut-report:${issue.id}:${order.id}:${isTeam ? 'team' : reportedById}`,
+          );
           await this.assertCutWithinNeedInTx(tx, {
             piId: issue.productionInvoiceId,
             materialId: issue.materialId,
@@ -1234,18 +1250,31 @@ export class SteelIssuesService {
           }
           // Khoá mọi đợt ứng viên (không LIMIT: LIMIT + FOR UPDATE có thể trả thiếu dòng khi Postgres
           // kiểm lại dòng vừa bị đổi). Sau khi khoá, đợt vừa sang AWAITING_QC / vừa bị xoá tự bị loại.
-          const candidates = await tx.$queryRaw<{ id: bigint; openedById: string | null }[]>`
+          // Gói 2: đường riêng KHÔNG BAO GIỜ lấy đợt cả tổ và ngược lại (đợt cả tổ cũng không bị "nhận" như đợt openedById NULL).
+          const candidates = isTeam
+            ? await tx.$queryRaw<{ id: bigint; openedById: string | null }[]>`
           SELECT "id", "openedById", "createdAt" FROM "cut_bundles"
           WHERE "steelIssueId" = ${issue.id}
             AND "productionOrderId" = ${order.id}
             AND "status" = 'CUTTING'::"CutBundleStatus"
+            AND "isTeam" = true
+          ORDER BY "createdAt" DESC, "id" DESC
+          FOR UPDATE`
+            : await tx.$queryRaw<{ id: bigint; openedById: string | null }[]>`
+          SELECT "id", "openedById", "createdAt" FROM "cut_bundles"
+          WHERE "steelIssueId" = ${issue.id}
+            AND "productionOrderId" = ${order.id}
+            AND "status" = 'CUTTING'::"CutBundleStatus"
+            AND "isTeam" = false
             AND ("openedById" = ${reportedById} OR "openedById" IS NULL)
           ORDER BY ("openedById" IS NULL), "createdAt" DESC, "id" DESC
           FOR UPDATE`;
           // Đợt CỦA CHÍNH người báo (mới nhất) trước; không có thì đợt chưa có người mở (tạo trước cột này).
-          const openBundle = candidates.find((c) => c.openedById === reportedById) ?? candidates[0];
+          const openBundle = isTeam
+            ? candidates[0]
+            : (candidates.find((c) => c.openedById === reportedById) ?? candidates[0]);
           if (openBundle) {
-            if (!openBundle.openedById) {
+            if (!isTeam && !openBundle.openedById) {
               await tx.cutBundle.update({
                 where: { id: openBundle.id },
                 data: { openedById: reportedById },
@@ -1270,6 +1299,7 @@ export class SteelIssuesService {
             await writeFloorReport(tx, {
               kind: FloorReportKind.CUT,
               reportedById,
+              workerId,
               idempotencyKey,
               cutBundleId: openBundle.id,
               workstationId: ctx?.workstationId,
@@ -1284,6 +1314,7 @@ export class SteelIssuesService {
               steelIssueId: issue.id,
               productionOrderId: order.id,
               openedById: reportedById,
+              isTeam,
               proposalPatternId: dto.proposalPatternId
                 ? parseBigIntId(dto.proposalPatternId)
                 : undefined,
@@ -1304,6 +1335,7 @@ export class SteelIssuesService {
           await writeFloorReport(tx, {
             kind: FloorReportKind.CUT,
             reportedById,
+            workerId,
             idempotencyKey,
             cutBundleId: created.id,
             workstationId: ctx?.workstationId,
@@ -2151,8 +2183,11 @@ export class SteelIssuesService {
     worker?: { id: string | null },
     /** P1: KCS tự chốt truyền gateLabel = 'chốt để chấm' (câu lỗi của cổng lệnh dừng). allowCancelled: câu 4 (24/11/2026) - chỉ
      *  KCS truyền, đợt của SKU đã huỷ vẫn chốt + chấm nốt. */
-    opts?: { gateLabel?: string; allowCancelled?: boolean },
+    opts?: { gateLabel?: string; allowCancelled?: boolean; isTeam?: boolean },
   ): Promise<StepBundleResponseDto> {
+    // Gói 2 (08/12/2026): nhóm CẢ TỔ - gom các lần báo `isTeam` của (PI, sắt, công đoạn, SKU) không theo người; nhóm riêng không
+    // bao giờ lấy lần báo cả tổ và ngược lại.
+    const isTeam = opts?.isTeam === true;
     const gateLabel = opts?.gateLabel ?? 'gửi KCS công đoạn';
     const invoice = await this.findInvoiceOrThrow(productionInvoiceId);
     const materialBigId = parseBigIntId(materialId);
@@ -2180,11 +2215,13 @@ export class SteelIssuesService {
           piOrders.length === 1
             ? Prisma.sql`("productionOrderId" = ${order.id} OR "productionOrderId" IS NULL)`
             : Prisma.sql`"productionOrderId" = ${order.id}`;
-        const workerCond = worker
-          ? worker.id === null
-            ? Prisma.sql`AND "reportedById" IS NULL`
-            : Prisma.sql`AND "reportedById" = ${worker.id}`
-          : Prisma.empty;
+        const workerCond = isTeam
+          ? Prisma.sql`AND "isTeam" = true`
+          : worker
+            ? worker.id === null
+              ? Prisma.sql`AND "isTeam" = false AND "reportedById" IS NULL`
+              : Prisma.sql`AND "isTeam" = false AND "reportedById" = ${worker.id}`
+            : Prisma.sql`AND "isTeam" = false`;
         const pendingRows = await tx.$queryRaw<{ id: bigint }[]>`
         SELECT "id" FROM "step_batches"
         WHERE "productionInvoiceId" = ${invoice.id}
@@ -2207,7 +2244,8 @@ export class SteelIssuesService {
             step,
             submittedById,
             productionOrderId: order.id,
-            reportedById: worker?.id ?? null,
+            reportedById: isTeam ? null : (worker?.id ?? null),
+            isTeam,
           },
         });
         const pendingIds = pendingRows.map((r) => r.id);
@@ -3149,7 +3187,11 @@ export class SteelIssuesService {
     reportedById: string,
     idempotencyKey?: string | null,
     ctx?: FloorReportContext,
+    // Gói 2 (08/12/2026): thống kê nhập thay -> lần báo cả tổ (StepBatch.isTeam); không truyền = như cũ.
+    actor?: FloorActor,
   ): Promise<StepBatchResponseDto> {
+    const isTeam = isTeamEntry(actor);
+    const workerId = workerIdOf(reportedById, actor);
     if (dto.step === ProcessStep.CAT) {
       throw new BadRequestException('Công đoạn Cắt dùng route cut-batches riêng, không qua đây');
     }
@@ -3159,6 +3201,8 @@ export class SteelIssuesService {
     const expectedStep: FloorReportReplayExpected = {
       kind: FloorReportKind.STEP,
       reportedById,
+      workerId,
+      viaStats: isTeam,
       workstationId: ctx?.workstationId,
       lines: dto.segments.map((seg) => ({
         segmentSpecId: parseBigIntId(seg.segmentSpecId),
@@ -3269,6 +3313,7 @@ export class SteelIssuesService {
               productionOrderId: order.id,
               // Người báo (2026-10-13): "Gửi KCS" của QLSX gom đợt THEO NGƯỜI để KCS chấm biết của ai.
               reportedById,
+              isTeam,
               segments: {
                 create: dto.segments.map((seg) => ({
                   segmentSpecId: parseBigIntId(seg.segmentSpecId),
@@ -3281,6 +3326,7 @@ export class SteelIssuesService {
           await writeFloorReport(tx, {
             kind: FloorReportKind.STEP,
             reportedById,
+            workerId,
             idempotencyKey,
             stepBatchId: batch.id,
             workstationId: ctx?.workstationId,
@@ -4054,14 +4100,17 @@ export class SteelIssuesService {
     },
     requiredSteps: ProcessStep[] = [],
   ): CutBundleResponseDto {
-    const reportedByNames = [
-      ...new Set(
-        (bundle.floorReports ?? [])
-          .filter((r) => !r.reversedBy)
-          .map((r) => userName(r.reportedBy))
-          .filter((n): n is string => !!n),
-      ),
-    ];
+    // Đợt cả tổ (Gói 2): không ghi tên 1 người - "Cả tổ" (người làm từng lần nằm ở màn KCS).
+    const reportedByNames = bundle.isTeam
+      ? ['Cả tổ']
+      : [
+          ...new Set(
+            (bundle.floorReports ?? [])
+              .filter((r) => !r.reversedBy)
+              .map((r) => userName(r.worker ?? r.reportedBy))
+              .filter((n): n is string => !!n),
+          ),
+        ];
     return new CutBundleResponseDto({
       reportedByNames,
       id: bundle.id.toString(),

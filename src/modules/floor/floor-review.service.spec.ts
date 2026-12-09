@@ -531,10 +531,23 @@ describe('FloorReviewService - KCS chốt để chấm (5 route close)', () => {
       'kcs-1',
       '41',
       { id: 'w-1' },
-      { gateLabel: GATE, allowCancelled: true },
+      { gateLabel: GATE, allowCancelled: true, isTeam: false },
     );
     await service.closeStepGroup(stepDto({ workerId: null }), 'kcs-1');
     expect((steelIssues.submitStepBundle.mock.calls as unknown[][])[1][5]).toEqual({ id: null });
+  });
+
+  it('Gói 2: nhóm cả tổ (isTeam) - không truyền công nhân, chuyển cờ isTeam cho submitStepBundle', async () => {
+    await service.closeStepGroup({ ...stepDto({ workerId: 'w-9' }), isTeam: true }, 'kcs-1');
+    expect(steelIssues.submitStepBundle).toHaveBeenLastCalledWith(
+      '45',
+      '7',
+      'UON',
+      'kcs-1',
+      '41',
+      undefined,
+      { gateLabel: GATE, allowCancelled: true, isTeam: true },
+    );
   });
 
   it('nhóm công đoạn không gửi workerId -> coi là null, KHÔNG gom hết mọi công nhân', async () => {

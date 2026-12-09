@@ -13,6 +13,7 @@ describe('FloorStatsService.getStats', () => {
     stepBatchSegment: { findMany: jest.Mock };
     productionBatch: { findMany: jest.Mock };
     productionInvoiceItem: { findMany: jest.Mock };
+    floorReport: { findMany: jest.Mock };
     workshop: { findMany: jest.Mock; findFirst: jest.Mock };
   };
   let scope: { getScope: jest.Mock };
@@ -102,6 +103,8 @@ describe('FloorStatsService.getStats', () => {
       stepBatchSegment: { findMany: jest.fn().mockResolvedValue([]) },
       productionBatch: { findMany: jest.fn().mockResolvedValue([]) },
       productionInvoiceItem: { findMany: jest.fn().mockResolvedValue([]) },
+      // Gói 2: getMyStats cộng "đã làm" theo người làm (floor_reports.workerId).
+      floorReport: { findMany: jest.fn().mockResolvedValue([]) },
       workshop: {
         findMany: jest.fn().mockResolvedValue([]),
         findFirst: jest.fn().mockResolvedValue(null),
@@ -372,9 +375,17 @@ describe('FloorStatsService.getStats', () => {
     it('lọc 1 công nhân: điều kiện người làm gắn vào cả 3 nhánh', async () => {
       await service.getStats({ from: '2026-10-15', to: '2026-10-15', workerId: 'u-an' });
       const wheres = prisma.qcReview.findMany.mock.calls.map((c) => c[0].where);
-      expect(wheres.find((w) => w.cutBundleId).cutBundle).toEqual({ openedById: 'u-an' });
-      expect(wheres.find((w) => w.stepBundleId).stepBundle).toEqual({ reportedById: 'u-an' });
+      expect(wheres.find((w) => w.cutBundleId).cutBundle).toEqual({
+        openedById: 'u-an',
+        isTeam: false,
+      });
+      expect(wheres.find((w) => w.stepBundleId).stepBundle).toEqual({
+        reportedById: 'u-an',
+        isTeam: false,
+      });
       expect(wheres.find((w) => w.productionBatchId).productionBatch.reportedById).toBe('u-an');
+      // Gói 2: đợt cả tổ không bao giờ tính cho người nhập (Q9).
+      expect(wheres.find((w) => w.productionBatchId).productionBatch.isTeam).toBe(false);
     });
 
     it('mặc định: hôm nay là `to`, mùng 1 của tháng đó là `from`, theo ngày', async () => {
@@ -539,8 +550,14 @@ describe('FloorStatsService.getStats', () => {
       await service.getMyStats('u-an', { from: '2026-10-15', to: '2026-10-15' });
       const wheres = prisma.qcReview.findMany.mock.calls.map((c) => c[0].where);
       expect(wheres).toHaveLength(3); // cắt + công đoạn phụ + lô mảnh (không bị lọc theo tổ)
-      expect(wheres.find((w) => w.cutBundleId).cutBundle).toEqual({ openedById: 'u-an' });
-      expect(wheres.find((w) => w.stepBundleId).stepBundle).toEqual({ reportedById: 'u-an' });
+      expect(wheres.find((w) => w.cutBundleId).cutBundle).toEqual({
+        openedById: 'u-an',
+        isTeam: false,
+      });
+      expect(wheres.find((w) => w.stepBundleId).stepBundle).toEqual({
+        reportedById: 'u-an',
+        isTeam: false,
+      });
       expect(wheres.find((w) => w.productionBatchId).productionBatch.reportedById).toBe('u-an');
       expect(prisma.cutPatternSegment.findMany.mock.calls[0][0].where.cutBundle.openedById).toBe(
         'u-an',
@@ -557,7 +574,10 @@ describe('FloorStatsService.getStats', () => {
       const wheres = prisma.qcReview.findMany.mock.calls.map((c) => c[0].where);
       expect(wheres).toHaveLength(3);
       expect(JSON.stringify(wheres)).not.toContain('u-binh');
-      expect(wheres.find((w) => w.cutBundleId).cutBundle).toEqual({ openedById: 'u-an' });
+      expect(wheres.find((w) => w.cutBundleId).cutBundle).toEqual({
+        openedById: 'u-an',
+        isTeam: false,
+      });
     });
 
     it('trả đúng số của mình (khi DB đã lọc theo người)', async () => {
@@ -573,6 +593,46 @@ describe('FloorStatsService.getStats', () => {
           passed: 40,
           failed: 3,
         },
+      ]);
+    });
+  });
+
+  describe('getMyStats - doneByKind (Gói 2)', () => {
+    const rep = (kind: string, qtys: number[], extra: Record<string, unknown> = {}) => ({
+      kind,
+      lines: qtys.map((qty) => ({ qty })),
+      stepBatch: null,
+      productionBatch: null,
+      reversalOf: null,
+      ...extra,
+    });
+
+    it('tách theo loại việc (không cộng lẫn đơn vị), huỷ trừ vào đúng nhóm, nhóm 0 bị bỏ, đúng thứ tự', async () => {
+      prisma.floorReport.findMany.mockResolvedValue([
+        rep('PIECE', [4], { productionBatch: { stage: 'HAN' } }),
+        rep('STEP', [10, 5], { stepBatch: { step: 'UON' } }),
+        rep('CUT', [20, 30]),
+        rep('CUT', [-50], { reversalOf: { stepBatch: null, productionBatch: null } }), // huỷ hết cắt -> nhóm 0
+        rep('STEP', [-3], {
+          reversalOf: { stepBatch: { step: 'UON' }, productionBatch: null },
+        }),
+        rep('PIECE', [1], { productionBatch: null }), // đợt đã xoá: không rõ loại -> bỏ
+      ]);
+      const r = await service.getMyStats('u-an', { from: '2026-10-15', to: '2026-10-15' });
+      expect(r.doneByKind).toEqual([
+        { kind: 'STEP', step: 'UON', stage: null, label: 'Uốn', unit: 'đoạn', qty: 12 },
+        { kind: 'PIECE', step: null, stage: 'HAN', label: 'Mảnh Hàn', unit: 'mảnh', qty: 4 },
+      ]);
+      expect(r).not.toHaveProperty('doneQty');
+    });
+
+    it('lọc theo workerId và dòng huỷ tính về NGÀY CỦA LẦN GỐC (reversalOf.createdAt)', async () => {
+      await service.getMyStats('u-an', { from: '2026-10-15', to: '2026-10-15' });
+      const arg = prisma.floorReport.findMany.mock.calls[0][0];
+      expect(arg.where.workerId).toBe('u-an');
+      expect(arg.where.OR).toEqual([
+        { reversalOfId: null, createdAt: expect.anything() },
+        { reversalOfId: { not: null }, reversalOf: { is: { createdAt: expect.anything() } } },
       ]);
     });
   });

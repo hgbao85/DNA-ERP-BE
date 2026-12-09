@@ -34,9 +34,14 @@ const USER_NAME = { select: { firstName: true, lastName: true, username: true } 
 const fullName = (u: { firstName: string; lastName: string; username: string } | null) =>
   u ? `${u.lastName} ${u.firstName}`.trim() || u.username : null;
 
+/** Gói 2: tên chủ đợt ở màn KCS / QLSX khi đợt do thống kê nhập thay (đợt cả tổ). */
+const TEAM_OWNER_NAME = 'Cả tổ';
+
 /** Lần báo + dòng + ai/máy nào/lúc nào + đã bị đảo chưa - dùng chung cho mọi loại đợt. */
 const REPORT_INCLUDE = {
   reportedBy: USER_NAME,
+  // Gói 2: NGƯỜI LÀM (reportedBy = người nhập). Dòng cũ chưa điền thì toReport lấy người nhập.
+  worker: USER_NAME,
   workstation: { select: { code: true, name: true } },
   lines: {
     include: {
@@ -200,6 +205,7 @@ export class FloorReviewService {
         materialYieldGroups: [],
         stoppedPis,
         cancelledOrderIds,
+        closedTeam: await this.loadClosedTeam(stage, piId, workshopId),
       };
     }
 
@@ -254,6 +260,7 @@ export class FloorReviewService {
           orderBy: { reportedAt: 'asc' },
           include: {
             reportedBy: USER_NAME,
+            worker: USER_NAME,
             piece: { select: { code: true, name: true } },
             productionOrder: {
               select: {
@@ -276,6 +283,7 @@ export class FloorReviewService {
           orderBy: { reportedAt: 'asc' },
           include: {
             reportedBy: USER_NAME,
+            worker: USER_NAME,
             productionInvoice: { select: { id: true, code: true } },
             // Lỗi C (07/12/2026): đợt tồn chung của xưởng không gắn PI - hiện theo kho tồn chung + xưởng của kho.
             warehouse: {
@@ -360,6 +368,7 @@ export class FloorReviewService {
         order: ReturnType<FloorReviewService['orderOf']> | null;
         workerId: string | null;
         workerName: string | null;
+        isTeam: boolean;
         segments: Map<string, { cutLengthMm: number; qty: number }>;
         reports: ReturnType<FloorReviewService['toReport']>[];
         firstRowAt: Date;
@@ -369,7 +378,8 @@ export class FloorReviewService {
       const piOrders = ordersOfPi.get(sb.productionInvoiceId.toString()) ?? [];
       const effectiveOrder: OrderInfo | null =
         sb.productionOrder ?? (piOrders.length === 1 ? piOrders[0] : null);
-      const key = `${sb.productionInvoiceId}:${sb.materialId}:${sb.step}:${effectiveOrder?.id ?? ''}:${sb.reportedById ?? ''}`;
+      // Gói 2: lần báo cả tổ gom 1 nhóm cho (PI, sắt, công đoạn, SKU) - không theo người.
+      const key = `${sb.productionInvoiceId}:${sb.materialId}:${sb.step}:${effectiveOrder?.id ?? ''}:${sb.isTeam ? 'team' : (sb.reportedById ?? '')}`;
       let g = groups.get(key);
       if (!g) {
         g = {
@@ -382,8 +392,9 @@ export class FloorReviewService {
           },
           step: sb.step,
           order: effectiveOrder ? this.orderOf(effectiveOrder) : null,
-          workerId: sb.reportedById,
-          workerName: fullName(sb.reportedBy),
+          workerId: sb.isTeam ? null : sb.reportedById,
+          workerName: sb.isTeam ? TEAM_OWNER_NAME : fullName(sb.reportedBy),
+          isTeam: sb.isTeam,
           segments: new Map(),
           reports: [],
           firstRowAt: sb.createdAt,
@@ -431,7 +442,9 @@ export class FloorReviewService {
             name: b.steelIssue.material.name,
           },
           order: b.productionOrder ? this.orderOf(b.productionOrder) : null,
-          openedByName: fullName(b.openedBy),
+          openedByName: b.isTeam ? TEAM_OWNER_NAME : fullName(b.openedBy),
+          isTeam: b.isTeam,
+          ownerName: b.isTeam ? TEAM_OWNER_NAME : fullName(b.openedBy),
           createdAt: b.createdAt,
           waitingSince: this.waitingSince(reports, b.createdAt),
           segments: segs.map(({ cutLengthMm, qty }) => ({ cutLengthMm, qty })),
@@ -457,6 +470,7 @@ export class FloorReviewService {
         void _piBig;
         return {
           ...rest,
+          ownerName: g.workerName,
           piActive,
           blockedReason: blockedReasonOf({ piActive, multiSku, productionOrderId: orderId }),
           waitingSince: this.waitingSince(g.reports, firstRowAt),
@@ -469,7 +483,137 @@ export class FloorReviewService {
       materialYieldGroups: this.mapMaterialYieldGroups(yieldBatches, yieldNeed, activePis),
       stoppedPis,
       cancelledOrderIds,
+      closedTeam: await this.loadClosedTeam(stage, piId, workshopId),
     };
+  }
+
+  /**
+   * Gói 2 (AC32): đợt / nhóm / lô CẢ TỔ (thống kê nhập thay) ĐÃ CHỐT - chờ chấm hoặc đã chấm (30 ngày gần nhất) - kèm danh sách từng lần nhập
+   * (giờ, số, `workerName`, `enteredByName`) cùng hình `reports` của đợt đang mở. Màn KCS ghép theo id với danh sách đợt đã chốt
+   * (`/steel-issues`, `/step-bundles`, `/production-batches`). Đợt riêng không có ở đây. Tên trường mới (không đổi trường cũ).
+   */
+  private async loadClosedTeam(
+    stage: FloorWorkerStage,
+    piId: bigint | undefined,
+    workshopId: bigint | null,
+  ) {
+    const since = new Date(Date.now() - 30 * 24 * 3600 * 1000);
+    const live = (rs: ReportRow[]) =>
+      rs.filter((r) => !r.reversalOfId).map((r) => this.toReport(r));
+    const reportsInclude = {
+      floorReports: { include: REPORT_INCLUDE, orderBy: { createdAt: 'asc' } },
+    } as const;
+    const team = (name: 'Cả tổ' = TEAM_OWNER_NAME) => ({ isTeam: true as const, ownerName: name });
+    const [cutRaw, stepRaw, batchRaw] = await Promise.all([
+      stage === MfgStage.PHOI
+        ? this.prisma.cutBundle.findMany({
+            where: {
+              isTeam: true,
+              status: { in: [CutBundleStatus.AWAITING_QC, CutBundleStatus.QC_PASSED] },
+              createdAt: { gte: since },
+              ...(piId && { steelIssue: { productionInvoiceId: piId } }),
+            },
+            orderBy: { createdAt: 'asc' },
+            include: {
+              steelIssue: { select: { productionInvoice: { select: { id: true, code: true } } } },
+              ...reportsInclude,
+            },
+          })
+        : [],
+      stage === MfgStage.PHOI
+        ? this.prisma.stepBundle.findMany({
+            where: {
+              isTeam: true,
+              submittedAt: { gte: since },
+              ...(piId && { productionInvoiceId: piId }),
+            },
+            orderBy: { submittedAt: 'asc' },
+            include: {
+              productionInvoice: { select: { id: true, code: true } },
+              batches: { include: reportsInclude },
+            },
+          })
+        : [],
+      this.prisma.productionBatch.findMany({
+        where: {
+          isTeam: true,
+          stage: stage as MfgStage,
+          status: { in: [ProductionBatchStatus.AWAITING_QC, ProductionBatchStatus.QC_DONE] },
+          reportedAt: { gte: since },
+          ...(piId && {
+            productionOrder: { productionInvoiceItem: { productionInvoiceId: piId } },
+          }),
+        },
+        orderBy: { reportedAt: 'asc' },
+        include: {
+          productionOrder: {
+            select: {
+              productionInvoiceItem: {
+                select: { productionInvoice: { select: { id: true, code: true } } },
+              },
+            },
+          },
+          ...reportsInclude,
+        },
+      }),
+    ]);
+    const cuts = await filterByQueueWorkshop(
+      this.prisma,
+      workshopId,
+      MfgStage.PHOI,
+      cutRaw,
+      (b) => b.steelIssue.productionInvoice.id,
+    );
+    const steps = await filterByQueueWorkshop(
+      this.prisma,
+      workshopId,
+      MfgStage.PHOI,
+      stepRaw,
+      (b) => b.productionInvoiceId,
+    );
+    const batches = await this.filterClosedBatches(workshopId, stage, batchRaw);
+    return {
+      cutBundles: cuts.map((b) => ({
+        cutBundleId: b.id.toString(),
+        status: b.status,
+        pi: this.piOf(b.steelIssue.productionInvoice),
+        ...team(),
+        reports: live(b.floorReports),
+      })),
+      stepBundles: steps.map((b) => ({
+        stepBundleId: b.id.toString(),
+        status: b.status,
+        pi: this.piOf(b.productionInvoice),
+        ...team(),
+        reports: live(b.batches.flatMap((x) => x.floorReports)).sort(
+          (a, c) => a.createdAt.getTime() - c.createdAt.getTime(),
+        ),
+      })),
+      pieceBatches: batches.map((b) => ({
+        productionBatchId: b.id.toString(),
+        stage: b.stage,
+        status: b.status,
+        pi: this.piOf(b.productionOrder.productionInvoiceItem.productionInvoice),
+        ...team(),
+        reports: live(b.floorReports),
+      })),
+    };
+  }
+
+  private filterClosedBatches<
+    T extends {
+      productionOrder: {
+        productionInvoiceItem: { productionInvoice: { id: bigint; code: string } | null };
+      };
+    },
+  >(workshopId: bigint | null, stage: MfgStage, rows: T[]) {
+    return filterByQueueWorkshop(
+      this.prisma,
+      workshopId,
+      stage,
+      rows,
+      (b) => b.productionOrder.productionInvoiceItem.productionInvoice?.id,
+    );
   }
 
   /** Lô mảnh đang mở (Phôi / Hàn / Sơn). */
@@ -481,6 +625,7 @@ export class FloorReviewService {
       pieceId: bigint;
       reportedQty: number;
       reportedAt: Date;
+      isTeam: boolean;
       reportedBy: { firstName: string; lastName: string; username: string } | null;
       piece: { code: string; name: string };
       productionOrder: {
@@ -517,7 +662,9 @@ export class FloorReviewService {
         order: this.orderOf(b.productionOrder),
         piece: b.piece,
         reportedQty: b.reportedQty,
-        openedByName: fullName(b.reportedBy),
+        openedByName: b.isTeam ? TEAM_OWNER_NAME : fullName(b.reportedBy),
+        isTeam: b.isTeam,
+        ownerName: b.isTeam ? TEAM_OWNER_NAME : fullName(b.reportedBy),
         openedAt: b.reportedAt,
         waitingSince: this.waitingSince(reports, b.reportedAt),
         /** Số cần / đã tính (mọi người, mọi trạng thái) của mảnh này trong SKU + báo thêm được tối đa. required = 0: không rõ. */
@@ -541,6 +688,7 @@ export class FloorReviewService {
       qty: number;
       reportedAt: Date;
       reportedBy: { firstName: string; lastName: string; username: string } | null;
+      worker?: { firstName: string; lastName: string; username: string } | null;
       piece: { code: string; name: string };
       productionOrder: {
         id: bigint;
@@ -572,7 +720,7 @@ export class FloorReviewService {
       }
       g.qty += r.qty;
       if (r.reportedAt.getTime() < g.waitingSince.getTime()) g.waitingSince = r.reportedAt;
-      const name = fullName(r.reportedBy);
+      const name = fullName(r.worker ?? r.reportedBy);
       if (name) g.workers.add(name);
     }
     return [...groups.values()].map((g) => {
@@ -635,6 +783,7 @@ export class FloorReviewService {
       qty: number;
       reportedAt: Date;
       reportedBy: { firstName: string; lastName: string; username: string } | null;
+      worker?: { firstName: string; lastName: string; username: string } | null;
       productionInvoice: { id: bigint; code: string } | null;
       recipe: { outputMaterial: { id: bigint; code: string; name: string } };
     }[],
@@ -657,7 +806,7 @@ export class FloorReviewService {
       }
       g.qty += r.qty;
       if (r.reportedAt.getTime() < g.waitingSince.getTime()) g.waitingSince = r.reportedAt;
-      const name = fullName(r.reportedBy);
+      const name = fullName(r.worker ?? r.reportedBy);
       if (name) g.workers.add(name);
     }
     return [...groups.values()].map((g) => {
@@ -925,6 +1074,8 @@ export class FloorReviewService {
       productionOrderId: string | null;
       /** null = dòng cũ chưa biết người; không gửi = coi như null (không bao giờ gom hết mọi công nhân). */
       workerId?: string | null;
+      /** Gói 2: true = nhóm CẢ TỔ (thống kê nhập thay) - không cần workerId, gom theo (lệnh, sắt, công đoạn, SKU). */
+      isTeam?: boolean;
     },
     actorId: string,
   ) {
@@ -945,8 +1096,8 @@ export class FloorReviewService {
       dto.step,
       actorId,
       productionOrderId,
-      { id: dto.workerId ?? null },
-      { gateLabel: KCS_CLOSE_GATE_LABEL, allowCancelled: true },
+      dto.isTeam ? undefined : { id: dto.workerId ?? null },
+      { gateLabel: KCS_CLOSE_GATE_LABEL, allowCancelled: true, isTeam: dto.isTeam === true },
     );
   }
 
@@ -1048,6 +1199,8 @@ export class FloorReviewService {
     const reversal = {
       kind: report.kind,
       reportedById: actorId,
+      // Gói 2 (D1 / P18): dòng huỷ ghi người làm của lần gốc - cộng theo người ra đúng.
+      workerId: report.workerId ?? report.reportedById,
       reversalOfId: report.id,
       workstationId: report.workstationId ?? undefined,
       productionInvoiceId: report.productionInvoiceId,
@@ -1196,7 +1349,10 @@ export class FloorReviewService {
     return {
       floorReportId: r.id.toString(),
       createdAt: r.createdAt,
-      reportedByName: fullName(r.reportedBy),
+      // Gói 2: reportedByName = NGƯỜI LÀM (dòng cũ chưa điền thì người nhập); enteredByName = tài khoản bấm lưu.
+      reportedByName: fullName(r.worker ?? r.reportedBy),
+      workerName: fullName(r.worker ?? r.reportedBy),
+      enteredByName: fullName(r.reportedBy),
       workstation: r.workstation,
       lines: r.lines.map((l) => ({
         qty: l.qty,

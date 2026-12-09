@@ -13,6 +13,9 @@ export class WarehouseResponseDto {
   @Expose() @ApiPropertyOptional({ nullable: true }) kind!: string | null;
   /** Đợt 7 - xưởng sở hữu (chỉ kho Phôi/Hàn gắn xưởng), null = dùng chung. */
   @Expose() @ApiPropertyOptional({ nullable: true }) workshopId!: string | null;
+  /** CK / ĐG ghi tên (09/12/2026): công tắc nhập thay công nhân (chỉ kho thành phẩm; kho khác luôn false). */
+  @Expose() @ApiProperty() statsEntryEnabled!: boolean;
+  @Expose() @ApiPropertyOptional({ nullable: true }) statsEntryChangedAt!: Date | null;
 
   constructor(partial: Partial<WarehouseResponseDto>) {
     Object.assign(this, partial);

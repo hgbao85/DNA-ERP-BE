@@ -29,11 +29,17 @@ import {
   FLOOR_REPORT_REVERSED_REPLAY_MESSAGE,
   FloorReportContext,
   FloorReportReplayExpected,
+  StatsEntryKeyReusedException,
   assertFloorReportReplayMatches,
   findFloorReportByKey,
   isIdempotencyConflict,
+  loadStatsWorkshop,
+  resolveManualStatsActor,
   writeFloorReport,
 } from '../../common/utils/floor-report.util';
+import { FloorActor, isTeamEntry, workerIdOf } from '../floor/floor-actor';
+import { workshopLabel } from '../floor/floor-entry-worker.util';
+import { queueWorkshopIdOfPi } from '../floor/floor-queue-workshop.util';
 import {
   IdempotencyKeyInUseException,
   lockIdempotencyKey,
@@ -272,11 +278,14 @@ export class ProductionBatchesService {
     callerMfgRole: string | null,
     warehouseScope: string | null,
     idempotencyKey?: string,
+    // Gói 2: nhận cho đủ chữ ký các hàm nhập tay; xưởng bật thì create() bị chặn (dùng "Lưu đợt") nên không dùng tới.
+    actor?: FloorActor,
   ): Promise<ProductionBatchResponseDto> {
     this.assertConsumableStage(dto.stage);
     this.assertMfgRoleMatchesStage(callerMfgRole, dto.stage);
     // P1: không còn trừ tồn đoạn ở đây (dời sang lúc KCS chấm) nên không cần mã kho Phôi của xưởng, cũng không cần scope.
     void warehouseScope;
+    void actor;
 
     if (idempotencyKey) {
       const existing = await this.prisma.productionBatch.findUnique({
@@ -287,6 +296,9 @@ export class ProductionBatchesService {
     }
 
     const order = await this.findOrderOrThrow(productionOrderId);
+    // Gói 2 (Q5): xưởng bật thống kê nhập thì "Ghi nhận" cũ (không ghi sổ người làm) bị chặn - dùng "Lưu đợt". Đặt SAU đoạn trả lại kết
+    // quả cũ của cùng khoá (Q12).
+    await this.assertNotStatsWorkshop(order.productionInvoiceItemId, dto.stage);
     await assertItemPiHasActiveFloor(this.prisma, order.productionInvoiceItemId, 'báo sản lượng');
     const pieceBigId = parseBigIntId(dto.pieceId);
     await this.assertPieceInBom(order.bomRevisionId, pieceBigId, dto.stage);
@@ -330,6 +342,26 @@ export class ProductionBatchesService {
     return response;
   }
 
+  /** Xưởng hàng đợi (theo tổ) của PI chứa dòng lệnh `itemId`; PI chưa có thì xưởng mặc định (null -> loadStatsWorkshop tự lấy). */
+  private async queueWorkshopOfItem(itemId: bigint, stage: MfgStage): Promise<bigint | null> {
+    const item = await this.prisma.productionInvoiceItem.findUnique({
+      where: { id: itemId },
+      select: { productionInvoiceId: true },
+    });
+    if (item?.productionInvoiceId == null) return null;
+    return queueWorkshopIdOfPi(this.prisma, stage, item.productionInvoiceId);
+  }
+
+  /** Gói 2 (Q5): chặn "Ghi nhận" cũ ở xưởng bật thống kê nhập. */
+  private async assertNotStatsWorkshop(itemId: bigint, stage: MfgStage): Promise<void> {
+    const ws = await loadStatsWorkshop(this.prisma, await this.queueWorkshopOfItem(itemId, stage));
+    if (ws?.enabled) {
+      throw new BadRequestException(
+        `${workshopLabel(ws.name)} đã chuyển sang thống kê nhập; dùng Lưu đợt`,
+      );
+    }
+  }
+
   /**
    * "Lưu đợt" (2026-09-08, theo yêu cầu người dùng "giống Phôi") - mirror NewCutBundleForm bên Sắt:
    * tích luỹ reportedQty vào 1 ProductionBatch đang OPEN (tối đa 1 dòng OPEN tại 1 thời điểm cho
@@ -350,6 +382,9 @@ export class ProductionBatchesService {
     callerMfgRole: string | null,
     idempotencyKey?: string | null,
     ctx?: FloorReportContext,
+    // Gói 2 (08/12/2026): người làm + đợt cả tổ. Báo qua máy (`ctx`) do FloorScanService quyết; nhập tay theo lệnh (không `ctx`) thì
+    // công tắc xưởng của lệnh quyết: bật -> bắt buộc có người làm, lô cả tổ; tắt -> như hôm nay (bỏ qua actor).
+    actor?: FloorActor,
   ): Promise<ProductionBatchResponseDto> {
     this.assertConsumableStage(dto.stage);
     this.assertMfgRoleMatchesStage(callerMfgRole, dto.stage);
@@ -361,6 +396,8 @@ export class ProductionBatchesService {
     const expected: FloorReportReplayExpected = {
       kind: FloorReportKind.PIECE,
       reportedById,
+      workerId: workerIdOf(reportedById, actor),
+      viaStats: isTeamEntry(actor),
       workstationId: ctx?.workstationId,
       lines: [{ pieceId: pieceBigId, qty: dto.qty }],
       batch: {
@@ -383,6 +420,20 @@ export class ProductionBatchesService {
       where: { id: order.productionInvoiceItemId },
       select: { productionInvoiceId: true },
     });
+    // Sau đoạn trả lại kết quả cũ của cùng khoá (Q12): quyết người làm / lô cả tổ theo công tắc xưởng.
+    const eff = ctx
+      ? actor
+      : await resolveManualStatsActor(this.prisma, {
+          workshopId:
+            piItem.productionInvoiceId != null
+              ? await queueWorkshopIdOfPi(this.prisma, dto.stage, piItem.productionInvoiceId)
+              : null,
+          stage: dto.stage,
+          enteredById: reportedById,
+          actor,
+        });
+    const isTeam = isTeamEntry(eff);
+    const workerId = workerIdOf(reportedById, eff);
 
     let updated: ProductionBatchRow;
     try {
@@ -406,14 +457,17 @@ export class ProductionBatchesService {
 
           // Mỗi công nhân 1 đợt riêng (2026-10-13, mục 20.5/22): chỉ cộng vào đợt OPEN do CHÍNH người này
           // mở (reportedById = người mở) - KCS chấm đạt/lỗi theo đợt nên biết được của ai.
+          // Gói 2: xưởng bật -> 1 lô OPEN cả tổ cho (SKU, mảnh, tổ), không theo người; hai đường không bao giờ lấy lô của nhau.
           const open = await tx.productionBatch.findFirst({
             where: {
               stage: dto.stage,
               productionOrderId: order.id,
               pieceId: pieceBigId,
               status: ProductionBatchStatus.OPEN,
-              reportedById,
+              isTeam,
+              ...(isTeam ? {} : { reportedById }),
             },
+            orderBy: { id: 'desc' },
           });
           const batch = open
             ? await tx.productionBatch.update({
@@ -428,6 +482,7 @@ export class ProductionBatchesService {
                   pieceId: pieceBigId,
                   reportedQty: dto.qty,
                   reportedById,
+                  isTeam,
                   status: ProductionBatchStatus.OPEN,
                 },
                 include: PRODUCTION_BATCH_INCLUDE,
@@ -437,6 +492,7 @@ export class ProductionBatchesService {
           const report = await writeFloorReport(tx, {
             kind: FloorReportKind.PIECE,
             reportedById,
+            workerId,
             idempotencyKey,
             productionBatchId: batch.id,
             workstationId: ctx?.workstationId,
@@ -824,6 +880,8 @@ export class ProductionBatchesService {
     reportedById: string,
     callerMfgRole: string | null,
     idempotencyKey?: string,
+    // Gói 2 (08/12/2026): người làm. Xưởng Phôi của lệnh bật -> bắt buộc (400 `Chọn công nhân đã làm`); tắt -> như hôm nay.
+    actor?: FloorActor,
   ): Promise<PieceStepBatchResponseDto> {
     if (dto.stage !== MfgStage.PHOI) {
       throw new BadRequestException(
@@ -834,12 +892,32 @@ export class ProductionBatchesService {
 
     if (idempotencyKey) {
       const existing = await this.prisma.pieceStepBatch.findUnique({ where: { idempotencyKey } });
-      if (existing) return this.toPieceStepBatchResponseDto(existing);
+      if (existing) {
+        // Q3: lần gửi từ đường thống kê mà khoá đã dùng cho người làm / nội dung khác -> 422 (route cũ giữ nguyên: trả kết quả cũ).
+        if (
+          actor?.viaStats &&
+          (existing.reportedById !== reportedById ||
+            (existing.workerId ?? existing.reportedById) !== actor.workerId ||
+            existing.productionOrderId !== parseBigIntId(productionOrderId) ||
+            existing.pieceId !== parseBigIntId(dto.pieceId) ||
+            existing.step !== dto.step ||
+            existing.qty !== dto.qty)
+        ) {
+          throw new StatsEntryKeyReusedException();
+        }
+        return this.toPieceStepBatchResponseDto(existing);
+      }
     }
 
     const order = await this.findOrderOrThrow(productionOrderId);
     await assertItemPiHasActiveFloor(this.prisma, order.productionInvoiceItemId, 'báo công đoạn');
     const pieceBigId = parseBigIntId(dto.pieceId);
+    const eff = await resolveManualStatsActor(this.prisma, {
+      workshopId: await this.queueWorkshopOfItem(order.productionInvoiceItemId, MfgStage.PHOI),
+      stage: MfgStage.PHOI,
+      enteredById: reportedById,
+      actor,
+    });
 
     // 2026-10-03: piece có thể có NHIỀU dòng Tự tính (khác material, vd Pat vừa Tấm sắt la vừa
     // Sắt phi) - TẤT CẢ phải đã nhận, và công đoạn hợp lệ là HỢP của mọi dòng (piece báo "Cắt" 1
@@ -887,6 +965,7 @@ export class ProductionBatchesService {
             step: dto.step,
             qty: dto.qty,
             reportedById,
+            workerId: workerIdOf(reportedById, eff),
             idempotencyKey,
           },
         });

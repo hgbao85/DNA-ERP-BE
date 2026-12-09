@@ -99,24 +99,27 @@ model User {
   warehouseScope     String?
   /// Đợt 7 (9 kho): các kho tài khoản được đổi qua lại (1 người giữ 2 kho, vd chị Kiều Linh kho Phôi + kho Hàn Phú An).
   /// `warehouseScope` là kho ĐANG LÀM (nằm trong danh sách). Rỗng = chỉ đúng 1 kho `warehouseScope`.
-  warehouseScopes    String[]  @default([])
+  warehouseScopes    String[]   @default([])
   /// Xưởng phụ trách (2026-11-12): QLSX gắn xưởng chỉ xem/thao tác lệnh của xưởng đó (+ xem lệnh xưởng khác sơn nhờ ở xưởng
   /// này). NULL = không giới hạn (KHSX, Sếp, Admin, QLSX chưa gắn xưởng). Xem WorkshopScopeService.
   workshopId         BigInt?
-  workshop           Workshop? @relation("UserWorkshop", fields: [workshopId], references: [id], onDelete: SetNull)
-  isPurchaser        Boolean   @default(false)
-  isProductPlanner   Boolean   @default(false)
-  isSale             Boolean   @default(false)
-  isMaterialsManager Boolean   @default(false)
+  workshop           Workshop?  @relation("UserWorkshop", fields: [workshopId], references: [id], onDelete: SetNull)
+  isPurchaser        Boolean    @default(false)
+  isProductPlanner   Boolean    @default(false)
+  isSale             Boolean    @default(false)
+  isMaterialsManager Boolean    @default(false)
   /// Tài khoản công nhân xưởng (role FLOOR_WORKER, 2026-10-13) tự đặt PIN ở lần đăng nhập đầu - QLSX KHÔNG biết PIN
   /// (kế hoạch QR mục 20.3: dữ liệu "ai báo" là bằng chứng phạt lương nên không ai khác được biết PIN).
   /// pinPending = chưa có PIN (password là hash ngẫu nhiên không ai biết); pinClaimExpiresAt = hạn đặt PIN (QLSX cho đặt lại thì gia hạn).
-  pinPending         Boolean   @default(false)
+  pinPending         Boolean    @default(false)
   pinClaimExpiresAt  DateTime?
   pinSetAt           DateTime?
   /// Khoá tạm sau 5 lần nhập sai (chỉ áp cho tài khoản công nhân - PIN 6 số dễ dò hơn mật khẩu thường).
-  failedLoginCount   Int       @default(0)
+  failedLoginCount   Int        @default(0)
   lockedUntil        DateTime?
+  /// Gói 2 (08/12/2026): tổ được nhập sản lượng THAY công nhân (tài khoản thống kê; Admin gán). Chỉ dùng PHOI / HAN / SON.
+  /// Rỗng = không nhập thay. Xem FloorEntryService.
+  statsStages        MfgStage[] @default([])
 
   roles                             UserRole[]
   refreshTokens                     RefreshToken[]
@@ -132,6 +135,10 @@ model User {
   cuttingProposalsRequested         CuttingProposal[]              @relation("CuttingProposalRequestedBy")
   cuttingProposalsApproved          CuttingProposal[]              @relation("CuttingProposalApprovedBy")
   transferCheckResults              TransferCheckResult[]          @relation("TransferCheckCheckedBy")
+  /// CK / ĐG ghi tên (09/12/2026): lần chuyền kiểm / đóng gói mà tài khoản này là NGƯỜI LÀM (thủ kho TP nhập thay).
+  transferCheckResultsWorked        TransferCheckResult[]          @relation("TransferCheckWorker")
+  packagingRecordsWorked            PackagingRecord[]              @relation("PackagingRecordWorker")
+  warehousesStatsEntryChanged       Warehouse[]                    @relation("WarehouseStatsEntryChangedBy")
   transferCheckBatchesReported      TransferCheckBatch[]           @relation("TransferCheckBatchReportedBy")
   transferCheckBatchesReviewed      TransferCheckBatch[]           @relation("TransferCheckBatchReviewedBy")
   transferCheckKcsDefectsRecorded   TransferCheckKcsDefect[]       @relation("TransferCheckKcsDefectRecordedBy")
@@ -155,7 +162,11 @@ model User {
   issueSlipsCreated                 IssueSlip[]                    @relation("IssueSlipCreatedBy")
   issueSlipsIssued                  IssueSlip[]                    @relation("IssueSlipIssuedBy")
   steelIssuesReceived               SteelIssue[]                   @relation("SteelIssueReceivedBy")
-  floorReports                      FloorReport[]
+  floorReports                      FloorReport[]                  @relation("FloorReportReportedBy")
+  floorReportsWorked                FloorReport[]                  @relation("FloorReportWorker")
+  pieceStepBatchesWorked            PieceStepBatch[]               @relation("PieceStepBatchWorker")
+  materialYieldStepBatchesWorked    MaterialYieldStepBatch[]       @relation("MaterialYieldStepBatchWorker")
+  workshopsStatsEntryChanged        Workshop[]                     @relation("WorkshopStatsEntryChangedBy")
   cutBundlesOpened                  CutBundle[]                    @relation("CutBundleOpenedBy")
   stepBatchesReported               StepBatch[]                    @relation("StepBatchReportedBy")
   stepBundlesWorker                 StepBundle[]                   @relation("StepBundleWorker")
@@ -184,7 +195,7 @@ model User {
   materialYieldRecipeIssuesReceived MaterialYieldRecipeIssue[]     @relation("MaterialYieldRecipeIssueReceivedBy")
   materialInspectionRequestsCreated MaterialInspectionRequest[]
   inspectionKhoResultsSubmitted     InspectionKhoResult[]
-  packagingRecordsPacked            PackagingRecord[]
+  packagingRecordsPacked            PackagingRecord[]              @relation("PackagingRecordPackedBy")
   // Đếm đầu kỳ kho Thành phẩm + hàng "chưa rõ PO" (lượt 6c, 02/12/2026)
   customersOwned                    Customer[]                     @relation("CustomerSalesOwner")
   fgOpeningCountsClosed             FgOpeningCount[]               @relation("FgOpeningCountClosedBy")
@@ -840,19 +851,25 @@ model WeavingPoint {
 /// Không có endpoint DELETE cho các code trong PROTECTED_WAREHOUSE_CODES
 /// (src/common/constants/protected-warehouse-codes.constant.ts).
 model Warehouse {
-  id         BigInt         @id @default(autoincrement())
-  code       String         @unique
-  name       String
-  isVirtual  Boolean        @default(false)
-  note       String?
-  isActive   Boolean        @default(true)
-  deletedAt  DateTime?
+  id                    BigInt         @id @default(autoincrement())
+  code                  String         @unique
+  name                  String
+  isVirtual             Boolean        @default(false)
+  note                  String?
+  isActive              Boolean        @default(true)
+  deletedAt             DateTime?
   /// Loại kho (Đợt 7 - chia 9 kho, bản v8 12.4). NULL = kho ảo / kho chưa phân loại.
-  kind       WarehouseKind?
+  kind                  WarehouseKind?
   /// Xưởng sở hữu kho (chỉ kho Phôi/Hàn gắn xưởng: vật tư Phôi/Hàn của lệnh xưởng nào thì nhập, giữ chỗ, xuất ở kho cùng
   /// loại của xưởng đó - xem src/modules/stock/workshop-warehouse.util.ts). NULL = kho dùng chung mọi xưởng.
-  workshopId BigInt?
-  workshop   Workshop?      @relation(fields: [workshopId], references: [id])
+  workshopId            BigInt?
+  workshop              Workshop?      @relation(fields: [workshopId], references: [id])
+  /// CK / ĐG ghi tên (09/12/2026): công tắc "thủ kho thành phẩm nhập thay công nhân chuyền kiểm / đóng gói" của kho (chỉ kho
+  /// THANH_PHAM, mặc định TẮT). Bật thì nhập chuyền kiểm / đóng gói của kho này bắt chọn công nhân đã làm. Admin đổi, ghi AuditLog.
+  statsEntryEnabled     Boolean        @default(false)
+  statsEntryChangedAt   DateTime?
+  statsEntryChangedById String?
+  statsEntryChangedBy   User?          @relation("WarehouseStatsEntryChangedBy", fields: [statsEntryChangedById], references: [id], onDelete: SetNull)
 
   fromStockLedgerEntries        StockLedger[]                  @relation("StockLedgerFromWarehouse")
   toStockLedgerEntries          StockLedger[]                  @relation("StockLedgerToWarehouse")
@@ -2012,6 +2029,13 @@ model Workshop {
   cutAllocations         CutAllocation[]
   cutAllocationLogs      CutAllocationLog[]
   floorQueueEntries      FloorQueueEntry[]
+  /// Gói 2 (08/12/2026): công tắc "thống kê nhập sản lượng thay công nhân" của xưởng (mặc định TẮT). Bật thì công nhân xưởng này chỉ
+  /// xem số, thống kê / Admin nhập (đợt cả tổ). Admin đổi, ghi AuditLog WORKSHOP_STATS_ENTRY_TOGGLE.
+  /// 09/12/2026 (bỏ quét QR của công nhân): MẶC ĐỊNH BẬT, mọi xưởng đã bật (migration 20261209100100); Admin không còn nút tắt.
+  statsEntryEnabled      Boolean                 @default(true)
+  statsEntryChangedAt    DateTime?
+  statsEntryChangedById  String?
+  statsEntryChangedBy    User?                   @relation("WorkshopStatsEntryChangedBy", fields: [statsEntryChangedById], references: [id], onDelete: SetNull)
 
   @@map("workshops")
 }
@@ -2083,14 +2107,19 @@ model TransferCheckResult {
   note                    String?
   checkedById             String
   checkedAt               DateTime @default(now())
+  /// CK / ĐG ghi tên (09/12/2026): NGƯỜI LÀM (công nhân chuyền kiểm). `checkedById` = NGƯỜI NHẬP (thủ kho TP / Admin; luồng quét
+  /// QR: KCS chấm). NULL = dòng trước 09/12 hoặc kho chưa bật và thủ kho không chọn.
+  workerId                String?
 
   productionInvoiceItem ProductionInvoiceItem @relation(fields: [productionInvoiceItemId], references: [id])
   piece                 Piece                 @relation(fields: [pieceId], references: [id])
   checkedBy             User                  @relation("TransferCheckCheckedBy", fields: [checkedById], references: [id])
+  worker                User?                 @relation("TransferCheckWorker", fields: [workerId], references: [id], onDelete: Restrict)
   defects               TransferCheckDefect[]
   transferCheckBatch    TransferCheckBatch?
 
   @@index([productionInvoiceItemId, pieceId])
+  @@index([workerId, checkedAt])
   @@map("transfer_check_results")
 }
 
@@ -2163,6 +2192,9 @@ model PackagingRecord {
   note                    String?
   packedById              String
   packedAt                DateTime @default(now())
+  /// CK / ĐG ghi tên (09/12/2026): NGƯỜI LÀM (công nhân đóng gói). `packedById` = NGƯỜI NHẬP (thủ kho TP / Admin; luồng quét QR:
+  /// chính công nhân). NULL = dòng trước 09/12 hoặc kho chưa bật và thủ kho không chọn.
+  workerId                String?
   /// Huỷ lệnh đợt 2 - Q5: dòng sinh từ lần chuyển hàng đã đóng gói của SKU đã huỷ sang SKU này (không phải tổ đóng gói làm) - sản
   /// lượng theo ngày bỏ các dòng này. NULL = đóng gói thật.
   transferId              BigInt?  @unique
@@ -2171,13 +2203,15 @@ model PackagingRecord {
   isOpening               Boolean  @default(false)
 
   productionInvoiceItem ProductionInvoiceItem   @relation(fields: [productionInvoiceItemId], references: [id])
-  packedBy              User                    @relation(fields: [packedById], references: [id])
+  packedBy              User                    @relation("PackagingRecordPackedBy", fields: [packedById], references: [id])
+  worker                User?                   @relation("PackagingRecordWorker", fields: [workerId], references: [id], onDelete: Restrict)
   transfer              CancelledGoodsTransfer? @relation(fields: [transferId], references: [id])
   packingReport         PackingReport?
   fgOpeningLine         FgOpeningLine?
   fgAssignment          FgUnassignedAssignment?
 
   @@index([productionInvoiceItemId])
+  @@index([workerId, packedAt])
   @@map("packaging_records")
 }
 
@@ -3964,6 +3998,9 @@ model CutBundle {
   /// cộng dồn vào đợt CUTTING của CHÍNH người báo, để KCS chấm đạt/lỗi biết của ai. NULL = đợt cũ tạo
   /// trước khi có cột này - người báo đầu tiên sau đó nhận luôn đợt đó (xem recordCutBatch).
   openedById        String?
+  /// Gói 2 (08/12/2026): đợt CẢ TỔ do thống kê nhập thay (xưởng bật thống kê nhập). openedById = người nhập mở đợt. Đợt cả tổ
+  /// KHÔNG bao giờ bị "nhận" như đợt openedById NULL; số theo người nằm ở FloorReport.workerId.
+  isTeam            Boolean         @default(false)
 
   steelIssue      SteelIssue              @relation(fields: [steelIssueId], references: [id])
   openedBy        User?                   @relation("CutBundleOpenedBy", fields: [openedById], references: [id])
@@ -4030,6 +4067,8 @@ model StepBatch {
   /// Công nhân báo đợt này (2026-10-13, "mỗi công nhân 1 đợt riêng" cho công đoạn phụ): "Gửi KCS" của QLSX chỉ gom các StepBatch
   /// CỦA CÙNG 1 NGƯỜI thành 1 StepBundle để KCS chấm đạt/lỗi biết của ai. NULL = đợt cũ chưa biết người.
   reportedById        String?
+  /// Gói 2 (08/12/2026): đợt cả tổ (thống kê nhập thay) - gom nhóm KCS không theo người.
+  isTeam              Boolean     @default(false)
 
   productionInvoice ProductionInvoice  @relation(fields: [productionInvoiceId], references: [id])
   reportedBy        User?              @relation("StepBatchReportedBy", fields: [reportedById], references: [id])
@@ -4074,6 +4113,8 @@ model StepBundle {
   productionOrderId   BigInt?
   /// Công nhân của đợt (2026-10-13) - các StepBatch trong bundle đều của người này. NULL = đợt gom nhiều người / đợt cũ.
   reportedById        String?
+  /// Gói 2 (08/12/2026): nhóm gửi KCS của đợt cả tổ (thống kê nhập thay).
+  isTeam              Boolean          @default(false)
 
   productionInvoice ProductionInvoice @relation(fields: [productionInvoiceId], references: [id])
   material          Material          @relation(fields: [materialId], references: [id])
@@ -4139,8 +4180,13 @@ model FloorReport {
   /// Lý do - chỉ có ở dòng đảo do QLSX đảo 1 lần báo sai (POST floor-reports/:id/reverse).
   reason              String?
   createdAt           DateTime        @default(now())
+  /// Gói 2 (08/12/2026): NGƯỜI LÀM (công nhân) của lần báo - số tính lương / "Sản lượng của tôi" đọc cột này. reportedById = NGƯỜI
+  /// NHẬP (công nhân tự báo thì trùng nhau; thống kê / Admin nhập thay thì khác). Dòng huỷ: người làm của lần gốc. NULL chỉ trước
+  /// khi chạy bản điền dữ liệu cũ.
+  workerId            String?
 
-  reportedBy        User               @relation(fields: [reportedById], references: [id])
+  reportedBy        User               @relation("FloorReportReportedBy", fields: [reportedById], references: [id])
+  worker            User?              @relation("FloorReportWorker", fields: [workerId], references: [id], onDelete: Restrict)
   workstation       Workstation?       @relation(fields: [workstationId], references: [id])
   productionInvoice ProductionInvoice? @relation(fields: [productionInvoiceId], references: [id])
   cutBundle         CutBundle?         @relation(fields: [cutBundleId], references: [id])
@@ -4157,6 +4203,7 @@ model FloorReport {
   @@index([reportedById, createdAt])
   @@index([workstationId])
   @@index([productionInvoiceId])
+  @@index([workerId, createdAt])
   @@map("floor_reports")
 }
 
@@ -4809,6 +4856,8 @@ model ProductionBatch {
   idempotencyKey    String?               @unique
   reportedAt        DateTime              @default(now())
   reportedById      String
+  /// Gói 2 (08/12/2026): lô CẢ TỔ do thống kê nhập thay - 1 lô OPEN cho (SKU, mảnh, tổ), reportedById = người nhập mở lô.
+  isTeam            Boolean               @default(false)
   /// Giữ cột theo tài liệu gốc nhưng KHÔNG có API set giá trị này ở đợt này (xem comment section
   /// đầu - "Mock hiện KHÔNG tạo lô rework mới cho Hàn/Sơn").
   reworkOfId        BigInt?
@@ -4861,6 +4910,9 @@ model PieceStepBatch {
   idempotencyKey    String?     @unique
   reportedAt        DateTime    @default(now())
   reportedById      String
+  /// Gói 2 (08/12/2026): người làm (công nhân); reportedById = người nhập.
+  workerId          String?
+  worker            User?       @relation("PieceStepBatchWorker", fields: [workerId], references: [id], onDelete: Restrict)
 
   productionOrder ProductionOrder  @relation(fields: [productionOrderId], references: [id])
   piece           Piece            @relation(fields: [pieceId], references: [id])
@@ -4987,6 +5039,9 @@ model MaterialYieldStepBatch {
   idempotencyKey            String?     @unique
   reportedAt                DateTime    @default(now())
   reportedById              String
+  /// Gói 2 (08/12/2026): người làm (công nhân); reportedById = người nhập.
+  workerId                  String?
+  worker                    User?       @relation("MaterialYieldStepBatchWorker", fields: [workerId], references: [id], onDelete: Restrict)
 
   productionInvoice       ProductionInvoice?       @relation(fields: [productionInvoiceId], references: [id], onDelete: Restrict)
   warehouse               Warehouse?               @relation(fields: [warehouseId], references: [id], onDelete: Restrict)
@@ -5383,6 +5438,8 @@ model PalletLoad {
   /// Lý do báo thiếu (bắt buộc khi paintedQty < qty).
   shortReason         String?
   paintedById         String?
+  /// Gói 2 (08/12/2026): người làm (công nhân) lần báo Sơn xong; paintedById = người nhập.
+  paintedWorkerId     String?
   paintedAt           DateTime?
   /// Đợt báo Sơn nhận số này (recordProductionBatch có thể cộng dồn vào đợt đang mở của cùng người) + dòng sổ báo.
   productionBatchId   BigInt?

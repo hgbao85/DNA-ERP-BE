@@ -230,11 +230,24 @@ describe('UsersService', () => {
     });
 
     it('đổi mfgRole khỏi QLSX / KCS thì tự bỏ gắn xưởng', async () => {
-      prisma.user.findUnique.mockResolvedValue({ ...qlsx, workshopId: 1n });
+      prisma.user.findUnique.mockResolvedValue({ ...qlsx, workshopId: 1n, roles: [] });
       prisma.role.findMany.mockResolvedValue([{ id: 'r1', name: 'PHOI_STAFF' }]);
       await usersService.updateMfgAttributes('user-1', { mfgRole: 'PHOI' }, ADMIN);
       expect(prisma.user.update).toHaveBeenCalledWith(
         expect.objectContaining({ data: expect.objectContaining({ workshopId: null }) }),
+      );
+    });
+
+    it('Gói 2: tài khoản công nhân (FLOOR_WORKER) sửa ở form chung không gửi workshopId thì GIỮ xưởng', async () => {
+      prisma.user.findUnique.mockResolvedValue({
+        id: 'user-1',
+        mfgRole: 'PHOI',
+        workshopId: 1n,
+        roles: [{ role: { name: 'FLOOR_WORKER' } }],
+      });
+      await usersService.updateMfgAttributes('user-1', { warehouseScope: 'phoi-son-han' }, ADMIN);
+      expect(prisma.user.update).toHaveBeenCalledWith(
+        expect.objectContaining({ data: expect.objectContaining({ workshopId: undefined }) }),
       );
     });
 
@@ -476,6 +489,155 @@ describe('UsersService', () => {
         where: { userId: 'user-1', revokedAt: null },
         data: { revokedAt: expect.any(Date) },
       });
+    });
+  });
+
+  // Gói 2 (08/12/2026): Admin gán tổ thống kê (statsStages) và xưởng cho công nhân qua PATCH /users/:id.
+  describe('gói 2 - statsStages và xưởng công nhân', () => {
+    const MANAGER = { id: 'mgr', roles: ['HR'], permissions: ['USER:UPDATE'] };
+    const worker = {
+      ...existingUser,
+      isActive: true,
+      workshopId: null,
+      statsStages: [],
+      roles: [{ roleId: 'r-w', role: { name: 'FLOOR_WORKER' } }],
+    };
+    const keeper = {
+      ...existingUser,
+      isActive: true,
+      workshopId: null,
+      statsStages: [],
+      roles: [{ roleId: 'r-k', role: { name: 'WAREHOUSE_STAFF' } }],
+    };
+
+    beforeEach(() => {
+      prisma.workshop.findFirst.mockResolvedValue({ id: 3n });
+    });
+
+    const lastUpdateData = () =>
+      (prisma.user.update.mock.calls[0] as [{ data: Record<string, unknown> }])[0].data;
+
+    it('Admin gán [PHOI, HAN] cho thủ kho; khử trùng lặp; trả statsStages ở thông tin tài khoản', async () => {
+      prisma.user.findUnique.mockResolvedValue(keeper);
+      prisma.user.findUniqueOrThrow.mockResolvedValue({ ...keeper, statsStages: ['PHOI', 'HAN'] });
+      const res = await usersService.update(
+        'user-1',
+        { statsStages: ['PHOI', 'HAN', 'PHOI'] as never },
+        ADMIN,
+      );
+      expect(lastUpdateData().statsStages).toEqual(['PHOI', 'HAN']);
+      expect(res.statsStages).toEqual(['PHOI', 'HAN']);
+    });
+
+    it('không gửi statsStages thì không đụng cột (khoá không có mặt)', async () => {
+      prisma.user.findUnique.mockResolvedValue(keeper);
+      prisma.user.findUniqueOrThrow.mockResolvedValue(keeper);
+      await usersService.update('user-1', { firstName: 'B' }, ADMIN);
+      expect('statsStages' in lastUpdateData()).toBe(false);
+      expect('workshopId' in lastUpdateData()).toBe(false);
+    });
+
+    it('findOne trả statsStages (GET /auth/me dùng chung); dòng cũ không có cột -> []', async () => {
+      prisma.user.findUnique.mockResolvedValue({ ...keeper, statsStages: ['SON'] });
+      expect((await usersService.findOne('user-1')).statsStages).toEqual(['SON']);
+      prisma.user.findUnique.mockResolvedValue({ ...keeper, statsStages: undefined });
+      expect((await usersService.findOne('user-1')).statsStages).toEqual([]);
+    });
+
+    it('không phải Admin gán statsStages / workshopId -> 403, không ghi', async () => {
+      prisma.user.findUnique.mockResolvedValue(keeper);
+      await expect(
+        usersService.update('user-1', { statsStages: ['PHOI'] as never }, MANAGER),
+      ).rejects.toThrow('Chỉ quản trị viên được gán tổ thống kê hoặc xưởng cho công nhân');
+      await expect(usersService.update('user-1', { workshopId: '3' }, MANAGER)).rejects.toThrow(
+        'Chỉ quản trị viên',
+      );
+      expect(prisma.user.update).not.toHaveBeenCalled();
+    });
+
+    it('Admin gán statsStages khác rỗng cho công nhân FLOOR_WORKER -> 400; [] vẫn được (gỡ)', async () => {
+      prisma.user.findUnique.mockResolvedValue(worker);
+      prisma.user.findUniqueOrThrow.mockResolvedValue(worker);
+      await expect(
+        usersService.update('user-1', { statsStages: ['PHOI'] as never }, ADMIN),
+      ).rejects.toThrow(new BadRequestException('Tài khoản công nhân không được gán tổ nhập thay'));
+      expect(prisma.user.update).not.toHaveBeenCalled();
+      await expect(
+        usersService.update('user-1', { statsStages: [] as never }, ADMIN),
+      ).resolves.toBeDefined();
+    });
+
+    it('Admin gán xưởng cho công nhân FLOOR_WORKER; null = bỏ gắn xưởng', async () => {
+      prisma.user.findUnique.mockResolvedValue(worker);
+      prisma.user.findUniqueOrThrow.mockResolvedValue(worker);
+      await usersService.update('user-1', { workshopId: '3' }, ADMIN);
+      expect(lastUpdateData().workshopId).toBe(3n);
+      prisma.user.update.mockClear();
+      await usersService.update('user-1', { workshopId: null }, ADMIN);
+      expect(lastUpdateData().workshopId).toBeNull();
+    });
+
+    it('gán xưởng cho tài khoản không phải công nhân qua đường này -> 400 (QLSX / KCS đi mfg-attributes)', async () => {
+      prisma.user.findUnique.mockResolvedValue(keeper);
+      await expect(usersService.update('user-1', { workshopId: '3' }, ADMIN)).rejects.toThrow(
+        BadRequestException,
+      );
+      await expect(usersService.update('user-1', { workshopId: null }, ADMIN)).rejects.toThrow(
+        BadRequestException,
+      );
+      expect(prisma.user.update).not.toHaveBeenCalled();
+    });
+
+    // Lỗi tester-e2e: form sửa tài khoản chung của Admin (roleIds: [] rồi mfg-attributes mfgRole + workshopId null) biến công nhân thành tài
+    // khoản tổ cũ (mất FLOOR_WORKER, gắn PHOI_STAFF, mất xưởng).
+    describe('công nhân FLOOR_WORKER ở form sửa chung', () => {
+      const workerAtWorkshop = { ...worker, mfgRole: 'PHOI', workshopId: 3n };
+
+      beforeEach(() => {
+        prisma.user.findUnique.mockResolvedValue(workerAtWorkshop);
+        prisma.user.findUniqueOrThrow.mockResolvedValue(workerAtWorkshop);
+        prisma.role.findMany.mockResolvedValue([{ id: 'r-phoi', name: 'PHOI_STAFF' }]);
+      });
+
+      it('PATCH /users/:id gửi roleIds: [] -> KHÔNG bỏ vai công nhân', async () => {
+        await usersService.update('user-1', { roleIds: [], firstName: 'B' }, ADMIN);
+        expect(prisma.userRole.deleteMany).not.toHaveBeenCalled();
+        expect(prisma.userRole.createMany).not.toHaveBeenCalled();
+      });
+
+      it('mfg-attributes mfgRole PHOI + workshopId null -> không gắn vai PHOI_STAFF, không xoá vai, không đổi xưởng', async () => {
+        await usersService.updateMfgAttributes(
+          'user-1',
+          { mfgRole: 'PHOI', workshopId: null } as never,
+          ADMIN,
+        );
+        expect(prisma.userRole.deleteMany).not.toHaveBeenCalled();
+        expect(prisma.userRole.create).not.toHaveBeenCalled();
+        expect('workshopId' in lastUpdateData()).toBe(true);
+        expect(lastUpdateData().workshopId).toBeUndefined();
+      });
+
+      it('mfg-attributes gửi workshopId số cũng không đổi xưởng công nhân (chỉ PATCH /users/:id hoặc màn QLSX)', async () => {
+        await usersService.updateMfgAttributes('user-1', { workshopId: '9' }, ADMIN);
+        expect(lastUpdateData().workshopId).toBeUndefined();
+      });
+
+      it('tài khoản KHÔNG phải công nhân giữ hành vi cũ: đổi mfgRole kéo vai đi kèm', async () => {
+        prisma.user.findUnique.mockResolvedValue({ ...keeper, mfgRole: null });
+        prisma.user.findUniqueOrThrow.mockResolvedValue(keeper);
+        await usersService.updateMfgAttributes('user-1', { mfgRole: 'PHOI' } as never, ADMIN);
+        expect(prisma.userRole.create).toHaveBeenCalledWith({
+          data: { userId: 'user-1', roleId: 'r-phoi' },
+        });
+      });
+    });
+
+    it('xưởng không tồn tại hoặc đã ngừng -> 400', async () => {
+      prisma.user.findUnique.mockResolvedValue(worker);
+      prisma.workshop.findFirst.mockResolvedValue(null);
+      await expect(usersService.update('user-1', { workshopId: '99' }, ADMIN)).rejects.toThrow(
+        'Xưởng không tồn tại hoặc đã ngừng dùng',
+      );
     });
   });
 });

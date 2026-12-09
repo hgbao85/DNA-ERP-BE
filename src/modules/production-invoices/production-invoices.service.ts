@@ -27,7 +27,8 @@ import {
 import { Paginated } from '../../common/dto/paginated-response.dto';
 import { PaginationQueryDto } from '../../common/dto/pagination-query.dto';
 import { AppClsStore } from '../../common/interfaces/cls-store.interface';
-import { DEFAULT_ROLES } from '../../common/constants/roles.constant';
+import { BUSINESS_ROLES, DEFAULT_ROLES } from '../../common/constants/roles.constant';
+import { personName } from '../floor/floor-entry-worker.util';
 import {
   assertFinishedGoodsKeeper,
   isFinishedGoodsKeeper,
@@ -92,6 +93,13 @@ import { ProductionInvoiceItemResponseDto } from './dto/production-invoice-item-
 import { ProductionInvoiceResponseDto } from './dto/production-invoice-response.dto';
 import { CuttingRecheckPendingResponseDto } from './dto/cutting-recheck-pending-response.dto';
 import { RecordPackagingDto } from './dto/record-packaging.dto';
+import { FgEntryRecentItemDto, FgWorkersResponseDto } from './dto/fg-entry.dto';
+import {
+  FgEntryKind,
+  listFgWorkers,
+  readFgEntrySwitch,
+  resolveFgEntryWorker,
+} from './fg-entry-worker.util';
 import { toContainerLoadDto } from '../../common/dto/container-load.dto';
 import { RecordTransferCheckDto } from './dto/record-transfer-check.dto';
 import { SolverOverrideDto } from './dto/solver-override.dto';
@@ -3688,6 +3696,12 @@ export class ProductionInvoicesService implements OnModuleInit {
     const pi = await this.findOneOrThrow(piId);
     const item = await this.findItemOrThrow(pi.id, itemId);
     await this.assertFgKeeper(actor, item, 'ghi chuyền kiểm');
+    // CK / ĐG ghi tên (09/12/2026, K4): kiểm người làm SAU quyền nhập; công tắc kho đọc ngoài transaction.
+    const workerId = await resolveFgEntryWorker(this.prisma, {
+      workerId: dto.workerId,
+      kind: 'TRANSFER_CHECK',
+      warehouseCode: item.warehouseCode,
+    });
     const productionOrder = await this.findProductionOrderOrThrow(
       item.id,
       item.mfgProduct.factoryCode,
@@ -3774,6 +3788,7 @@ export class ProductionInvoicesService implements OnModuleInit {
           checkedQty: dto.checkedQty,
           note: dto.note,
           checkedById: actorUserId,
+          workerId,
           defects: dto.defects?.length
             ? { create: dto.defects.map((d) => ({ reason: d.reason, imageUrl: d.imageUrl })) }
             : undefined,
@@ -3981,6 +3996,143 @@ export class ProductionInvoicesService implements OnModuleInit {
     assertFinishedGoodsKeeper(actor, item, name, action);
   }
 
+  /**
+   * CK / ĐG ghi tên (09/12/2026, route 3): công tắc + danh sách công nhân hợp lệ của kho chứa SKU, cho ô chọn người làm của
+   * thủ kho. Quyền như ghi (Admin / thủ kho đúng kho); sai: 403 cùng câu `assertFgKeeper`.
+   */
+  async listFgWorkersForItem(
+    piId: string,
+    itemId: string,
+    kind: FgEntryKind,
+    actor: FgKeeperActor,
+  ): Promise<FgWorkersResponseDto> {
+    const pi = await this.findOneOrThrow(piId);
+    const item = await this.findItemOrThrow(pi.id, itemId);
+    await this.assertFgKeeper(actor, item, 'xem công nhân chuyền kiểm / đóng gói');
+    const sw = await readFgEntrySwitch(this.prisma, item.warehouseCode);
+    const workers =
+      item.warehouseCode != null ? await listFgWorkers(this.prisma, kind, item.warehouseCode) : [];
+    return {
+      enabled: sw.enabled,
+      warehouseCode: item.warehouseCode,
+      warehouseName: sw.name,
+      workers,
+    };
+  }
+
+  /**
+   * CK / ĐG ghi tên (09/12/2026, route 4): các lần chuyền kiểm / đóng gói gần nhất (mới nhất trước). Thủ kho: chỉ SKU thuộc kho
+   * trong `warehouseScope` + `warehouseScopes`; Admin: mọi kho; vai khác: 403.
+   */
+  async listRecentFgEntries(
+    kind: FgEntryKind,
+    limit: number,
+    actor: { id: string; roles: string[] },
+  ): Promise<FgEntryRecentItemDto[]> {
+    const isAdmin = actor.roles.includes(DEFAULT_ROLES.ADMIN);
+    let scopeCodes: string[] | null = null;
+    if (!isAdmin) {
+      if (!actor.roles.includes(BUSINESS_ROLES.WAREHOUSE_STAFF)) {
+        throw new ForbiddenException('Chỉ thủ kho thành phẩm hoặc Admin xem được');
+      }
+      const me = await this.prisma.user.findUnique({
+        where: { id: actor.id },
+        select: { warehouseScope: true, warehouseScopes: true },
+      });
+      const codes = new Set<string>(me?.warehouseScopes ?? []);
+      if (me?.warehouseScope) codes.add(me.warehouseScope);
+      scopeCodes = [...codes];
+      if (scopeCodes.length === 0) {
+        throw new ForbiddenException('Chỉ thủ kho thành phẩm hoặc Admin xem được');
+      }
+    }
+    const itemWhere: Prisma.ProductionInvoiceItemWhereInput =
+      scopeCodes != null
+        ? { warehouseCode: { in: scopeCodes }, productionInvoiceId: { not: null } }
+        : { productionInvoiceId: { not: null } };
+    const itemSelect = {
+      id: true,
+      warehouseCode: true,
+      productionInvoice: { select: { id: true, code: true } },
+      mfgProduct: { select: { factoryCode: true } },
+    } satisfies Prisma.ProductionInvoiceItemSelect;
+    const personSelect = { select: { id: true, username: true, firstName: true, lastName: true } };
+
+    if (kind === 'TRANSFER_CHECK') {
+      const rows = await this.prisma.transferCheckResult.findMany({
+        where: { productionInvoiceItem: itemWhere },
+        orderBy: [{ checkedAt: 'desc' }, { id: 'desc' }],
+        take: limit,
+        select: {
+          id: true,
+          checkedAt: true,
+          checkedQty: true,
+          piece: { select: { name: true } },
+          productionInvoiceItem: { select: itemSelect },
+          worker: personSelect,
+          checkedBy: personSelect,
+        },
+      });
+      return rows.flatMap((r) => {
+        const pi = r.productionInvoiceItem.productionInvoice;
+        if (!pi) return [];
+        return [
+          {
+            id: r.id.toString(),
+            kind,
+            at: r.checkedAt,
+            piId: pi.id.toString(),
+            piCode: pi.code,
+            itemId: r.productionInvoiceItem.id.toString(),
+            sku: r.productionInvoiceItem.mfgProduct.factoryCode,
+            pieceName: r.piece.name,
+            qty: r.checkedQty,
+            workerId: r.worker?.id ?? null,
+            workerName: r.worker ? personName(r.worker) : null,
+            enteredById: r.checkedBy.id,
+            enteredByName: personName(r.checkedBy),
+            warehouseCode: r.productionInvoiceItem.warehouseCode,
+          },
+        ];
+      });
+    }
+    const rows = await this.prisma.packagingRecord.findMany({
+      where: { productionInvoiceItem: itemWhere, isOpening: false, transferId: null },
+      orderBy: [{ packedAt: 'desc' }, { id: 'desc' }],
+      take: limit,
+      select: {
+        id: true,
+        packedAt: true,
+        boxesPacked: true,
+        productionInvoiceItem: { select: itemSelect },
+        worker: personSelect,
+        packedBy: personSelect,
+      },
+    });
+    return rows.flatMap((r) => {
+      const pi = r.productionInvoiceItem.productionInvoice;
+      if (!pi) return [];
+      return [
+        {
+          id: r.id.toString(),
+          kind,
+          at: r.packedAt,
+          piId: pi.id.toString(),
+          piCode: pi.code,
+          itemId: r.productionInvoiceItem.id.toString(),
+          sku: r.productionInvoiceItem.mfgProduct.factoryCode,
+          pieceName: null,
+          qty: r.boxesPacked,
+          workerId: r.worker?.id ?? null,
+          workerName: r.worker ? personName(r.worker) : null,
+          enteredById: r.packedBy.id,
+          enteredByName: personName(r.packedBy),
+          warehouseCode: r.productionInvoiceItem.warehouseCode,
+        },
+      ];
+    });
+  }
+
   /** Luôn tạo dòng MỚI (không update-in-place) - cùng lý do TransferCheckResult làm vậy. */
   async recordPackaging(
     piId: string,
@@ -3994,12 +4146,19 @@ export class ProductionInvoicesService implements OnModuleInit {
     const pi = await this.findOneOrThrow(piId);
     const item = await this.findItemOrThrow(pi.id, itemId);
     await this.assertFgKeeper(actor, item, 'ghi đóng gói');
+    // CK / ĐG ghi tên (09/12/2026, K4): kiểm người làm SAU quyền nhập; công tắc kho đọc ngoài transaction.
+    const workerId = await resolveFgEntryWorker(this.prisma, {
+      workerId: dto.workerId,
+      kind: 'PACKAGING',
+      warehouseCode: item.warehouseCode,
+    });
     const { response } = await this.recordPackagingEntry({
       piId,
       itemId,
       boxesPacked: dto.boxesPacked,
       note: dto.note,
       actorUserId,
+      workerId: workerId ?? undefined,
     });
     return response;
   }
@@ -4015,6 +4174,8 @@ export class ProductionInvoicesService implements OnModuleInit {
     boxesPacked: number;
     note?: string;
     actorUserId: string;
+    /** CK / ĐG ghi tên (09/12/2026): người làm (công nhân đóng gói). Bỏ trống = không ghi. */
+    workerId?: string;
     afterWriteInTx?: (tx: PrismaTx, record: { id: bigint }) => Promise<void>;
   }): Promise<{ response: PackagingResponseDto; packagingRecordId: bigint | null }> {
     const { piId, itemId, actorUserId } = params;
@@ -4054,6 +4215,7 @@ export class ProductionInvoicesService implements OnModuleInit {
           boxesPacked: params.boxesPacked,
           note: params.note,
           packedById: actorUserId,
+          workerId: params.workerId,
         },
       });
       // `record` có thể rỗng ở test giả lập transaction (bản cũ không đọc kết quả create) - chỉ đọc id khi cần.

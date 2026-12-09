@@ -90,6 +90,8 @@ export class CutAllocationFixture {
         code: this.code(`WS${tag}`),
         name: `Xưởng test ${tag}`,
         capacityMode: WorkshopCapacityMode.CONT_PER_DAY,
+        // 09/12/2026: cột công tắc "thống kê nhập" mặc định BẬT; xưởng thử của bộ test cũ ghim TẮT (đường công nhân tự báo như trước).
+        statsEntryEnabled: false,
       },
     });
     this.ids.workshops.push(ws.id);
