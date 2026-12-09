@@ -1,5 +1,5 @@
-import { ApiProperty } from '@nestjs/swagger';
-import { IsEnum, IsInt, IsString, Min } from 'class-validator';
+import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import { IsEnum, IsInt, IsOptional, IsString, Min } from 'class-validator';
 import { MfgStage, ProcessStep } from '../../../generated/prisma/client';
 import { PROCESS_STEPS } from '../../../common/constants/process-steps.constant';
 
@@ -23,4 +23,10 @@ export class CreatePieceStepBatchDto {
   @IsInt()
   @Min(1)
   qty!: number;
+
+  /** Gói 2: công nhân đã làm. Xưởng bật thì bắt buộc (400 "Chọn công nhân đã làm"); xưởng tắt thì bỏ qua (người làm = người nhập). */
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  workerId?: string;
 }

@@ -16,6 +16,11 @@ describe('MaterialYieldRecipeProductionService', () => {
     materialYieldStepBundle: { findMany: jest.Mock; count: jest.Mock; findUnique: jest.Mock };
     productionOrder: { findFirst: jest.Mock };
     auditLog: { create: jest.Mock };
+    // Gói 2: tra xưởng Phôi của lệnh + công tắc thống kê nhập (mặc định tắt = như hôm nay).
+    productionInvoiceItem: { findMany: jest.Mock };
+    warehouse: { findUnique: jest.Mock };
+    workshop: { findUnique: jest.Mock };
+    user: { findUnique: jest.Mock };
     $transaction: jest.Mock;
   };
   let tx: {
@@ -110,6 +115,12 @@ describe('MaterialYieldRecipeProductionService', () => {
       materialYieldStepBundle: { findMany: jest.fn(), count: jest.fn(), findUnique: jest.fn() },
       productionOrder: { findFirst: jest.fn().mockResolvedValue({ id: 1n }) },
       auditLog: { create: jest.fn().mockResolvedValue(undefined) },
+      productionInvoiceItem: { findMany: jest.fn().mockResolvedValue([]) },
+      warehouse: { findUnique: jest.fn().mockResolvedValue({ workshopId: 1n }) },
+      workshop: {
+        findUnique: jest.fn().mockResolvedValue({ name: 'Xưởng A', statsEntryEnabled: false }),
+      },
+      user: { findUnique: jest.fn() },
       $transaction: jest.fn((cb: (tx: unknown) => unknown) => cb(tx)),
     };
     stockLedgerService = { postEntry: jest.fn().mockResolvedValue(undefined) };

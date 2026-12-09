@@ -397,7 +397,12 @@ function build(world: World, kind: 'CUT' | 'STEP') {
   const scanPrisma = {
     workstation: { findUnique: jest.fn().mockResolvedValue(machine) },
     warehouse: { findUnique: jest.fn().mockResolvedValue({ workshopId: 1n }) },
-    workshop: { findFirst: jest.fn().mockResolvedValue({ id: 1n }) },
+    workshop: {
+      findFirst: jest.fn().mockResolvedValue({ id: 1n }),
+      // Gói 2: công tắc thống kê nhập của xưởng - tắt.
+      findUnique: jest.fn().mockResolvedValue({ name: 'Phú An', statsEntryEnabled: false }),
+    },
+    user: { findUnique: jest.fn().mockResolvedValue({ workshopId: null }) },
     productionOrder: {
       findMany: jest.fn().mockResolvedValue([
         {
@@ -419,7 +424,10 @@ function build(world: World, kind: 'CUT' | 'STEP') {
       findMany: jest.fn().mockResolvedValue([{ id: 100n, bundles: [] }]),
       groupBy: jest.fn().mockResolvedValue([{ materialId: MAT, _count: { _all: 1 } }]),
     },
-    floorReport: { findMany: jest.fn().mockResolvedValue([]) },
+    floorReport: {
+      findMany: jest.fn().mockResolvedValue([]),
+      findUnique: jest.fn().mockResolvedValue(null),
+    },
   };
   const productionBatches = {
     getBatchPlanBatch: jest.fn().mockResolvedValue({}),
@@ -801,9 +809,10 @@ describe('UB13 floor-scan.myOutput: kcs của lần báo (AC41, QA)', () => {
     const { service, prisma } = buildOut([]);
     await service.myOutput('cn-1', '2026-11-10', '2026-11-18');
     const where = (prisma.floorReport.findMany.mock.calls as unknown[][])[0][0] as {
-      where: { reportedById: string; reversalOfId: null; createdAt: { gte: Date; lte: Date } };
+      where: { workerId: string; reversalOfId: null; createdAt: { gte: Date; lte: Date } };
     };
-    expect(where.where.reportedById).toBe('cn-1');
+    // Gói 2 (K8): đọc theo người làm (workerId).
+    expect(where.where.workerId).toBe('cn-1');
     expect(where.where.reversalOfId).toBeNull();
     expect(where.where.createdAt.gte).toEqual(new Date('2026-11-10'));
     expect(where.where.createdAt.lte).toEqual(new Date('2026-11-18'));

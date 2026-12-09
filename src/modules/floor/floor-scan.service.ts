@@ -20,6 +20,7 @@ import {
 } from '../../generated/prisma/client';
 import type { AuthenticatedUser } from '../../common/interfaces/jwt-payload.interface';
 import { parseBigIntId } from '../../common/utils/parse-bigint-id.util';
+import { findFloorReportByKey, loadStatsWorkshop } from '../../common/utils/floor-report.util';
 import { CUT_CONTINUED_ORDER, NOT_CANCELLED_ORDER } from '../../common/utils/cancelled-order.util';
 import { steelReceiveExemptPiWhere } from '../../common/utils/floor-gate.util';
 import { PRISMA_SERVICE, PrismaServiceType } from '../../prisma/prisma.service';
@@ -33,6 +34,8 @@ import {
   queueWorkshopIdsOfPis,
   workstationQueueWorkshopId,
 } from './floor-queue-workshop.util';
+import type { FloorActor } from './floor-actor';
+import { workshopLabel } from './floor-entry-worker.util';
 import { pieceMaxNow } from './floor-review.service';
 import { FloorStageService, type StagePi } from './floor-stage.service';
 import { StageHandoverService } from '../stage-handover/stage-handover.service';
@@ -51,6 +54,10 @@ function toStagePiDto(p: StagePi) {
     missingPieces: p.missingPieces,
   };
 }
+
+/** Câu 403 khi xưởng đã bật thống kê nhập (hợp đồng Gói 2, mục 4). */
+const statsLockedMessage = (workshopName: string) =>
+  `${workshopLabel(workshopName)} đã chuyển sang thống kê nhập sản lượng; công nhân chỉ xem số của mình`;
 
 const fullName = (u: { firstName: string; lastName: string; username?: string } | null) =>
   u ? `${u.lastName} ${u.firstName}`.trim() || u.username || null : null;
@@ -85,6 +92,36 @@ export class FloorScanService {
    */
   async getContext(qrToken: string, user: AuthenticatedUser, productionInvoiceId?: string) {
     const ws = await this.resolveWorkstation(qrToken, user);
+    // Gói 2: xưởng bật thống kê nhập (của máy hoặc của công nhân) thì công nhân không mở được ngữ cảnh báo. Khu nhận sắt không chặn (K11).
+    if (ws.kind !== WorkstationKind.STEEL_RECEIVE) {
+      await this.assertNotStatsLocked(
+        await workstationQueueWorkshopId(this.prisma, ws.workshopId),
+        user.id,
+      );
+    }
+    return this.contextOf(ws, productionInvoiceId);
+  }
+
+  /**
+   * Gói 2: ngữ cảnh máy cho thống kê nhập thay (`GET /floor/entry/workstations/:id/context`) - cùng hình `getContext`, KHÔNG kiểm tổ của
+   * tài khoản khớp máy và KHÔNG chặn công nhân (BE-B kiểm `statsStages`). Xưởng của máy phải đang bật thống kê nhập.
+   * `opts.workerId`: người làm đã chọn - chưa dùng để lọc (chia mảnh Hàn theo người là việc riêng, L18).
+   */
+  async getContextForStats(
+    workstationId: bigint,
+    opts: { workerId?: string },
+    productionInvoiceId?: string,
+  ) {
+    void opts;
+    const ws = await this.loadWorkstationById(workstationId);
+    await this.assertStatsWorkshopOn(ws);
+    return this.contextOf(ws, productionInvoiceId);
+  }
+
+  private async contextOf(
+    ws: Workstation & { workshop?: { name: string } | null },
+    productionInvoiceId?: string,
+  ) {
     const workstation = this.toWorkstation(ws);
 
     if (ws.kind === WorkstationKind.STEEL_RECEIVE) {
@@ -130,6 +167,62 @@ export class FloorScanService {
     if (ws.kind === WorkstationKind.STEEL_RECEIVE) {
       throw new BadRequestException('Mã khu nhận sắt chỉ dùng để xác nhận nhận sắt');
     }
+    // Gói 2 (Q12): gửi lại cùng khoá thì trả kết quả cũ TRƯỚC khi kiểm công tắc (hàm báo tự so vân tay).
+    if (!(await findFloorReportByKey(this.prisma, idempotencyKey))) {
+      await this.assertNotStatsLocked(
+        await workstationQueueWorkshopId(this.prisma, ws.workshopId),
+        user.id,
+      );
+    }
+    return this.doReport(ws, user.id, user.mfgRole, dto, idempotencyKey);
+  }
+
+  /**
+   * Gói 2: thống kê / Admin nhập thay cho 1 máy / điểm (`POST /floor/entry/workstations/:id/reports`) - cùng đường `report` nhưng người
+   * làm = `actor.workerId`, người nhập = `actor.enteredById`, số vào đợt / lô CẢ TỔ. Xưởng của máy phải đang bật thống kê nhập
+   * (400 `Xưởng {tên} chưa bật thống kê nhập thay`); công nhân phải đúng tổ + xưởng của máy. Kết quả có thêm `floorReportId`.
+   */
+  async reportForStats(
+    workstationId: bigint,
+    actor: FloorActor,
+    dto: ScanReportDto,
+    idempotencyKey: string,
+  ) {
+    if (!idempotencyKey) throw new BadRequestException('Header Idempotency-Key là bắt buộc');
+    const ws = await this.loadWorkstationById(workstationId);
+    if (ws.kind === WorkstationKind.STEEL_RECEIVE) {
+      throw new BadRequestException('Mã khu nhận sắt chỉ dùng để xác nhận nhận sắt');
+    }
+    // Q12: gửi lại cùng khoá thì trả kết quả cũ (hoặc 422 nếu khác người / nội dung) TRƯỚC khi kiểm công tắc. Công nhân đúng tổ + xưởng
+    // do tầng `/floor/entry` kiểm trước khi gọi (cùng chỗ kiểm statsStages).
+    if (!(await findFloorReportByKey(this.prisma, idempotencyKey))) {
+      await this.assertStatsWorkshopOn(ws);
+      if (!actor.workerId) throw new BadRequestException('Chọn công nhân đã làm');
+    }
+    const teamActor: FloorActor = { ...actor, viaStats: true };
+    const result = await this.doReport(
+      ws,
+      actor.enteredById,
+      ws.stage,
+      dto,
+      idempotencyKey,
+      teamActor,
+    );
+    const row = await this.prisma.floorReport.findUnique({
+      where: { idempotencyKey },
+      select: { id: true },
+    });
+    return { ...result, floorReportId: row ? row.id.toString() : null };
+  }
+
+  private async doReport(
+    ws: Workstation & { workshop?: { name: string } | null },
+    userId: string,
+    userMfgRole: string | null,
+    dto: ScanReportDto,
+    idempotencyKey: string,
+    actor?: FloorActor,
+  ) {
     const workshopId = await workstationQueueWorkshopId(this.prisma, ws.workshopId);
     const piId = parseBigIntId(dto.productionInvoiceId);
     if (ws.stage === MfgStage.PHOI) {
@@ -151,10 +244,11 @@ export class FloorScanService {
       const batch = await this.productionBatches.recordProductionBatch(
         dto.productionOrderId,
         { pieceId: dto.pieceId, qty: dto.qty, stage: ws.stage },
-        user.id,
-        user.mfgRole,
+        userId,
+        userMfgRole,
         idempotencyKey,
         ctx,
+        actor,
       );
       return { kind: ws.kind, productionBatch: batch };
     }
@@ -171,28 +265,31 @@ export class FloorScanService {
           productionOrderId: dto.productionOrderId,
           segments: dto.segments,
         },
-        user.id,
+        userId,
         idempotencyKey,
         ctx,
+        actor,
       );
       return { kind: ws.kind, stepBatch };
     }
 
     // CUT - đợt cắt gắn vào 1 lần kho giao (SteelIssue) đã nhận của loại sắt này. Cùng quy tắc chọn với màn
-    // Phôi (LenhSanXuatPhoi.tsx targetIssue): ưu tiên lần giao đang giữ đợt CUTTING của chính người báo cho
+    // Phôi (LenhSanXuatPhoi.tsx targetIssue): ưu tiên lần giao đang giữ đợt CUTTING của chính người báo (đợt cả tổ khi thống kê nhập) cho
     // SKU này (để cộng dồn đúng đợt), không có thì lần giao đã nhận sớm nhất.
     const issueId = await this.pickCutTargetIssue(
       parseBigIntId(dto.productionInvoiceId),
       parseBigIntId(dto.materialId),
       parseBigIntId(dto.productionOrderId),
-      user.id,
+      userId,
+      actor?.viaStats === true,
     );
     const cutBundle = await this.steelIssues.recordCutBatch(
       issueId.toString(),
       { productionOrderId: dto.productionOrderId, segments: dto.segments },
-      user.id,
+      userId,
       idempotencyKey,
       ctx,
+      actor,
     );
     return { kind: ws.kind, cutBundle };
   }
@@ -274,6 +371,13 @@ export class FloorScanService {
     if (!pallets) throw new BadRequestException(PALLET_SON_DISABLED_MESSAGE);
     pallets.assertEnabled();
     const ws = await this.resolveWorkstation(qrToken, user);
+    // Gói 2: xưởng bật thống kê nhập thì công nhân không tự báo Sơn xong (gửi lại cùng khoá thì trả kết quả cũ trước, Q12).
+    if (!(await findFloorReportByKey(this.prisma, idempotencyKey))) {
+      await this.assertNotStatsLocked(
+        await workstationQueueWorkshopId(this.prisma, ws.workshopId),
+        user.id,
+      );
+    }
     if (ws.stage !== MfgStage.SON || ws.kind !== WorkstationKind.PIECE) {
       throw new BadRequestException(
         'Mã máy đang nhớ không phải điểm báo mảnh của tổ Sơn - quét tem điểm sơn trước rồi quét lại pallet',
@@ -297,8 +401,14 @@ export class FloorScanService {
       idempotencyKey,
       {
         workstationId: ws.id,
-        afterWriteInTx: (tx, written) =>
-          pallets.markPaintedInTx(tx, p, { ...written, userId: user.id }),
+        afterWriteInTx: async (tx, written) => {
+          await pallets.markPaintedInTx(tx, p, { ...written, userId: user.id });
+          // Gói 2: người làm khi sơn (đường công nhân tự báo = chính người quét).
+          await tx.palletLoad.update({
+            where: { id: p.loadId },
+            data: { paintedWorkerId: user.id },
+          });
+        },
       },
     );
     await pallets.notifyShort(p, user.id);
@@ -319,11 +429,6 @@ export class FloorScanService {
     const pallets = this.pallets;
     if (!pallets) throw new BadRequestException(PALLET_SON_DISABLED_MESSAGE);
     pallets.assertEnabled();
-    const prep = await pallets.preparePaint(palletToken, dto, idempotencyKey);
-    if (prep.replay) {
-      return { ...(await pallets.workerView(palletToken)), productionBatch: null, short: false };
-    }
-    const p = prep.prepared;
     const pallet = await this.prisma.pallet.findUnique({
       where: { qrToken: palletToken },
       select: { warehouse: { select: { workshopId: true } } },
@@ -332,6 +437,15 @@ export class FloorScanService {
       this.prisma,
       pallet?.warehouse.workshopId ?? null,
     );
+    // Gói 2: xưởng (kho Sơn của pallet) hoặc xưởng của công nhân bật thống kê nhập -> chặn; gửi lại cùng khoá thì trả kết quả cũ (Q12).
+    if (!(await findFloorReportByKey(this.prisma, idempotencyKey))) {
+      await this.assertNotStatsLocked(workshopId, user.id);
+    }
+    const prep = await pallets.preparePaint(palletToken, dto, idempotencyKey);
+    if (prep.replay) {
+      return { ...(await pallets.workerView(palletToken)), productionBatch: null, short: false };
+    }
+    const p = prep.prepared;
     const stagePis = await this.stages.listReportablePis(MfgStage.SON, workshopId, [
       p.productionInvoiceId,
     ]);
@@ -343,8 +457,14 @@ export class FloorScanService {
       user.mfgRole,
       idempotencyKey,
       {
-        afterWriteInTx: (tx, written) =>
-          pallets.markPaintedInTx(tx, p, { ...written, userId: user.id }),
+        afterWriteInTx: async (tx, written) => {
+          await pallets.markPaintedInTx(tx, p, { ...written, userId: user.id });
+          // Gói 2: người làm khi sơn (đường công nhân tự báo = chính người quét).
+          await tx.palletLoad.update({
+            where: { id: p.loadId },
+            data: { paintedWorkerId: user.id },
+          });
+        },
       },
     );
     await pallets.notifyShort(p, user.id);
@@ -358,6 +478,14 @@ export class FloorScanService {
     steelIssueId: string,
     receivedBarCount?: number,
   ) {
+    // 09/12/2026: bỏ quét QR - nhận sắt do người thống kê làm ở mục Nhập sản lượng (receiveSteelForWorkshop). Giữ thân hàm cũ bên
+    // dưới để mở lại nhanh nếu cần; cờ khai kiểu boolean để không bị coi là mã chết.
+    const qrReceiveClosed: boolean = true;
+    if (qrReceiveClosed) {
+      throw new ForbiddenException(
+        'Nhận sắt đã chuyển sang người thống kê làm ở mục Nhập sản lượng',
+      );
+    }
     const ws = await this.resolveWorkstation(qrToken, user);
     if (ws.kind !== WorkstationKind.STEEL_RECEIVE) {
       throw new BadRequestException('Mã này không phải mã khu nhận sắt');
@@ -384,6 +512,33 @@ export class FloorScanService {
   }
 
   /**
+   * Thống kê nhận sắt trên web (thay tem "Khu nhận sắt"): cùng kiểm xưởng như receiveSteel, nhưng xưởng do người nhập chọn
+   * (đã kiểm phạm vi ở FloorEntryService). Lô của xưởng khác -> 409; nhận vẫn qua steelIssues.receive.
+   */
+  async receiveSteelForWorkshop(
+    workshopId: bigint,
+    userId: string,
+    steelIssueId: string,
+    receivedBarCount?: number,
+  ) {
+    const issue = await this.prisma.steelIssue.findUnique({
+      where: { id: parseBigIntId(steelIssueId) },
+      select: { productionInvoiceId: true },
+    });
+    if (issue) {
+      const piWorkshopId = await queueWorkshopIdOfPi(
+        this.prisma,
+        MfgStage.PHOI,
+        issue.productionInvoiceId,
+      );
+      if (piWorkshopId !== workshopId) {
+        throw new ConflictException('Lô sắt này của xưởng khác - chọn đúng xưởng hoặc báo thủ kho');
+      }
+    }
+    return this.steelIssues.receive(steelIssueId, userId, receivedBarCount);
+  }
+
+  /**
    * "Sản lượng của tôi" (mục 20.5): mọi lần MÌNH báo trong khoảng thời gian, kèm trạng thái đợt (chờ kiểm hàng /
    * KCS đang chấm / đã KCS) và lần bị QLSX đảo + lý do. Đây là số ĐÃ BÁO, không phải số đạt KCS - nhân sự tính
    * công ở giai đoạn sau. P1: lần báo thuộc đợt đã chấm có thêm `kcs: { failedQty, shortQty }` = số lỗi / thiếu của
@@ -397,7 +552,9 @@ export class FloorScanService {
     }
     const rows = await this.prisma.floorReport.findMany({
       where: {
-        reportedById: userId,
+        // Gói 2 (K8): "Sản lượng của tôi" đọc theo NGƯỜI LÀM (workerId) - công nhân tự báo thì trùng người nhập, thống kê nhập thay thì
+        // số hiện cho công nhân đã làm.
+        workerId: userId,
         reversalOfId: null,
         createdAt: { gte: fromDate, lte: toDate },
       },
@@ -406,6 +563,8 @@ export class FloorScanService {
       include: {
         workstation: { select: { code: true, name: true } },
         productionInvoice: { select: { code: true } },
+        // Gói 2: "nhập bởi" - tài khoản bấm lưu (khác người làm khi thống kê nhập thay).
+        reportedBy: { select: { firstName: true, lastName: true, username: true } },
         lines: {
           include: {
             segmentSpec: { select: { cutLengthMm: true, material: { select: { code: true } } } },
@@ -422,6 +581,7 @@ export class FloorScanService {
         cutBundle: {
           select: {
             status: true,
+            isTeam: true,
             qcReviews: { select: { failedQty: true, shortQty: true } },
             steelIssue: { select: { productionInvoice: { select: { code: true } } } },
           },
@@ -429,6 +589,7 @@ export class FloorScanService {
         stepBatch: {
           select: {
             step: true,
+            isTeam: true,
             stepBundleId: true,
             stepBundle: {
               select: { status: true, qcReviews: { select: { failedQty: true, shortQty: true } } },
@@ -440,6 +601,7 @@ export class FloorScanService {
           select: {
             stage: true,
             status: true,
+            isTeam: true,
             qcReviews: { select: { failedQty: true, shortQty: true } },
             productionOrder: {
               select: {
@@ -507,6 +669,11 @@ export class FloorScanService {
         state,
         kcs,
         batchKey,
+        enteredByName: fullName(r.reportedBy),
+        // Id người nhập (= reportedById): FE so theo id, không so tên.
+        enteredById: r.reportedById,
+        // Đợt cả tổ (thống kê nhập thay): FE ghi "Tổ: KCS …" thay vì kết quả riêng.
+        isTeam: r.cutBundle?.isTeam ?? r.stepBatch?.isTeam ?? r.productionBatch?.isTeam ?? false,
         reversed: r.reversedBy
           ? {
               reason: r.reversedBy.reason,
@@ -528,7 +695,92 @@ export class FloorScanService {
     });
   }
 
+  /**
+   * Gói 2: màn quét hiện hay ẩn form báo của tài khoản này (`GET /floor/my-mode`). Xưởng CỦA CÔNG NHÂN bật thống kê nhập -> không
+   * báo được (công nhân chưa gắn xưởng thì chỉ bị chặn theo xưởng của máy lúc quét - Q8 - nên ở đây vẫn cho).
+   */
+  async getMyMode(
+    user: AuthenticatedUser,
+    ws?: string,
+  ): Promise<{ canReport: boolean; reason: string | null; wsKind: WorkstationKind | null }> {
+    // `ws` (mã QR tem, tuỳ chọn): trả loại tem để FE biết Khu nhận sắt (mở thẳng) hay tem máy (hiện câu chặn) mà không gọi
+    // GET /floor/scan/:token bị 403. Không kiểm tổ, không ném lỗi: không gửi ws / tem không có / máy đã tắt -> null.
+    let wsKind: WorkstationKind | null = null;
+    if (ws) {
+      const w = await this.prisma.workstation.findUnique({
+        where: { qrToken: ws },
+        select: { kind: true, isActive: true, workshopId: true },
+      });
+      wsKind = w?.isActive ? w.kind : null;
+      // K4: tem máy (không phải Khu nhận sắt) thuộc xưởng đã bật thì cũng không báo được - kể cả công nhân xưởng khác / chưa gắn xưởng
+      // (trước đây chỉ xét xưởng của công nhân nên FE vẫn gọi GET scan rồi nhận 403).
+      if (w?.isActive && w.kind !== WorkstationKind.STEEL_RECEIVE) {
+        const machine = await loadStatsWorkshop(
+          this.prisma,
+          await workstationQueueWorkshopId(this.prisma, w.workshopId),
+        );
+        if (machine?.enabled) {
+          return { canReport: false, reason: statsLockedMessage(machine.name), wsKind };
+        }
+      }
+    }
+    const u = await this.prisma.user.findUnique({
+      where: { id: user.id },
+      select: { workshopId: true },
+    });
+    if (u?.workshopId != null) {
+      const w = await loadStatsWorkshop(this.prisma, u.workshopId);
+      if (w?.enabled) return { canReport: false, reason: statsLockedMessage(w.name), wsKind };
+    }
+    return { canReport: true, reason: null, wsKind };
+  }
+
   // ─── nội bộ ─────────────────────────────────────────────────────────────────
+
+  /**
+   * K4 (Gói 2): công nhân / tài khoản tổ cũ không tự báo khi xưởng của MÁY bật HOẶC xưởng của CÔNG NHÂN bật (công nhân chưa gắn xưởng
+   * thì chỉ xét xưởng của máy - Q8). `machineWorkshopId` đã qua `workstationQueueWorkshopId` (máy chưa gắn xưởng = xưởng mặc định).
+   */
+  private async assertNotStatsLocked(machineWorkshopId: bigint | null, userId: string) {
+    const machine = await loadStatsWorkshop(this.prisma, machineWorkshopId);
+    if (machine?.enabled) throw new ForbiddenException(statsLockedMessage(machine.name));
+    const u = await this.prisma.user.findUnique({
+      where: { id: userId },
+      select: { workshopId: true },
+    });
+    if (u?.workshopId != null) {
+      const w = await loadStatsWorkshop(this.prisma, u.workshopId);
+      if (w?.enabled) throw new ForbiddenException(statsLockedMessage(w.name));
+    }
+  }
+
+  /** Máy theo id cho họ route `/floor/entry` (không qua tem): máy phải còn bật. */
+  private async loadWorkstationById(
+    workstationId: bigint,
+  ): Promise<Workstation & { workshop?: { name: string } | null }> {
+    const ws = await this.prisma.workstation.findUnique({
+      where: { id: workstationId },
+      include: { workshop: { select: { name: true } } },
+    });
+    if (!ws) throw new NotFoundException('Không tìm thấy máy / điểm đã chọn');
+    if (!ws.isActive) {
+      throw new NotFoundException('Máy này đang tắt - báo QLSX bật lại máy ở “Máy & tem QR”');
+    }
+    return ws;
+  }
+
+  /** Xưởng của máy phải đang bật thống kê nhập thay (400 theo hợp đồng); trả xưởng đó. */
+  private async assertStatsWorkshopOn(ws: Workstation): Promise<{ id: bigint; name: string }> {
+    const workshop = await loadStatsWorkshop(
+      this.prisma,
+      await workstationQueueWorkshopId(this.prisma, ws.workshopId),
+    );
+    if (!workshop) throw new BadRequestException('Chưa có xưởng nào để nhập thống kê');
+    if (!workshop.enabled) {
+      throw new BadRequestException(`${workshopLabel(workshop.name)} chưa bật thống kê nhập thay`);
+    }
+    return workshop;
+  }
 
   private async resolveWorkstation(
     qrToken: string,
@@ -680,6 +932,7 @@ export class FloorScanService {
     materialId: bigint,
     orderId: bigint,
     userId: string,
+    isTeam = false,
   ): Promise<bigint> {
     const issues = await this.prisma.steelIssue.findMany({
       where: {
@@ -694,7 +947,10 @@ export class FloorScanService {
           where: {
             status: CutBundleStatus.CUTTING,
             productionOrderId: orderId,
-            OR: [{ openedById: userId }, { openedById: null }],
+            // Gói 2: đợt cả tổ chỉ cho đường thống kê; đường riêng không lấy đợt cả tổ.
+            ...(isTeam
+              ? { isTeam: true }
+              : { isTeam: false, OR: [{ openedById: userId }, { openedById: null }] }),
           },
           select: { id: true },
         },
@@ -788,9 +1044,8 @@ export class FloorScanService {
             ...plan,
             items: plan.items.map((it) => {
               const open = openQty.get(`${orderId}:${it.pieceId}`) ?? 0;
-              const pallet = palletOnly.has(`${orderId}:${it.pieceId}`)
-                ? { palletOnly: true as const }
-                : {};
+              // Q7e (Gói 2): luôn trả boolean cho từng mảnh (trước chỉ có khi true).
+              const pallet = { palletOnly: palletOnly.has(`${orderId}:${it.pieceId}`) };
               if (!caps) {
                 return {
                   ...it,
@@ -884,7 +1139,7 @@ export class FloorScanService {
    * Đợt kho đã xuất, chưa ai nhận, của PI có SKU đang chạy - hoặc PI receive() cho nhận dù không SKU nào chạy (SKU huỷ được cắt tiếp,
    * PI đã huỷ hết SKU: review IT 26/11 mục 2.3, cùng điều kiện steelReceiveExemptPiWhere).
    */
-  private async listSteelToReceive(machineWorkshopId: bigint | null) {
+  async listSteelToReceive(machineWorkshopId: bigint | null) {
     const rows = await this.prisma.steelIssue.findMany({
       where: {
         status: SteelIssueStatus.ISSUED,

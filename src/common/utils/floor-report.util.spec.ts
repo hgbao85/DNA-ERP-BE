@@ -1,5 +1,9 @@
 import { FloorReportKind, Prisma } from '../../generated/prisma/client';
-import { assertFloorReportReplayMatches, isIdempotencyConflict } from './floor-report.util';
+import {
+  StatsEntryKeyReusedException,
+  assertFloorReportReplayMatches,
+  isIdempotencyConflict,
+} from './floor-report.util';
 import { IdempotencyKeyReusedException } from './idempotency.util';
 
 const p2002 = (meta: Record<string, unknown>) =>
@@ -147,6 +151,59 @@ describe('assertFloorReportReplayMatches (T4-4, 20/11/2026)', () => {
     const reversed = { ...prev, cutBundle: null } as unknown as Prev;
     expect(() =>
       assertFloorReportReplayMatches(reversed, { ...exp, cutIssueId: 101n }),
+    ).not.toThrow();
+  });
+});
+
+describe('Gói 2 (08/12/2026): người làm + người nhập trong vân tay chống trùng', () => {
+  type Prev = Parameters<typeof assertFloorReportReplayMatches>[0];
+  const prevOf = (over: Record<string, unknown> = {}): Prev =>
+    ({
+      kind: FloorReportKind.PIECE,
+      reportedById: 'tk-gop',
+      workerId: 'cn-a1',
+      workstationId: 7n,
+      lines: [{ segmentSpecId: null, pieceId: 3n, qty: 2 }],
+      stepBatch: null,
+      cutBundle: null,
+      productionBatch: { stage: 'HAN', productionOrderId: 11n, pieceId: 3n },
+      ...over,
+    }) as unknown as Prev;
+  const expected = {
+    kind: FloorReportKind.PIECE,
+    reportedById: 'tk-gop',
+    workerId: 'cn-a1',
+    workstationId: 7n,
+    lines: [{ pieceId: 3n, qty: 2 }],
+    batch: { stage: 'HAN', productionOrderId: 11n, pieceId: 3n },
+  };
+
+  it('cùng người làm + cùng người nhập -> qua', () => {
+    expect(() => assertFloorReportReplayMatches(prevOf(), expected)).not.toThrow();
+  });
+
+  it('khác người làm (cùng người nhập, cùng nội dung) -> 422; đường thống kê ném câu riêng của hợp đồng', () => {
+    const other = { ...expected, workerId: 'cn-a2' };
+    expect(() => assertFloorReportReplayMatches(prevOf(), other)).toThrow(
+      IdempotencyKeyReusedException,
+    );
+    const viaStats = () => assertFloorReportReplayMatches(prevOf(), { ...other, viaStats: true });
+    expect(viaStats).toThrow(StatsEntryKeyReusedException);
+    expect(viaStats).toThrow('Mã gửi này đã dùng cho một lần nhập khác');
+  });
+
+  it('khác người nhập (cùng người làm) -> 422', () => {
+    expect(() =>
+      assertFloorReportReplayMatches(prevOf(), { ...expected, reportedById: 'tk-khac' }),
+    ).toThrow(IdempotencyKeyReusedException);
+  });
+
+  it('dòng cũ chưa điền workerId = người nhập: gửi lại kiểu cũ (không workerId) vẫn qua', () => {
+    const old = prevOf({ reportedById: 'cn-1', workerId: null });
+    const { workerId: _w, ...rest } = expected;
+    void _w;
+    expect(() =>
+      assertFloorReportReplayMatches(old, { ...rest, reportedById: 'cn-1' }),
     ).not.toThrow();
   });
 });

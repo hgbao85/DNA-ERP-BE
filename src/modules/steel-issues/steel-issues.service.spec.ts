@@ -4083,6 +4083,7 @@ describe('SteelIssuesService', () => {
           submittedById: 'user-phoi',
           productionOrderId: 1n,
           reportedById: null, // gọi kiểu cũ (màn Phôi) - gom hết, bundle không gắn người
+          isTeam: false,
         },
       });
       expect(prisma.stepBatch.updateMany).toHaveBeenCalledWith({

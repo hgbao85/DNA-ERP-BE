@@ -330,6 +330,7 @@ export class CkDgQrService {
         boxesPacked: dto.qty,
         note: dto.note?.trim() || undefined,
         actorUserId: user.id,
+        workerId: user.id, // CK / ĐG ghi tên (09/12/2026): người báo = người làm
         afterWriteInTx: async (tx, record) => {
           const r = await tx.packingReport.create({
             data: {
@@ -477,6 +478,7 @@ export class CkDgQrService {
           checkedQty: dto.passedQty,
           note,
           checkedById: reviewerId,
+          workerId: batch.reportedById, // CK / ĐG ghi tên (09/12/2026): người làm = công nhân đã báo đợt
           defects: defects.length ? { create: defects } : undefined,
         },
         select: { id: true },

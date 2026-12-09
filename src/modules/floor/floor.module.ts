@@ -13,6 +13,9 @@ import { KcsPhoiStatsService } from './kcs-phoi-stats.service';
 import { FloorAdminService } from './floor-admin.service';
 import { FloorAlertsService } from './floor-alerts.service';
 import { FloorController } from './floor.controller';
+import { FloorEntryController } from './floor-entry.controller';
+import { FloorEntryService } from './floor-entry.service';
+import { FloorFgOutputService } from './floor-fg-output.service';
 import { FloorRealtimeInterceptor } from './floor-realtime.interceptor';
 import { FloorReviewService } from './floor-review.service';
 import { FloorScanService } from './floor-scan.service';
@@ -32,7 +35,7 @@ import { FloorStatsService } from './floor-stats.service';
     // Pallet Sơn (24/11/2026): công nhân Sơn quét tem pallet báo "Sơn xong".
     PalletsModule,
   ],
-  controllers: [FloorController],
+  controllers: [FloorController, FloorEntryController],
   providers: [
     FloorAdminService,
     CutAllocationService,
@@ -40,9 +43,11 @@ import { FloorStatsService } from './floor-stats.service';
     CutMachineStatsService,
     KcsPhoiStatsService,
     FloorScanService,
+    FloorEntryService,
     FloorStageService,
     FloorReviewService,
     FloorStatsService,
+    FloorFgOutputService,
     FloorRealtimeInterceptor,
     FloorAlertsService,
   ],

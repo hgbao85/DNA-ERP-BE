@@ -1,5 +1,9 @@
-import { Controller, Get } from '@nestjs/common';
+import { Body, Controller, Get, Param, Patch } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
+import { DEFAULT_ROLES } from '../../common/constants/roles.constant';
+import { CurrentUser } from '../../common/decorators/current-user.decorator';
+import { RequireRole } from '../../common/decorators/require-role.decorator';
+import { UpdateWorkshopStatsEntryDto } from './dto/update-workshop-stats-entry.dto';
 import { WorkshopsService } from './workshops.service';
 
 @ApiTags('Workshops')
@@ -16,5 +20,16 @@ export class WorkshopsController {
   @Get()
   findAll() {
     return this.workshopsService.findActive();
+  }
+
+  /** Gói 2 (08/12/2026): chỉ ADMIN bật / tắt "thống kê nhập sản lượng thay công nhân" của xưởng. */
+  @Patch(':id/stats-entry')
+  @RequireRole(DEFAULT_ROLES.ADMIN)
+  setStatsEntry(
+    @Param('id') id: string,
+    @Body() dto: UpdateWorkshopStatsEntryDto,
+    @CurrentUser('id') actorId: string,
+  ) {
+    return this.workshopsService.setStatsEntry(id, dto.enabled, actorId);
   }
 }

@@ -9,6 +9,7 @@ import {
 import {
   AuditAction,
   MaterialYieldStepBatch,
+  MfgStage,
   PieceStepBundleStatus,
   Prisma,
   ProcessStep,
@@ -27,6 +28,9 @@ import {
 import { parseBigIntId } from '../../common/utils/parse-bigint-id.util';
 import { paginate } from '../../common/utils/paginate.util';
 import { PRISMA_SERVICE, PrismaServiceType, PrismaTx } from '../../prisma/prisma.service';
+import { isStatsEntryEnabled } from '../floor/floor-actor';
+import { assertStatsWorker, CHOOSE_WORKER_MESSAGE } from '../floor/floor-entry-worker.util';
+import { loadDefaultWorkshopId, queueWorkshopIdOfPi } from '../floor/floor-queue-workshop.util';
 import { NotificationsService } from '../notifications/notifications.service';
 import { StockLedgerService } from '../stock/stock-ledger.service';
 import { WorkshopWarehouseResolver } from '../stock/workshop-warehouse.util';
@@ -127,6 +131,13 @@ export class MaterialYieldRecipeProductionService {
       );
     }
 
+    // Gói 2: xưởng Phôi của lệnh bật thống kê nhập thì phải chọn công nhân đã làm; xưởng tắt thì người làm = người nhập.
+    const workerId = await this.resolveWorkerId(
+      await queueWorkshopIdOfPi(this.prisma, MfgStage.PHOI, piId),
+      dto.workerId,
+      reportedById,
+    );
+
     const received = await this.materialYieldRecipeIssuesService.sumReceived(piId, recipeBigId);
     if (received <= 0) {
       throw new BadRequestException(
@@ -170,6 +181,7 @@ export class MaterialYieldRecipeProductionService {
             step: dto.step,
             qty: dto.qty,
             reportedById,
+            workerId,
             idempotencyKey,
           },
         });
@@ -369,6 +381,7 @@ export class MaterialYieldRecipeProductionService {
       'Chọn xưởng để báo cắt tồn chung',
     );
     const recipeBigId = recipe.id;
+    const workerId = await this.resolveWorkerId(workshop.id, dto.workerId, reportedById);
     const warehouseId = await sharedPoolWarehouseId(
       this.prisma,
       recipe.outputMaterialId,
@@ -388,6 +401,7 @@ export class MaterialYieldRecipeProductionService {
             step: dto.step,
             qty: dto.qty,
             reportedById,
+            workerId,
             idempotencyKey,
           },
         });
@@ -714,6 +728,22 @@ export class MaterialYieldRecipeProductionService {
     );
   }
 
+  /**
+   * Gói 2: người làm của 1 lần báo chân nhôm / chốt / pat. Xưởng tắt (hoặc chưa tra được xưởng): người làm = người nhập như hôm nay
+   * (`workerId` gửi lên bị bỏ qua). Xưởng bật: bắt buộc chọn công nhân, đúng tổ Phôi + đúng xưởng.
+   */
+  private async resolveWorkerId(
+    workshopId: bigint | null,
+    requested: string | undefined,
+    reportedById: string,
+  ): Promise<string> {
+    if (!(await isStatsEntryEnabled(this.prisma, workshopId))) return reportedById;
+    if (!requested) throw new BadRequestException(CHOOSE_WORKER_MESSAGE);
+    const wid = workshopId ?? (await loadDefaultWorkshopId(this.prisma));
+    await assertStatsWorker(this.prisma, requested, MfgStage.PHOI, wid);
+    return requested;
+  }
+
   private assertMfgRoleIsPhoi(mfgRole: string | null): void {
     if (!mfgRole) return;
     if (mfgRole !== 'PHOI') {
@@ -733,6 +763,7 @@ export class MaterialYieldRecipeProductionService {
       qty: batch.qty,
       reportedAt: batch.reportedAt,
       reportedById: batch.reportedById,
+      workerId: batch.workerId,
     });
   }
 

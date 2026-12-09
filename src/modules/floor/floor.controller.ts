@@ -47,6 +47,7 @@ import { MyOutputQueryDto, ScanReceiveSteelDto, ScanReportDto } from './dto/floo
 import { PaintPalletDto } from '../pallets/dto/pallet.dto';
 import {
   CreateFloorWorkerDto,
+  ResetFloorWorkerPasswordDto,
   FLOOR_WORKER_STAGES,
   FloorWorkerStage,
   UpdateFloorWorkerDto,
@@ -57,6 +58,8 @@ import { CutAllocationService } from './cut-allocation.service';
 import { CutMachineStatsService } from './cut-machine-stats.service';
 import { KcsPhoiStatsService } from './kcs-phoi-stats.service';
 import { FloorAdminService } from './floor-admin.service';
+import { FloorFgOutputService } from './floor-fg-output.service';
+import { MyFgOutputQueryDto } from './dto/my-fg-output.dto';
 import { FloorReviewService } from './floor-review.service';
 import { FloorRealtimeInterceptor } from './floor-realtime.interceptor';
 import { FloorScanService } from './floor-scan.service';
@@ -101,6 +104,8 @@ export class FloorController {
     private readonly cutMachineStats: CutMachineStatsService,
     private readonly stageService: FloorStageService,
     private readonly kcsPhoiStats: KcsPhoiStatsService,
+    /** Tham số cuối, tuỳ chọn về mặt kiểu để các spec dựng tay controller (9 đối số) không vỡ biên dịch; Nest luôn tiêm. */
+    private readonly fgOutput?: FloorFgOutputService,
   ) {}
 
   // ─── Công nhân: quét mã tại máy ──────────────────────────────────────────────
@@ -175,11 +180,33 @@ export class FloorController {
     return this.scan.receiveSteel(token, user, id, dto.receivedBarCount);
   }
 
+  /**
+   * Gói 2 (08/12/2026): công nhân có báo tự được không - xưởng của tài khoản bật "thống kê nhập" thì chỉ xem số. FE dùng để ẩn form
+   * báo. Cùng guard với các route báo (mọi tài khoản tổ Phôi / Hàn / Sơn).
+   */
+  @Get('my-mode')
+  @RequirePermissions(perm(PermissionAction.VIEW))
+  @RequireMfgRole(MfgRole.PHOI, MfgRole.HAN, MfgRole.SON)
+  myMode(@CurrentUser() user: AuthenticatedUser, @Query('ws') ws?: string) {
+    return this.scan.getMyMode(user, ws);
+  }
+
   /** "Sản lượng của tôi" - số mình đã báo + trạng thái đợt + lần bị đảo. */
   @Get('my-output')
   @RequirePermissions(perm(PermissionAction.VIEW))
   myOutput(@Query() query: MyOutputQueryDto, @CurrentUser('id') userId: string) {
     return this.scan.myOutput(userId, query.from, query.to);
+  }
+
+  /**
+   * "Sản lượng của tôi" của công nhân tổ Chuyền kiểm / Đóng gói (09/12/2026): số thủ kho thành phẩm đã nhập thay, ghi tên mình. Chỉ xem.
+   */
+  @Get('my-fg-output')
+  @RequirePermissions(perm(PermissionAction.VIEW))
+  @RequireMfgRole(MfgRole.CHUYEN_KIEM, MfgRole.DONG_GOI)
+  myFgOutput(@Query() query: MyFgOutputQueryDto, @CurrentUser('id') userId: string) {
+    if (!this.fgOutput) throw new Error('FloorFgOutputService chưa được tiêm');
+    return this.fgOutput.myFgOutput(userId, query.from, query.to);
   }
 
   /**
@@ -310,8 +337,12 @@ export class FloorController {
   @Post('workers/:id/reset-pin')
   @RequirePermissions(perm(PermissionAction.UPDATE))
   @RequireRole(QLSX)
-  resetWorkerPin(@Param('id') id: string, @CurrentUser('id') userId: string) {
-    return this.admin.resetWorkerPin(id, userId);
+  resetWorkerPin(
+    @Param('id') id: string,
+    @Body() dto: ResetFloorWorkerPasswordDto,
+    @CurrentUser('id') userId: string,
+  ) {
+    return this.admin.resetWorkerPin(id, dto, userId);
   }
 
   @Post('workers/:id/unlock')

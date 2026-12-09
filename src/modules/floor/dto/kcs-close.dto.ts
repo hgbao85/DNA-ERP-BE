@@ -1,5 +1,5 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import { IsEnum, IsIn, IsOptional, IsString } from 'class-validator';
+import { IsBoolean, IsEnum, IsIn, IsOptional, IsString } from 'class-validator';
 import { ProcessStep } from '../../../generated/prisma/client';
 
 /** Công đoạn phụ của nhóm công đoạn (mọi bước trừ CAT - đợt Cắt chốt theo từng đợt cắt, không theo nhóm). */
@@ -35,6 +35,15 @@ export class KcsCloseStepGroupDto {
   @IsOptional()
   @IsString()
   workerId!: string | null;
+
+  /**
+   * Gói 2 (08/12/2026): true = nhóm CẢ TỔ (thống kê nhập thay) - không gửi workerId, gom theo (lệnh, sắt, công đoạn, SKU, isTeam).
+   * Bỏ trống / false = như cũ (nhóm riêng của 1 công nhân).
+   */
+  @ApiPropertyOptional({ type: Boolean })
+  @IsOptional()
+  @IsBoolean()
+  isTeam?: boolean;
 }
 
 /** POST /floor/kcs/piece-step-groups/close - pat: gom theo (lệnh, mảnh, công đoạn). */

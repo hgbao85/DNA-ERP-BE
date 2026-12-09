@@ -54,6 +54,31 @@ export class CreateFloorWorkerDto {
   @ApiProperty({ enum: FLOOR_ACCOUNT_STAGES })
   @IsIn(FLOOR_ACCOUNT_STAGES)
   stage!: FloorAccountStage;
+
+  /** Mật khẩu đăng nhập web do QLSX đặt (09/12/2026, bỏ quét QR / tự đặt PIN). */
+  @ApiProperty({ description: 'Mật khẩu đăng nhập, tối thiểu 8 ký tự' })
+  @IsString()
+  @MinLength(8, { message: 'Mật khẩu tối thiểu 8 ký tự' })
+  @MaxLength(100)
+  password!: string;
+
+  /** Kho thành phẩm (mã kho) của công nhân chuyền kiểm / đóng gói - bắt buộc với 2 tổ này, bỏ qua với tổ khác. */
+  @ApiPropertyOptional({
+    description: 'Mã kho thành phẩm - bắt buộc với tổ CHUYEN_KIEM / DONG_GOI',
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(60)
+  fgWarehouseCode?: string;
+}
+
+/** Body `POST /floor/workers/:id/reset-pin` - QLSX đặt mật khẩu mới cho công nhân. */
+export class ResetFloorWorkerPasswordDto {
+  @ApiProperty({ description: 'Mật khẩu mới, tối thiểu 8 ký tự' })
+  @IsString()
+  @MinLength(8, { message: 'Mật khẩu tối thiểu 8 ký tự' })
+  @MaxLength(100)
+  password!: string;
 }
 
 export class UpdateFloorWorkerDto {
@@ -74,6 +99,15 @@ export class UpdateFloorWorkerDto {
   @IsOptional()
   @IsIn(FLOOR_ACCOUNT_STAGES)
   stage?: FloorAccountStage;
+
+  /** Kho thành phẩm (mã kho) của công nhân chuyền kiểm / đóng gói - bắt buộc với 2 tổ này, bỏ qua với tổ khác. */
+  @ApiPropertyOptional({
+    description: 'Mã kho thành phẩm - bắt buộc với tổ CHUYEN_KIEM / DONG_GOI',
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(60)
+  fgWarehouseCode?: string;
 
   /** Khoá/mở tài khoản (nghỉ việc, mất máy) - khoá thì thu hồi luôn phiên đăng nhập. */
   @ApiPropertyOptional()
