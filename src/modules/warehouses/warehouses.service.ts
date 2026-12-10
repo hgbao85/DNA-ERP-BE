@@ -101,8 +101,11 @@ export class WarehousesService {
   }
 
   /**
-   * CK / ĐG ghi tên: Admin bật / tắt "thủ kho nhập thay công nhân chuyền kiểm / đóng gói" của 1 kho thành phẩm. Hiệu lực ngay
-   * ở lần nhập kế tiếp (nơi đọc đều đọc DB). Ghi AuditLog cùng transaction; đặt lại đúng giá trị đang có thì không đổi gì.
+   * CK / ĐG ghi tên: công tắc "thủ kho nhập thay công nhân chuyền kiểm / đóng gói" của 1 kho thành phẩm. Từ 09/12/2026 (quản
+   * lý xưởng chốt) chuyền kiểm / đóng gói KHÔNG ghi tên công nhân nên route này KHÔNG cho BẬT nữa (400); vẫn cho TẮT để kho nào lỡ
+   * đang bật thì tắt được. Dữ liệu và logic ghi tên giữ nguyên, ngủ yên. Thứ tự kiểm: kho có không (404) -> kho thành phẩm (400)
+   * -> chặn bật (400). TẮT: hiệu lực ngay ở lần nhập kế tiếp (nơi đọc đều đọc DB), ghi AuditLog cùng transaction; đang tắt
+   * rồi thì không đổi gì.
    */
   async setStatsEntry(
     id: string,
@@ -115,6 +118,11 @@ export class WarehousesService {
       if (!current) throw new NotFoundException(`Không tìm thấy kho ${id}`);
       if (current.kind !== WarehouseKind.THANH_PHAM) {
         throw new BadRequestException('Chỉ kho thành phẩm có công tắc nhập thay công nhân');
+      }
+      if (enabled) {
+        throw new BadRequestException(
+          'Chuyền kiểm / đóng gói không ghi tên công nhân (chốt 09/12) - không bật nhập thay theo kho thành phẩm',
+        );
       }
       if (current.statsEntryEnabled === enabled) return current;
       const row = await tx.warehouse.update({
