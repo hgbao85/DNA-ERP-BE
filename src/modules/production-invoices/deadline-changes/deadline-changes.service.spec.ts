@@ -324,6 +324,70 @@ describe('DeadlineChangesService', () => {
     });
   });
 
+  describe('file Kế hoạch SX (planFile - Nhân trả lời 09/12, Câu 5 + 9)', () => {
+    const late = { itemId: '21', newValues: { 'stage.PACKAGING': '2026-12-03' } };
+
+    it('đóng gói sau hạn giao: đường thường → ERROR; planFile → APPLY kèm cảnh báo "Trễ hạn X ngày"', async () => {
+      const [normal] = await service.previewEntries([late]);
+      expect(normal.kind).toBe('ERROR');
+      expect(normal.errors[0]).toMatch(/Hạn giao/);
+      expect(normal.approved).toBeUndefined();
+
+      const [c] = await service.previewEntries([late], { planFile: true });
+      expect(c.kind).toBe('APPLY'); // dòng 21 Sếp đã duyệt - file đã ký nên đổi thẳng (Câu 9)
+      expect(c.approved).toBe(true);
+      expect(c.errors).toEqual([]);
+      expect(c.lateDays).toBe(3);
+      expect(c.warnings).toEqual(['Trễ hạn 3 ngày: Đóng gói 03/12 sau hạn giao 30/11']);
+    });
+
+    it('planFile: các cặp mốc khác ngược thứ tự vẫn chặn dòng', async () => {
+      const [c] = await service.previewEntries(
+        [{ itemId: '20', newValues: { 'stage.FRAME_HAN': '2026-11-08' } }],
+        { planFile: true },
+      );
+      expect(c.kind).toBe('ERROR');
+      expect(c.errors).toEqual(['Hàn (08/11) sớm hơn Phôi (10/11)']);
+      expect(c.approved).toBe(false);
+    });
+
+    it('planFile: lệnh đã bắt đầu sản xuất / đang chờ Sếp duyệt lại vẫn bị bỏ qua (Câu 8, 1.3)', async () => {
+      items = [
+        approved(51n, { productionOrder: { floorStage: 'ACTIVE' } }),
+        approved(52n, { deadlineChangeRequests: [{ id: 1n }] }),
+      ];
+      const v = { 'stage.FRAME_HAN': '2026-11-14' };
+      const checks = await service.previewEntries(
+        ['51', '52'].map((itemId) => ({ itemId, newValues: v })),
+        { planFile: true },
+      );
+      expect(checks.map((c) => c.kind)).toEqual(['ERROR', 'ERROR']);
+      expect(checks[0].errors[0]).toMatch(/đã bắt đầu sản xuất/);
+      expect(checks[1].errors[0]).toMatch(/chờ Sếp duyệt lại/);
+    });
+
+    it('saveEntries planFile: dòng đã duyệt ghi thẳng, không tạo lô; audit mang ghi chú tên file', async () => {
+      const result = await service.saveEntries(KHSX, [late], 'EXCEL', {
+        strict: false,
+        note: 'File Kế hoạch SX: kh.xlsx',
+        planFile: true,
+      });
+      expect(result.applied.map((c) => c.itemId)).toEqual(['21']);
+      expect(result.applied[0].lateDays).toBe(3);
+      expect(result.batch).toBeNull();
+      expect(created).toHaveLength(0);
+      expect(writer.applyItemDeadlines).toHaveBeenCalledTimes(1);
+      expect(writer.applyItemDeadlines.mock.calls[0][1]).toBe(21n);
+      expect(writer.auditAndNotifyDeadlineChange.mock.calls[0][3]).toBe(
+        'File Kế hoạch SX: kh.xlsx',
+      );
+      expect(notifications.emit).not.toHaveBeenCalledWith(
+        'DEADLINE_CHANGE_PENDING',
+        expect.anything(),
+      );
+    });
+  });
+
   describe('saveEntries', () => {
     it('strict: có dòng ERROR → 400 gộp câu lỗi, không ghi gì, không tạo lô', async () => {
       await expect(
@@ -709,6 +773,23 @@ describe('DeadlineChangesService', () => {
         changes: [{ key: 'stage.FRAME_HAN', from: '2026-11-10', to: '2026-11-12' }],
       });
       expect(history[0].by).toEqual({ id: 'boss-1', name: 'Sếp A' });
+    });
+
+    it('historyOf: sửa thẳng từ file Kế hoạch SX (ghi chú khác "Sếp đã duyệt") vẫn hiện, kèm ghi chú', async () => {
+      prisma.auditLog.findMany.mockResolvedValue([
+        {
+          createdAt: new Date('2026-12-09T01:00:00.000Z'),
+          userId: 'khsx-1',
+          oldValue: { 'stage.PACKAGING': '2026-12-01T00:00:00.000Z' },
+          newValue: {
+            'stage.PACKAGING': '2026-12-03T00:00:00.000Z',
+            _note: 'File Kế hoạch SX: kh.xlsx',
+          },
+        },
+      ]);
+      const history = await service.historyOf('21');
+      expect(history).toHaveLength(1);
+      expect(history[0]).toMatchObject({ kind: 'DIRECT', note: 'File Kế hoạch SX: kh.xlsx' });
     });
   });
 });

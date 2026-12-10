@@ -161,6 +161,32 @@ export function resolveAutoShift(old: DeadlineValues, explicit: DeadlineValues):
   return { values, autoKeys };
 }
 
+/**
+ * File Kế hoạch SX (Câu 5 = b, 09/12/2026): mốc SẢN XUẤT muộn nhất nằm sau hạn giao → trễ bao nhiêu ngày. null = không trễ / chưa có hạn
+ * giao. Chỉ xét mốc `stage.*` (mốc cuối chuỗi trước Hạn giao là Đóng gói).
+ */
+export function lateDelivery(
+  values: DeadlineValues,
+  delivery: string | null,
+): { key: DeadlineFieldKey; day: string; days: number } | null {
+  if (!delivery) return null;
+  let latest: { key: DeadlineFieldKey; day: string } | null = null;
+  for (const key of AUTO_SHIFT_KEYS) {
+    const day = values[key] ?? null;
+    if (day && day > delivery && (!latest || day >= latest.day)) latest = { key, day };
+  }
+  return latest ? { ...latest, days: daysBetween(delivery, latest.day) } : null;
+}
+
+/** Câu cảnh báo trễ hạn (Câu 5) - dùng chung cho kiểm lõi và bản xem trước file Kế hoạch SX. */
+export function lateWarningText(
+  late: { key: DeadlineFieldKey; day: string; days: number },
+  delivery: string,
+): string {
+  const dm = (day: string) => `${day.slice(8, 10)}/${day.slice(5, 7)}`;
+  return `Trễ hạn ${late.days} ngày: ${fieldLabel(late.key)} ${dm(late.day)} sau hạn giao ${dm(delivery)}`;
+}
+
 /** Dòng `DeadlineChangeRequest` tối thiểu để dựng `PendingDeadlineChangeRef` (oldValues / newValues là JSON đã lưu). */
 export interface PendingRequestRow {
   id: bigint;
