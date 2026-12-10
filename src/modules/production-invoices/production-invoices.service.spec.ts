@@ -1029,7 +1029,7 @@ describe('ProductionInvoicesService', () => {
       });
       prisma.productionInvoiceItem.findMany.mockResolvedValue([
         mergeCandidate(20n),
-        mergeCandidate(21n),
+        mergeCandidate(21n, { mfgProductId: 11n }), // khác mẫu (10/12: cùng mẫu chỉ tính 1 SKU)
       ]);
 
       await expect(

@@ -99,6 +99,8 @@ export class CuttingBatchCandidateDto {
   @Expose() @ApiProperty() quantity!: number;
   /// Dòng đơn sinh ra SKU này - các phần chưa gom của cùng 1 dòng đơn (tách khi tính ít hơn số bộ) tính 1 SKU trong luật gộp (09/12/2026).
   @Expose() @ApiPropertyOptional({ nullable: true }) salesOrderItemId!: string | null;
+  /// Mẫu sản phẩm (10/12/2026): cùng mẫu khác màu tính 1 SKU trong luật gộp, kể cả khác đơn / khác khách - FE đếm giống BE (mergeGroupKeyOf).
+  @Expose() @ApiProperty() mfgProductId!: string;
   @Expose() @ApiPropertyOptional({ nullable: true }) salesOrderCode!: string | null;
   @Expose() @ApiPropertyOptional({ nullable: true }) productionInvoiceCode!: string | null;
   @Expose() @ApiPropertyOptional({ nullable: true }) deadline!: Date | null;

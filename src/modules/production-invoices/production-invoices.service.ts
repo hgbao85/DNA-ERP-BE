@@ -46,7 +46,7 @@ import {
   packingAvailable,
 } from '../ck-dg-qr/ck-dg-caps.util';
 import { parseBigIntId } from '../../common/utils/parse-bigint-id.util';
-import { checkMergeRules, skuLabel } from '../../common/utils/merge-rules.util';
+import { checkMergeRules, mergeGroupKeyOf, skuLabel } from '../../common/utils/merge-rules.util';
 import { vnDayKey } from '../../common/utils/floor-stats.util';
 import { milestoneOrderWarnings } from '../../common/utils/milestone-order.util'; // Phần A – Đợt 9
 import {
@@ -926,7 +926,7 @@ export class ProductionInvoicesService implements OnModuleInit {
           materialDeadline: i.materialDeadline,
           stages: i.stages,
           label: skuLabel(i.mfgProduct.factoryCode, i.salesOrder?.orderCode),
-          groupKey: i.salesOrderItemId?.toString() ?? null,
+          groupKey: mergeGroupKeyOf(i),
         })),
         { windowDays: mergeCfg.solverMergeWindowDays, maxSkus: mergeCfg.solverMergeMaxSkus },
       );

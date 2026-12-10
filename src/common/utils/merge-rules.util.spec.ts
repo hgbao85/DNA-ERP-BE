@@ -1,5 +1,11 @@
 import { ProdItemStageType } from '../../generated/prisma/client';
-import { checkMergeRules, mergeSkuCount, ownSteelDeadlineOf, skuLabel } from './merge-rules.util';
+import {
+  checkMergeRules,
+  mergeGroupKeyOf,
+  mergeSkuCount,
+  ownSteelDeadlineOf,
+  skuLabel,
+} from './merge-rules.util';
 
 const item = (label: string, materialDeadline: string | null, frame: string | null = null) => ({
   label,
@@ -61,5 +67,32 @@ describe('merge-rules.util', () => {
   it('nhãn câu báo kèm mã PO - nhiều đơn cùng SKU mới phân biệt được', () => {
     expect(skuLabel('GHE-J55', 'RP-633975')).toBe('GHE-J55 (RP-633975)');
     expect(skuLabel('GHE-J55', null)).toBe('GHE-J55');
+  });
+});
+
+describe('mergeGroupKeyOf (10/12/2026: cùng mẫu khác màu tính 1 SKU, kể cả khác đơn / khác khách)', () => {
+  it('khoá theo mẫu sản phẩm; thiếu mẫu thì theo dòng đơn; thiếu cả hai -> null', () => {
+    expect(mergeGroupKeyOf({ mfgProductId: 9n, salesOrderItemId: 1n })).toBe('p9');
+    expect(mergeGroupKeyOf({ mfgProductId: null, salesOrderItemId: 1n })).toBe('d1');
+    expect(mergeGroupKeyOf({})).toBeNull();
+  });
+
+  it('GP-214 / GP-214-2 / GP-214-3 (3 dòng đơn, cùng mẫu) + 1 mẫu khác = 2 SKU, trần 2 vẫn qua', () => {
+    const rows = [
+      { mfgProductId: 9n, salesOrderItemId: 1n },
+      { mfgProductId: 9n, salesOrderItemId: 2n },
+      { mfgProductId: 9n, salesOrderItemId: 3n },
+      { mfgProductId: 10n, salesOrderItemId: 4n },
+    ].map((r, i) => ({
+      materialDeadline: null,
+      stages: [],
+      label: `SKU${i}`,
+      groupKey: mergeGroupKeyOf(r),
+    }));
+    expect(mergeSkuCount(rows)).toBe(2);
+    const res = checkMergeRules(rows, { windowDays: 5, maxSkus: 2 });
+    expect(res.ok).toBe(true);
+    expect(res.count).toBe(2);
+    expect(checkMergeRules(rows, { windowDays: 5, maxSkus: 1 }).ok).toBe(false);
   });
 });

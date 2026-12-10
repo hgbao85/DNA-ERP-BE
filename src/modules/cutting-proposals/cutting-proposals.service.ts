@@ -125,7 +125,12 @@ import {
 } from '../segment-stock/segment-stock.service';
 import { isSegmentStockEnabled } from '../segment-stock/segment-stock.config';
 import { normalizeSegmentSteps, segmentCodeLabel } from '../../common/utils/segment-code.util';
-import { checkMergeRules, ownSteelDeadlineOf, skuLabel } from '../../common/utils/merge-rules.util';
+import {
+  checkMergeRules,
+  mergeGroupKeyOf,
+  ownSteelDeadlineOf,
+  skuLabel,
+} from '../../common/utils/merge-rules.util';
 import {
   fallbackSolveLabel,
   isUsableSolveLabel,
@@ -136,6 +141,8 @@ const SYSTEM_CONFIG_ID = 1;
 
 /** (30/11/2026) Số đoạn mỗi câu createMany lúc lưu kết quả (3 cột/dòng, dưới trần 32767 tham số của Postgres). */
 const SEGMENT_INSERT_CHUNK = 5_000;
+/** Gợi ý "gộp thêm đơn": ngoài số SKU còn trống, xét thêm tối đa chừng này đơn CÙNG MẪU (không tính thêm SKU) - mỗi đơn là 1 lần giải. */
+const MAX_SAME_PRODUCT_SUGGEST = 3;
 /** (30/11/2026) Lý do ghi vào errorMessage khi KHSX huỷ / máy chủ khởi động lại giữa lúc tính (không có trạng thái CANCELLED). */
 export const SOLVE_CANCELLED_MESSAGE = 'Đã huỷ';
 export const SOLVE_INTERRUPTED_MESSAGE = 'Máy chủ khởi động lại trong lúc tính';
@@ -1024,7 +1031,7 @@ export class CuttingProposalsService implements OnApplicationBootstrap {
           materialDeadline: i.materialDeadline,
           stages: i.stages,
           label: skuLabel(i.mfgProduct.factoryCode, i.salesOrder?.orderCode),
-          groupKey: i.salesOrderItemId?.toString() ?? null,
+          groupKey: mergeGroupKeyOf(i),
         })),
         { windowDays: mergeCfg.solverMergeWindowDays, maxSkus: mergeCfg.solverMergeMaxSkus },
       );
@@ -2976,7 +2983,7 @@ export class CuttingProposalsService implements OnApplicationBootstrap {
           materialDeadline: i.materialDeadline,
           stages: i.stages,
           label: label(i),
-          groupKey: i.salesOrderItemId?.toString() ?? null,
+          groupKey: mergeGroupKeyOf(i),
         })),
         { windowDays, maxSkus },
       );
@@ -3102,17 +3109,27 @@ export class CuttingProposalsService implements OnApplicationBootstrap {
                   : Math.abs(b.at - anchorAt);
             return ga - gb;
           });
-        if (capacity < 0) {
-          row.addReason = `Đợt đang có ${rule.count} SKU, quá trần ${maxSkus} SKU - bỏ bớt SKU trước, chưa gộp thêm được.`;
-        } else if (capacity === 0) {
-          row.addReason = `Đợt đã đủ ${maxSkus} SKU (tối đa mỗi đợt/lệnh gộp) - không gộp thêm được.`;
-        } else {
-          const chain: typeof pool = [];
+        // 10/12/2026: đơn CÙNG MẪU với SKU đã có trong đợt không tính thêm SKU (mergeGroupKeyOf) - vẫn gộp thêm được khi đợt đã đủ trần.
+        const usedKeys = new Set(selected.map((i) => mergeGroupKeyOf(i) ?? `i${i.id.toString()}`));
+        const chain: typeof pool = [];
+        if (capacity >= 0) {
+          const keys = new Set(usedKeys);
           for (const c of pool) {
-            if (chain.length >= capacity) break;
+            if (chain.length >= Math.max(capacity, 0) + MAX_SAME_PRODUCT_SUGGEST) break;
             // 24/11/2026 (nghiệp vụ): không loại đơn ngoài khung N ngày nữa - pool đã xếp theo độ gần mốc cần sắt (ưu tiên gần).
+            const key = mergeGroupKeyOf(c.e.item) ?? `i${c.e.item.id.toString()}`;
+            if (!keys.has(key)) {
+              if (keys.size >= maxSkus) continue;
+              keys.add(key);
+            }
             chain.push(c);
           }
+        }
+        if (capacity < 0) {
+          row.addReason = `Đợt đang có ${rule.count} SKU, quá trần ${maxSkus} SKU - bỏ bớt SKU trước, chưa gộp thêm được.`;
+        } else if (chain.length === 0 && capacity === 0) {
+          row.addReason = `Đợt đã đủ ${maxSkus} SKU (tối đa mỗi đợt/lệnh gộp) - không gộp thêm được.`;
+        } else {
           if (chain.length === 0) {
             row.addReason = `Không còn đơn nào dùng ${material.code} để gộp thêm với đợt này.`;
           } else {
@@ -3378,6 +3395,7 @@ export class CuttingProposalsService implements OnApplicationBootstrap {
         cushionMaterial: item.cushionMaterial ? toMaterialChoiceRef(item.cushionMaterial) : null,
         quantity: item.quantity,
         salesOrderItemId: item.salesOrderItemId?.toString() ?? null,
+        mfgProductId: item.mfgProductId.toString(),
         salesOrderCode: item.salesOrder?.orderCode ?? null,
         productionInvoiceCode: item.productionInvoice?.code ?? null,
         deadline: frameDeadlineOf(item),
