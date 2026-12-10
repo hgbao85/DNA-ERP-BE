@@ -60,6 +60,46 @@ describe('lenh-code.util (Phần A – Đợt 2: số LSX)', () => {
     });
   });
 
+  describe('dạng mới 10/12: đuôi -2, tiền tố có số, ghi chú trong ngoặc (gõ y cột Lệnh file Kế hoạch SX)', () => {
+    it.each([
+      ['GP-214-2', 'GP-214-2'],
+      ['gp 214 2', 'GP-214-2'],
+      ['gp-214 - 3', 'GP-214-3'],
+      ['C24H-002', 'C24H-002'],
+      ['c24h 002', 'C24H-002'],
+      ['GP-190 (bàn)', 'GP-190 (bàn)'],
+      ['gp-190(bàn)', 'GP-190 (bàn)'],
+      ['  gp 190   (  ghế  ) ', 'GP-190 (ghế)'],
+      ['MY-324 (I41)', 'MY-324 (I41)'],
+      ['C24H-001 (TIM IEA 0001)', 'C24H-001 (TIM IEA 0001)'],
+      ['GP-214-2 (bàn)', 'GP-214-2 (bàn)'],
+    ])('"%s" -> "%s" và hợp lệ', (raw, expected) => {
+      expect(normalizeLsxCode(raw)).toBe(expected);
+      expect(isValidLsxCode(expected)).toBe(true);
+    });
+
+    it('tiền tố có số phải có gạch trước số (C24H002 không tách được)', () => {
+      expect(isValidLsxCode(normalizeLsxCode('C24H002'))).toBe(false);
+    });
+
+    it('ngoặc rỗng thì bỏ ngoặc', () => {
+      expect(normalizeLsxCode('GP-190 ( )')).toBe('GP-190');
+    });
+
+    it('sai dạng: tiền tố bắt đầu bằng số, đuôi quá 3 số, ngoặc lồng nhau, ghi chú quá dài', () => {
+      expect(isValidLsxCode('2GP-190')).toBe(false);
+      expect(isValidLsxCode('GP-214-1234')).toBe(false);
+      expect(isValidLsxCode(normalizeLsxCode('GP-190 (a (b))'))).toBe(false);
+      expect(isValidLsxCode(`GP-190 (${'x'.repeat(41)})`)).toBe(false);
+    });
+
+    it('tiền tố của các dạng mới', () => {
+      expect(lsxPrefixOf('C24H-002')).toBe('C24H');
+      expect(lsxPrefixOf('GP-190 (bàn)')).toBe('GP');
+      expect(lsxPrefixOf('GP-214-2')).toBe('GP');
+    });
+  });
+
   describe('normalizeLsxPrefixes', () => {
     it('in hoa, bỏ trắng, bỏ trùng, bỏ rỗng, giữ thứ tự nhập', () => {
       expect(normalizeLsxPrefixes(['my', ' gp ', 'MY', '', '  ', 'ab'])).toEqual([

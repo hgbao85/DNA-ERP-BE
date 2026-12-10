@@ -143,15 +143,16 @@ export class UpdateSystemConfigDto {
   @ApiPropertyOptional({
     type: [String],
     example: ['MY', 'GP'],
-    description: 'Tiền tố số LSX (1–6 chữ cái, vd MY, GP); rỗng = nhận mọi tiền tố.',
+    description:
+      'Tiền tố số LSX (chữ cái đầu + tối đa 5 chữ cái / chữ số, vd MY, GP, C24H); rỗng = nhận mọi tiền tố.',
   })
   @IsOptional()
   @IsArray()
   @ArrayMaxSize(20)
   @IsString({ each: true })
-  @Matches(/^[A-Za-z]{1,6}$/, {
+  @Matches(/^[A-Za-z][A-Za-z0-9]{0,5}$/, {
     each: true,
-    message: 'Tiền tố số LSX chỉ gồm 1–6 chữ cái (vd MY, GP)',
+    message: 'Tiền tố số LSX: chữ cái đầu + tối đa 5 chữ cái / chữ số (vd MY, GP, C24H)',
   })
   lsxPrefixes?: string[];
 
