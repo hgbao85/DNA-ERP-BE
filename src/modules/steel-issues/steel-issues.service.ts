@@ -36,6 +36,8 @@ import {
   piSteelReceiveExempt,
   assertPiHasActiveFloor,
   assertPiHasActiveFloorLocked,
+  allCancelledMessage,
+  allOrdersCancelled,
 } from '../../common/utils/floor-gate.util';
 import { lockBusinessKey } from '../../common/utils/advisory-lock.util';
 import { FloorActor, isTeamEntry, workerIdOf } from '../floor/floor-actor';
@@ -4062,6 +4064,10 @@ export class SteelIssuesService {
     // thông báo "chưa Bắt đầu" (dễ hiểu nhầm là ĐÃ có lệnh, chỉ thiếu mỗi bước Bắt đầu).
     if (orders.length === 0) return;
     if (!orders.some((o) => o.floorStage === ProductionOrderFloorStage.ACTIVE)) {
+      // 10/12/2026: lệnh huỷ hết SKU (huỷ = Kết thúc) báo đúng lý do, không bảo đi tìm QLSX bấm "Bắt đầu".
+      if (allOrdersCancelled(orders.map((o) => o.status))) {
+        throw new ConflictException(allCancelledMessage('xuất sắt'));
+      }
       throw new ConflictException(
         `PI ${productionInvoiceId} chưa có SKU nào được QLSX bấm "Bắt đầu" ở Bảng thống kê - chưa thể xuất sắt`,
       );

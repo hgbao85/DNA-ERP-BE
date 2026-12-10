@@ -548,6 +548,10 @@ describe('MaterialYieldRecipeProductionService', () => {
 
     it('P1: opts.gateLabel cho cổng lệnh dừng (ngoài VÀ trong khoá); mặc định "gửi KCS công đoạn"', async () => {
       prisma.productionOrder.findFirst.mockResolvedValue(null);
+      // 10/12/2026: cổng đọc thêm danh sách lệnh khi bị chặn (lệnh huỷ hết báo câu riêng).
+      (prisma.productionOrder as unknown as { findMany?: jest.Mock }).findMany ??= jest
+        .fn()
+        .mockResolvedValue([]);
       await expect(
         service.submitStep('5', { recipeId: '9', step: 'UON' }, 'kcs-1', 'PHOI', {
           gateLabel: 'chốt để chấm',

@@ -27,6 +27,19 @@ import type { PrismaTx } from '../../prisma/prisma.service';
  * thường áp dụng cho rule cục bộ 1 module. Cùng idiom hàm thuần nhận `prisma`/`tx` làm tham số đầu
  * như lockBusinessKey() (advisory-lock.util.ts) - không cần inject thêm service nào.
  */
+/**
+ * Câu báo khi lệnh đã huỷ hết SKU (10/12/2026): huỷ SKU đưa lệnh về "Kết thúc" nên trước đây rơi vào câu "chưa Bắt đầu" - người dùng đi
+ * tìm QLSX bấm Bắt đầu oan. Dùng chung cho các cổng xưởng + xuất sắt.
+ */
+export function allCancelledMessage(actionLabel: string): string {
+  return `Lệnh này đã huỷ hết SKU - không thể ${actionLabel} nữa. Phiếu / việc còn dở của lệnh thì huỷ đi.`;
+}
+
+/** Mọi lệnh SX của PI đã huỷ (và PI có ít nhất 1 lệnh). */
+export const allOrdersCancelled = (
+  statuses: (ProductionOrderStatus | null | undefined)[],
+): boolean => statuses.length > 0 && statuses.every((s) => s === ProductionOrderStatus.CANCELLED);
+
 export async function assertPiHasActiveFloor(
   prisma: PrismaTx,
   productionInvoiceId: bigint,
@@ -40,6 +53,14 @@ export async function assertPiHasActiveFloor(
     select: { id: true },
   });
   if (!activeOrder) {
+    // Chỉ đọc thêm khi đã bị chặn (đường hiếm) để báo đúng lý do.
+    const orders = await prisma.productionOrder.findMany({
+      where: { productionInvoiceItem: { productionInvoiceId } },
+      select: { status: true },
+    });
+    if (allOrdersCancelled(orders.map((o) => o.status))) {
+      throw new ConflictException(allCancelledMessage(actionLabel));
+    }
     throw new ConflictException(
       `PI ${productionInvoiceId} chưa có SKU nào được QLSX bấm "Bắt đầu" (hoặc đã "Kết thúc") - chưa/không thể ${actionLabel}`,
     );
@@ -106,14 +127,19 @@ export async function assertPiHasActiveFloorLocked(
   productionInvoiceId: bigint,
   actionLabel: string,
 ): Promise<void> {
-  const rows = await tx.$queryRaw<{ floorStage: ProductionOrderFloorStage }[]>`
-    SELECT po."floorStage"
+  const rows = await tx.$queryRaw<
+    { floorStage: ProductionOrderFloorStage; status: ProductionOrderStatus }[]
+  >`
+    SELECT po."floorStage", po."status"
     FROM "production_orders" po
     JOIN "production_invoice_items" pii ON po."productionInvoiceItemId" = pii."id"
     WHERE pii."productionInvoiceId" = ${productionInvoiceId}
     FOR UPDATE OF po
   `;
   if (!rows.some((r) => r.floorStage === ProductionOrderFloorStage.ACTIVE)) {
+    if (allOrdersCancelled(rows.map((r) => r.status))) {
+      throw new ConflictException(allCancelledMessage(actionLabel));
+    }
     throw new ConflictException(
       `PI ${productionInvoiceId} chưa có SKU nào được QLSX bấm "Bắt đầu" (hoặc đã "Kết thúc") - chưa/không thể ${actionLabel}`,
     );

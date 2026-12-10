@@ -570,6 +570,8 @@ function makeStatefulDb(initialQty: number[], active = true) {
       findFirst: jest
         .fn()
         .mockImplementation(() => Promise.resolve(state.active ? { id: 41n } : null)),
+      // 10/12/2026: cổng đọc thêm danh sách lệnh khi bị chặn (lệnh huỷ hết báo câu riêng) - lệnh dừng, chưa huỷ.
+      findMany: jest.fn().mockResolvedValue([{ status: 'RELEASED' }]),
     },
     productionInvoiceItem: {
       findUniqueOrThrow: jest.fn().mockResolvedValue({ productionInvoiceId: 9n }),
@@ -730,7 +732,11 @@ describe('UB8 AC6 / AC9 - chốt pat và chân nhôm: ai bấm trước thì ch�
 
 describe('UB8 AC11 / MF7 - lệnh tạm dừng: close trả 409 bằng câu của cổng sàn, nhãn "chốt để chấm"', () => {
   const stoppedPrisma = {
-    productionOrder: { findFirst: jest.fn().mockResolvedValue(null) },
+    productionOrder: {
+      findFirst: jest.fn().mockResolvedValue(null),
+      // 10/12/2026: cổng đọc thêm danh sách lệnh khi bị chặn (lệnh huỷ hết báo câu riêng).
+      findMany: jest.fn().mockResolvedValue([]),
+    },
   };
   const GATE =
     /chưa có SKU nào được QLSX bấm "Bắt đầu" \(hoặc đã "Kết thúc"\) - chưa\/không thể chốt để chấm$/;
@@ -965,7 +971,11 @@ describe('UB8 AC11 - QLSX vẫn hủy được lần báo của lệnh đang t�
         }),
       },
       // Lệnh dừng: không có SKU ACTIVE - nếu hàm đảo có đi qua cổng thì findFirst này làm nó ném 409.
-      productionOrder: { findFirst: jest.fn().mockResolvedValue(null) },
+      productionOrder: {
+        findFirst: jest.fn().mockResolvedValue(null),
+        // 10/12/2026: cổng đọc thêm danh sách lệnh khi bị chặn (lệnh huỷ hết báo câu riêng).
+        findMany: jest.fn().mockResolvedValue([]),
+      },
       $transaction: jest.fn((fn: (t: typeof tx) => unknown) => fn(tx)),
     };
     const review = new FloorReviewService(

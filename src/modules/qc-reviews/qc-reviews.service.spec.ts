@@ -431,6 +431,10 @@ describe('QcReviewsService', () => {
     // KCS cũng không duyệt được nữa, dù đợt sắt đang AWAITING_QC thật.
     it('ném ConflictException khi PI của đợt sắt chưa có SKU nào ACTIVE', async () => {
       prisma.productionOrder.findFirst.mockResolvedValue(null);
+      // 10/12/2026: cổng đọc thêm danh sách lệnh khi bị chặn (lệnh huỷ hết báo câu riêng).
+      (prisma.productionOrder as unknown as { findMany?: jest.Mock }).findMany ??= jest
+        .fn()
+        .mockResolvedValue([]);
 
       await expect(service.review('100', { segments: [] }, 'user-kcs')).rejects.toThrow(
         ConflictException,
@@ -825,6 +829,10 @@ describe('QcReviewsService', () => {
 
     it('ném ConflictException khi PI của đợt cắt chưa có SKU nào ACTIVE', async () => {
       prisma.productionOrder.findFirst.mockResolvedValue(null);
+      // 10/12/2026: cổng đọc thêm danh sách lệnh khi bị chặn (lệnh huỷ hết báo câu riêng).
+      (prisma.productionOrder as unknown as { findMany?: jest.Mock }).findMany ??= jest
+        .fn()
+        .mockResolvedValue([]);
 
       await expect(service.reviewCutBundle('1', { segments: [] }, 'user-kcs')).rejects.toThrow(
         ConflictException,
@@ -1026,6 +1034,10 @@ describe('QcReviewsService', () => {
 
     it('ném ConflictException khi PI chưa có SKU nào ACTIVE', async () => {
       prisma.productionOrder.findFirst.mockResolvedValue(null);
+      // 10/12/2026: cổng đọc thêm danh sách lệnh khi bị chặn (lệnh huỷ hết báo câu riêng).
+      (prisma.productionOrder as unknown as { findMany?: jest.Mock }).findMany ??= jest
+        .fn()
+        .mockResolvedValue([]);
 
       await expect(service.reviewStepBundle('800', { segments: [] }, 'user-kcs')).rejects.toThrow(
         ConflictException,
@@ -1245,6 +1257,10 @@ describe('QcReviewsService', () => {
     // 2026-08-31: KCS nằm trong chuỗi kiểm soát của QLSX - cùng gate đã thêm cho review() (Phôi).
     it('ném ConflictException khi PI của order chưa có SKU nào ACTIVE', async () => {
       prisma.productionOrder.findFirst.mockResolvedValue(null);
+      // 10/12/2026: cổng đọc thêm danh sách lệnh khi bị chặn (lệnh huỷ hết báo câu riêng).
+      (prisma.productionOrder as unknown as { findMany?: jest.Mock }).findMany ??= jest
+        .fn()
+        .mockResolvedValue([]);
 
       await expect(
         service.reviewProductionBatch('700', { failedQty: 0 }, 'user-kcs'),
@@ -1513,6 +1529,10 @@ describe('QcReviewsService', () => {
 
     it('ném ConflictException khi PI của order chưa có SKU nào ACTIVE', async () => {
       prisma.productionOrder.findFirst.mockResolvedValue(null);
+      // 10/12/2026: cổng đọc thêm danh sách lệnh khi bị chặn (lệnh huỷ hết báo câu riêng).
+      (prisma.productionOrder as unknown as { findMany?: jest.Mock }).findMany ??= jest
+        .fn()
+        .mockResolvedValue([]);
 
       await expect(service.reviewPieceStep('800', { failedQty: 0 }, 'user-kcs')).rejects.toThrow(
         ConflictException,
