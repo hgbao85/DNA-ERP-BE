@@ -97,6 +97,8 @@ export class CuttingBatchCandidateDto {
   @ApiPropertyOptional({ type: MaterialChoiceRefDto, nullable: true })
   cushionMaterial!: MaterialChoiceRefDto | null;
   @Expose() @ApiProperty() quantity!: number;
+  /// Dòng đơn sinh ra SKU này - các phần chưa gom của cùng 1 dòng đơn (tách khi tính ít hơn số bộ) tính 1 SKU trong luật gộp (09/12/2026).
+  @Expose() @ApiPropertyOptional({ nullable: true }) salesOrderItemId!: string | null;
   @Expose() @ApiPropertyOptional({ nullable: true }) salesOrderCode!: string | null;
   @Expose() @ApiPropertyOptional({ nullable: true }) productionInvoiceCode!: string | null;
   @Expose() @ApiPropertyOptional({ nullable: true }) deadline!: Date | null;
@@ -109,6 +111,9 @@ export class CuttingBatchCandidateDto {
   /// Lý do bị từ chối lần gần nhất. SKU quay lại bảng này sau khi Sếp từ chối một đợt gộp - KHSX
   /// cần thấy vì sao để không gộp lại đúng tổ hợp vừa bị bác.
   @Expose() @ApiPropertyOptional({ nullable: true }) rejectReason!: string | null;
+  /// Xưởng KHSX đã chọn cho dòng SKU (gói 1, 08/12/2026). null = chưa chọn - QLSX chưa thấy / chưa tính được.
+  @Expose() @ApiPropertyOptional({ nullable: true }) workshopId!: string | null;
+  @Expose() @ApiPropertyOptional({ nullable: true }) workshopName!: string | null;
   /// Mọi loại sắt SKU này dùng. Rỗng = chưa có định mức ACTIVE (xem `hasActiveBom`).
   @Expose()
   @ApiProperty({ type: [CandidateMaterialDto] })

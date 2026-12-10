@@ -1,5 +1,5 @@
 import { ProdItemStageType } from '../../generated/prisma/client';
-import { checkMergeRules, ownSteelDeadlineOf, skuLabel } from './merge-rules.util';
+import { checkMergeRules, mergeSkuCount, ownSteelDeadlineOf, skuLabel } from './merge-rules.util';
 
 const item = (label: string, materialDeadline: string | null, frame: string | null = null) => ({
   label,
@@ -9,6 +9,20 @@ const item = (label: string, materialDeadline: string | null, frame: string | nu
 const cfg = { windowDays: 3, maxSkus: 5 };
 
 describe('merge-rules.util', () => {
+  // 09/12/2026: các phần chưa gom của cùng 1 dòng đơn (tách khi tính ít hơn số bộ) tính 1 SKU trong luật gộp.
+  it('2 phần cùng dòng đơn tính 1 SKU: 3 dòng (2 cùng dòng đơn) + tối đa 2 SKU vẫn qua', () => {
+    const g = (label: string, key: string | null) => ({ ...item(label, null), groupKey: key });
+    const two = { windowDays: 3, maxSkus: 2 };
+    expect(checkMergeRules([g('A', '5'), g('A2', '5'), g('B', '6')], two)).toMatchObject({
+      ok: true,
+      count: 2,
+    });
+    const r = checkMergeRules([g('A', '5'), g('B', '6'), g('C', null)], two);
+    expect(r).toMatchObject({ ok: false, count: 3 });
+    expect(r.reason).toContain('Đợt gồm 3 SKU, tối đa 2 SKU');
+    expect(mergeSkuCount([g('A', null), g('B', null)])).toBe(2);
+  });
+
   it('mốc cần sắt = hạn mua hàng, không có thì hạn khung, không có cả hai = null', () => {
     expect(ownSteelDeadlineOf(item('A', '2026-11-12', '2026-11-20'))?.toISOString()).toContain(
       '2026-11-12',

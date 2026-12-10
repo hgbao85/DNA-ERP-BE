@@ -508,9 +508,15 @@ async function build(): Promise<void> {
           }),
         );
       }
-      await as('khsx', () => pis.sendBatchToQlsx(piId.toString(), U.khsx.id));
-      await as('qlsx', () =>
-        pis.sendBatchToBoss(piId.toString(), FG, fgWh.name, workshopId.toString(), U.qlsx.id),
+      // Luồng mới 08/12/2026: KHSX gửi thẳng Sếp (bỏ bước QLSX).
+      await as('khsx', () =>
+        pis.sendBatchToBossByPlanner(
+          piId.toString(),
+          FG,
+          fgWh.name,
+          workshopId.toString(),
+          U.khsx.id,
+        ),
       );
     };
 

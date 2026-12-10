@@ -184,14 +184,13 @@ async function build(ctx: Ctx) {
   const piId = pi.id;
   log('PI', piId, pi.code);
 
-  // 4-7. LSX, gửi QLSX, gửi Sếp, Sếp duyệt
+  // 4-7. LSX, KHSX gửi thẳng Sếp (luồng mới 08/12/2026, bỏ bước QLSX), Sếp duyệt
   await asUser(ctx, U.khsx.id, () =>
     pis.updateItemLsx(piId, itemId, LSX, { id: U.khsx.id, roles: ['KHSX'] }),
   );
-  await asUser(ctx, U.khsx.id, () => pis.sendBatchToQlsx(piId, U.khsx.id));
   const fgWh = await prisma.warehouse.findUniqueOrThrow({ where: { code: FG_WAREHOUSE } });
-  await asUser(ctx, U.qlsx.id, () =>
-    pis.sendBatchToBoss(piId, FG_WAREHOUSE, fgWh.name, WORKSHOP_ID, U.qlsx.id),
+  await asUser(ctx, U.khsx.id, () =>
+    pis.sendBatchToBossByPlanner(piId, FG_WAREHOUSE, fgWh.name, WORKSHOP_ID, U.khsx.id),
   );
   await asUser(ctx, U.boss.id, () => pis.approveItem(piId, itemId, U.boss.id));
   // approve có thể chạy nền phần đề xuất mua - chờ proposal APPROVED

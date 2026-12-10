@@ -377,7 +377,7 @@ export class ProductionInvoicesService implements OnModuleInit {
   /**
    * ProductionInvoiceItem bị loại khỏi AUDITED_MODELS (dòng con đổi liên tục theo vòng đời PI cha
    * - xem audit-log.extension.ts) nên createItem/updateItem không để lại vết, nhưng riêng 5 bước
-   * chuyển trạng thái duyệt sản xuất (sendItemToQlsx/sendItemToBoss/approveItem/rejectItemByQlsx/
+   * chuyển trạng thái duyệt sản xuất (sendBatchToBossByPlanner/sendItemToBoss/approveItem/rejectItemByQlsx/
    * rejectItem) đều overwrite field trên cùng 1 dòng - không có audit thì lịch sử duyệt trước đó
    * (ai gửi/ai duyệt lúc nào) biến mất hoàn toàn khi item đổi trạng thái tiếp theo, không tra lại
    * được qua đâu cả. Ghi thủ công bằng writeAuditLog() (bypass AUDITED_MODELS đúng như jsdoc của
@@ -709,6 +709,21 @@ export class ProductionInvoicesService implements OnModuleInit {
   }
 
   /**
+   * Luồng mới 08/12/2026: QLSX tính không theo xưởng (trừ MC Laser = Xưởng Phú An), KHSX chọn xưởng
+   * rồi phần mềm tính lại theo xưởng đó (trừ đoạn tồn + cây lẻ của xưởng) - nên phương án tạo lệnh
+   * PHẢI đã có xưởng. Chưa có / xưởng đã ngừng -> 400 bảo KHSX chọn xưởng, tính lại trước.
+   */
+  private async requireProposalWorkshopId(solverOptions: unknown): Promise<bigint> {
+    const id = await this.resolveProposalWorkshopId(solverOptions);
+    if (id === null) {
+      throw new BadRequestException(
+        'Phương án cắt này chưa có xưởng - chọn xưởng rồi bấm "Tính lại theo xưởng", sau đó mới tạo lệnh',
+      );
+    }
+    return id;
+  }
+
+  /**
    * 13/11/2026: lệnh có phương án cắt (đã tính xong, chưa huỷ) được tính cho một xưởng -> gửi QLSX
    * phải đúng xưởng đó (400).
    * Lệnh cũ (phương án không ghi xưởng) hoặc DTO không gửi xưởng: không chặn. Gửi đúng xưởng dòng
@@ -879,7 +894,7 @@ export class ProductionInvoicesService implements OnModuleInit {
       solver,
       proposal.id,
     );
-    const proposalWorkshopId = await this.resolveProposalWorkshopId(proposal.solverOptions);
+    const proposalWorkshopId = await this.requireProposalWorkshopId(proposal.solverOptions);
 
     const mergedId = await this.prisma.$transaction(async (tx) => {
       const items = await tx.productionInvoiceItem.findMany({
@@ -910,6 +925,7 @@ export class ProductionInvoicesService implements OnModuleInit {
           materialDeadline: i.materialDeadline,
           stages: i.stages,
           label: skuLabel(i.mfgProduct.factoryCode, i.salesOrder?.orderCode),
+          groupKey: i.salesOrderItemId?.toString() ?? null,
         })),
         { windowDays: mergeCfg.solverMergeWindowDays, maxSkus: mergeCfg.solverMergeMaxSkus },
       );
@@ -1037,7 +1053,7 @@ export class ProductionInvoicesService implements OnModuleInit {
     };
     solver.solverMachine ??= proposal.usedMachine ?? undefined;
     const overrideEvidence = await this.buildOverrideEvidence([itemId], solver, proposal.id);
-    const proposalWorkshopId = await this.resolveProposalWorkshopId(proposal.solverOptions);
+    const proposalWorkshopId = await this.requireProposalWorkshopId(proposal.solverOptions);
     const item = await this.prisma.productionInvoiceItem.findUnique({
       where: { id: bigId },
       include: { mfgProduct: { select: { factoryCode: true } } },
@@ -1740,78 +1756,6 @@ export class ProductionInvoicesService implements OnModuleInit {
     // và thủ kho xưởng cũ lập phiếu chuyển hàng đang giữ (WorkshopMoveService, người B).
   }
 
-  /** KHSX gửi 1 SKU cho QLSX xử lý - mirror sendItemToQlsx() mock. */
-  async sendItemToQlsx(
-    piId: string,
-    itemId: string,
-    actorUserId: string,
-    workshopId?: string,
-  ): Promise<ProductionInvoiceItemResponseDto> {
-    const pi = await this.findOneOrThrow(piId);
-    const item = await this.findItemOrThrow(pi.id, itemId);
-    this.assertNoApprovalOrRejected(item);
-    // 13/11/2026: phương án cắt đã tính cho xưởng nào thì chỉ gửi đúng xưởng đó (xưởng khác ->
-    // 400).
-    await this.assertSendWorkshopMatchesProposal(pi, workshopId);
-    // QLSX theo xưởng: KHSX chọn xưởng lúc gửi; thiếu thì giữ như cũ (FE cũ còn chạy trong lúc deploy lệch).
-    const chosen = workshopId?.trim()
-      ? await this.resolveWorkshopForSend(pi, [item.id], workshopId)
-      : null;
-    // Phần A – Đợt 2: KHSX phải nhập số LSX trước khi gửi QLSX (lệnh cũ đang chờ sẵn không bị chặn ở bước sau).
-    if (!item.lsxCode) {
-      throw new BadRequestException(
-        `Chưa nhập số LSX cho SKU ${item.mfgProduct.factoryCode} - nhập ở ô 'Số LSX' rồi gửi lại`,
-      );
-    }
-    // Phần A – Đợt 3 (Q2): mốc nào còn trống thì tự lưu ngày đề xuất theo năng lực (vi phạm luật gộp -> 400, chưa đổi trạng thái).
-    const autoFilled = await this.autofillSuggestedDeadlines(pi, [item]);
-
-    const data = {
-      prodApprovalStatus: ProdApprovalStatus.WAITING_QLSX,
-      requestedAt: new Date(),
-      requestedById: actorUserId,
-      rejectReason: null,
-      // Ghi xưởng TRƯỚC khi phát thông báo để chỉ QLSX của xưởng đó nhận.
-      ...(chosen ? { workshopId: chosen.id } : {}),
-    };
-    // updateMany+count guard (pattern SkusService.approve()) - chặn 2 request gửi lại QLSX gần
-    // như đồng thời cho cùng item cùng pass check in-memory rồi cùng ghi đè, làm mất dấu ai gửi
-    // trước trong audit trail (Medium "Race điều kiện chuỗi duyệt/từ chối PI item").
-    // assertNoApprovalOrRejected() cho qua NULL hoặc REJECTED nên where phải khớp đúng OR đó.
-    const { count } = await this.prisma.productionInvoiceItem.updateMany({
-      where: {
-        id: item.id,
-        OR: [{ prodApprovalStatus: null }, { prodApprovalStatus: ProdApprovalStatus.REJECTED }],
-      },
-      data,
-    });
-    if (count === 0) {
-      throw new ConflictException(
-        `SKU ${item.mfgProduct.factoryCode} đã được xử lý bởi 1 yêu cầu khác trong lúc gửi QLSX - không ghi đè`,
-      );
-    }
-    // Đã tự lưu mốc -> đọc lại để phản hồi có đủ mốc mới.
-    const fresh = autoFilled > 0 || chosen ? await this.findItemOrThrow(pi.id, itemId) : item;
-    const updated = { ...fresh, ...data };
-    await this.auditItemApprovalTransition(item, { ...item, ...data });
-    // "n SKU" = mọi item KHÁC của PI này đang WAITING_QLSX (đọc từ pi.items TRƯỚC lệnh ghi trên,
-    // không đổi trạng thái) cộng chính item vừa gửi - dedupeKey gộp các lần gửi liên tiếp trước khi
-    // QLSX kịp xử lý thành 1 dòng duy nhất, count tự cập nhật theo lần gọi gần nhất (mục 15.2 style
-    // "best-effort NGOÀI tx").
-    const waitingQlsx =
-      pi.items.filter(
-        (it) => it.id !== item.id && it.prodApprovalStatus === ProdApprovalStatus.WAITING_QLSX,
-      ).length + 1;
-    await this.notifyPi(
-      'PI_SENT_TO_QLSX',
-      pi.id,
-      { piCode: pi.code, count: waitingQlsx },
-      `PI_SENT_TO_QLSX:${pi.id}`,
-      actorUserId,
-    );
-    return this.toItemResponseDto(updated);
-  }
-
   /** QLSX chọn kho thành phẩm làm điểm cuối rồi gửi Sếp duyệt - mirror sendItemToBoss() mock. */
   async sendItemToBoss(
     piId: string,
@@ -1832,6 +1776,9 @@ export class ProductionInvoicesService implements OnModuleInit {
       [item.id],
       this.resolveWorkshopParamForBoss(pi.items, workshopId),
     );
+    // Tính cắt nháp câu 4 (anh Nhân 07/12/2026): tồn đổi từ lúc tính nháp (cây lẻ / đoạn tồn bị lệnh khác lấy) thì chặn ngay lúc
+    // QLSX gửi Sếp - kiểm theo đúng xưởng QLSX vừa chọn (kho Phôi của xưởng đó).
+    await this.assertPreSolvedStockForSend(pi.id, workshop.id);
 
     const data = {
       prodApprovalStatus: ProdApprovalStatus.WAITING_BOSS,
@@ -2143,110 +2090,21 @@ export class ProductionInvoicesService implements OnModuleInit {
   // gửi cả phiếu là thao tác gom, chặn cả mẻ chỉ vì 1 SKU đã gửi rồi là sai kỳ vọng người dùng.
 
   /**
-   * KHSX gửi MỌI SKU chưa gửi (hoặc bị QLSX trả lại) của 1 phiếu sang QLSX trong 1 lần.
-   * Không nhận dữ liệu riêng theo từng SKU nên gộp là an toàn tuyệt đối - xem sendItemToQlsx().
-   */
-  async sendBatchToQlsx(
-    piId: string,
-    actorUserId: string,
-    itemIds?: string[],
-    workshopId?: string,
-  ): Promise<ProductionInvoiceResponseDto> {
-    const pi = await this.findOneOrThrow(piId);
-    // Đủ điều kiện = đúng tập mà assertNoApprovalOrRejected() của route lẻ cho qua.
-    // `itemIds` để trống = gửi hết (ca thường); có giá trị = KHSX bỏ tick vài SKU trên UI (vd SKU
-    // chưa khai xong mốc thời hạn) - lọc thêm nhưng KHÔNG nới điều kiện trạng thái.
-    const selected = itemIds ? new Set(itemIds) : null;
-    const targets = pi.items.filter(
-      (it) =>
-        (!it.prodApprovalStatus || it.prodApprovalStatus === ProdApprovalStatus.REJECTED) &&
-        (selected === null || selected.has(it.id.toString())),
-    );
-    if (targets.length === 0) {
-      throw new ConflictException(
-        `${pi.code} không còn SKU nào ở trạng thái gửi được (chưa gửi / bị QLSX trả lại)`,
-      );
-    }
-    // Phần A – Đợt 2: mọi SKU sẽ gửi phải có số LSX - thiếu thì không gửi gì, liệt kê hết.
-    const missingLsx = targets.filter((it) => !it.lsxCode);
-    if (missingLsx.length > 0) {
-      throw new BadRequestException(
-        `Chưa nhập số LSX cho SKU ${missingLsx
-          .map((it) => it.mfgProduct.factoryCode)
-          .join(', ')} - nhập ở ô 'Số LSX' rồi gửi lại`,
-      );
-    }
-    // 13/11/2026: phương án cắt đã tính cho xưởng nào thì chỉ gửi đúng xưởng đó (xưởng khác ->
-    // 400).
-    await this.assertSendWorkshopMatchesProposal(pi, workshopId);
-    // QLSX theo xưởng: KHSX chọn xưởng cho cả lần gửi; thiếu thì giữ như cũ.
-    const chosen = workshopId?.trim()
-      ? await this.resolveWorkshopForSend(
-          pi,
-          targets.map((it) => it.id),
-          workshopId,
-        )
-      : null;
-    // Phần A – Đợt 3 (Q2): tự lưu ngày đề xuất cho mốc còn trống của mọi SKU sẽ gửi.
-    await this.autofillSuggestedDeadlines(pi, targets);
-
-    const requestedAt = new Date();
-    // L2 16/11: chỉ ghi dòng VẪN đang ở trạng thái gửi được (chưa gửi / bị trả lại) và còn trong PI này - 1 yêu cầu
-    // khác vừa gửi/duyệt/từ chối dòng nào trong lúc này thì huỷ cả lượt (409), không kéo ngược trạng thái của nó.
-    await this.prisma.$transaction(async (tx) => {
-      const { count } = await tx.productionInvoiceItem.updateMany({
-        where: {
-          id: { in: targets.map((it) => it.id) },
-          productionInvoiceId: pi.id,
-          OR: [{ prodApprovalStatus: null }, { prodApprovalStatus: ProdApprovalStatus.REJECTED }],
-        },
-        data: {
-          prodApprovalStatus: ProdApprovalStatus.WAITING_QLSX,
-          requestedAt,
-          requestedById: actorUserId,
-          rejectReason: null,
-          ...(chosen ? { workshopId: chosen.id } : {}),
-        },
-      });
-      if (count !== targets.length) {
-        throw new ConflictException(
-          `Lệnh ${lenhDisplayCode(pi, pi.items)} vừa được xử lý bởi 1 yêu cầu khác trong lúc gửi QLSX - tải lại trang rồi thử lại`,
-        );
-      }
-    });
-    // updateMany() không trả từng dòng - dựng "after" từ "before" đã có, cùng cách approveBatch().
-    for (const item of targets) {
-      await this.auditItemApprovalTransition(item, {
-        ...item,
-        prodApprovalStatus: ProdApprovalStatus.WAITING_QLSX,
-        requestedAt,
-        requestedById: actorUserId,
-        rejectReason: null,
-        ...(chosen ? { workshopId: chosen.id } : {}),
-      });
-    }
-    const targetIds = new Set(targets.map((it) => it.id.toString()));
-    const waitingQlsx =
-      pi.items.filter(
-        (it) =>
-          !targetIds.has(it.id.toString()) &&
-          it.prodApprovalStatus === ProdApprovalStatus.WAITING_QLSX,
-      ).length + targets.length;
-    await this.notifyPi(
-      'PI_SENT_TO_QLSX',
-      pi.id,
-      { piCode: pi.code, count: waitingQlsx },
-      `PI_SENT_TO_QLSX:${pi.id}`,
-      actorUserId,
-    );
-    return this.findOne(piId);
-  }
-
-  /**
    * QLSX gửi MỌI SKU đang chờ mình của 1 phiếu sang Sếp duyệt, DÙNG CHUNG 1 kho thành phẩm.
    * Chọn "chung 1 kho" (không cho chọn riêng từng SKU) vì đã gộp/cùng phiếu thì gần như luôn cùng
    * đích đến; ca hiếm cần kho khác nhau vẫn dùng được route lẻ :itemId/send-to-boss như cũ.
    */
+  /** Cổng tồn của phương án tính trước (nếu có, còn DRAFT) khi QLSX gửi Sếp - xem CuttingProposalsService.assertPreSolvedStockStillAvailable. */
+  private async assertPreSolvedStockForSend(piId: bigint, workshopId: bigint): Promise<void> {
+    const preSolved = await this.cuttingProposalsService.findPreSolvedForInvoice(piId);
+    if (preSolved?.status !== CuttingProposalStatus.DRAFT) return;
+    await this.cuttingProposalsService.assertPreSolvedStockStillAvailable(
+      preSolved.id,
+      piId,
+      workshopId,
+    );
+  }
+
   async sendBatchToBoss(
     piId: string,
     warehouseCode: string,
@@ -2272,6 +2130,9 @@ export class ProductionInvoicesService implements OnModuleInit {
       targets.map((it) => it.id),
       this.resolveWorkshopParamForBoss(pi.items, workshopId),
     );
+    // Tính cắt nháp câu 4 (anh Nhân 07/12/2026): tồn đổi từ lúc tính nháp (cây lẻ / đoạn tồn bị lệnh khác lấy) thì chặn ngay lúc
+    // QLSX gửi Sếp - kiểm theo đúng xưởng QLSX vừa chọn (kho Phôi của xưởng đó).
+    await this.assertPreSolvedStockForSend(pi.id, workshop.id);
 
     const qlsxAt = new Date();
     // Cả lượt hoặc không gì cả: SKU nào đã đổi xưởng / đổi trạng thái từ lúc đọc thì huỷ hết (409), không ghi đè.
@@ -2335,6 +2196,192 @@ export class ProductionInvoicesService implements OnModuleInit {
       actorUserId,
     );
     return this.findOne(piId);
+  }
+
+  /**
+   * Luồng mới 08/12/2026 (anh Nhân duyệt): bỏ bước QLSX duyệt lệnh - KHSX nhập số LSX, chọn kho thành phẩm rồi gửi THẲNG
+   * Sếp. Xưởng đã chốt từ phương án cắt (MC Laser = Phú An, MC Tự động thì KHSX chọn xưởng rồi tính lại) nên ở đây chỉ
+   * đọc lại xưởng của dòng lệnh; gửi xưởng khác xưởng đang giữ -> 400 (đổi xưởng thì tính lại phương án).
+   * Nhận SKU chưa gửi / bị trả lại / còn kẹt "chờ QLSX" (gửi theo luồng cũ trước ngày đổi). Cả lượt hoặc không gì cả.
+   */
+  async sendBatchToBossByPlanner(
+    piId: string,
+    warehouseCode: string,
+    warehouseName: string,
+    workshopId: string | undefined,
+    actorUserId: string,
+    itemIds?: string[],
+  ): Promise<ProductionInvoiceResponseDto> {
+    const pi = await this.findOneOrThrow(piId);
+    const selected = itemIds ? new Set(itemIds) : null;
+    const sendable: (ProdApprovalStatus | null)[] = [
+      null,
+      ProdApprovalStatus.REJECTED,
+      ProdApprovalStatus.WAITING_QLSX,
+    ];
+    const targets = pi.items.filter(
+      (it) =>
+        sendable.includes(it.prodApprovalStatus) &&
+        (selected === null || selected.has(it.id.toString())),
+    );
+    if (targets.length === 0) {
+      throw new ConflictException(
+        `${pi.code} không còn SKU nào ở trạng thái gửi được (chưa gửi / bị trả lại)`,
+      );
+    }
+    const missingLsx = targets.filter((it) => !it.lsxCode);
+    if (missingLsx.length > 0) {
+      throw new BadRequestException(
+        `Chưa nhập số LSX cho SKU ${missingLsx
+          .map((it) => it.mfgProduct.factoryCode)
+          .join(', ')} - nhập ở ô 'Số LSX' rồi gửi lại`,
+      );
+    }
+    const held = targets.find((it) => it.workshopId !== null)?.workshopId ?? null;
+    const sentId = workshopId?.trim() ? parseBigIntId(workshopId) : null;
+    if (held !== null && sentId !== null && sentId !== held) {
+      throw new BadRequestException(
+        'Không đổi xưởng lúc gửi Sếp - lệnh đã có xưởng theo phương án cắt; cần xưởng khác thì báo Admin tính lại phương án',
+      );
+    }
+    const workshopParam = (held ?? sentId)?.toString();
+    if (!workshopParam) {
+      throw new BadRequestException(
+        'Lệnh chưa có xưởng - chọn xưởng cho phương án cắt (Tính lại theo xưởng) rồi mới gửi Sếp',
+      );
+    }
+    await this.assertSendWorkshopMatchesProposal(pi, workshopParam);
+    const workshop = await this.resolveWorkshopForSend(
+      pi,
+      targets.map((it) => it.id),
+      workshopParam,
+    );
+    // Tính cắt nháp câu 4: tồn đổi từ lúc tính (cây lẻ / đoạn tồn bị lệnh khác lấy) thì chặn ngay lúc gửi Sếp.
+    await this.assertPreSolvedStockForSend(pi.id, workshop.id);
+    // Phần A – Đợt 3 (Q2): mốc còn trống tự lưu ngày đề xuất (trước đây chạy lúc KHSX gửi QLSX).
+    await this.autofillSuggestedDeadlines(pi, targets);
+
+    const now = new Date();
+    const data = {
+      prodApprovalStatus: ProdApprovalStatus.WAITING_BOSS,
+      requestedAt: now,
+      requestedById: actorUserId,
+      rejectReason: null,
+      warehouseCode,
+      warehouseName,
+      workshopId: workshop.id,
+      qlsxAt: now,
+      qlsxById: actorUserId,
+    };
+    await this.prisma.$transaction(async (tx) => {
+      const { count } = await tx.productionInvoiceItem.updateMany({
+        where: {
+          productionInvoiceId: pi.id,
+          OR: targets.map((t) => ({
+            id: t.id,
+            workshopId: t.workshopId,
+            prodApprovalStatus: t.prodApprovalStatus,
+          })),
+        },
+        data,
+      });
+      if (count !== targets.length) {
+        throw new ConflictException(this.sendToBossConflictMessage(pi));
+      }
+    });
+    for (const item of targets) {
+      await this.auditItemApprovalTransition(item, { ...item, ...data });
+    }
+    await this.notifyTimelineReplanIfNeeded(pi, targets, workshop, actorUserId);
+    const targetIds = new Set(targets.map((it) => it.id.toString()));
+    const stillWaitingQlsx = pi.items.some(
+      (it) =>
+        !targetIds.has(it.id.toString()) &&
+        it.prodApprovalStatus === ProdApprovalStatus.WAITING_QLSX,
+    );
+    if (!stillWaitingQlsx) {
+      await this.resolvePiNotifications('PRODUCTION_INVOICE', pi.id, ['PI_SENT_TO_QLSX']);
+    }
+    const waitingBoss =
+      pi.items.filter(
+        (it) =>
+          !targetIds.has(it.id.toString()) &&
+          it.prodApprovalStatus === ProdApprovalStatus.WAITING_BOSS,
+      ).length + targets.length;
+    await this.notifyPi(
+      'PI_SENT_TO_BOSS',
+      pi.id,
+      { piCode: pi.code, count: waitingBoss },
+      `PI_SENT_TO_BOSS:${pi.id}`,
+      actorUserId,
+    );
+    return this.findOne(piId);
+  }
+
+  /**
+   * Luồng mới 08/12/2026: KHSX trả lệnh CHƯA tới Sếp về "Tối ưu cắt sắt" - thay QLSX từ chối ở luồng cũ (bỏ bước QLSX thì lệnh
+   * KHSX tạo mà phương án tính trước không còn đúng, VD tồn đổi làm gửi Sếp bị chặn, không còn ai gỡ được). Mọi SKU của lệnh phải
+   * chưa tới Sếp (chưa gửi / bị trả lại / kẹt Chờ QLSX từ luồng cũ); SKU rời lệnh về "chưa gom" kèm lý do, phương án cắt gỡ khỏi
+   * lệnh (SUPERSEDED), lệnh bị xoá - cùng cách rejectBatchByQlsx(). Lệnh đang chờ Sếp thì để Sếp từ chối.
+   */
+  async returnUnsentByPlanner(
+    piId: string,
+    reason: string,
+    actorUserId: string,
+  ): Promise<{ movedItemIds: string[] }> {
+    const pi = await this.findOneOrThrow(piId);
+    if (pi.items.length === 0) {
+      throw new ConflictException(`${pi.code} không còn SKU nào`);
+    }
+    const returnable: (ProdApprovalStatus | null)[] = [
+      null,
+      ProdApprovalStatus.REJECTED,
+      ProdApprovalStatus.WAITING_QLSX,
+    ];
+    const blocked = pi.items.filter((it) => !returnable.includes(it.prodApprovalStatus));
+    if (blocked.length > 0) {
+      throw new ConflictException(
+        `Lệnh ${lenhDisplayCode(pi, pi.items)} có SKU đã gửi Sếp hoặc đã duyệt (${blocked
+          .map((it) => it.mfgProduct.factoryCode)
+          .join(', ')}) - không trả về được; lệnh đang chờ Sếp thì để Sếp từ chối`,
+      );
+    }
+    const decidedAt = new Date();
+    const data = {
+      productionInvoiceId: null,
+      prodApprovalStatus: ProdApprovalStatus.REJECTED,
+      rejectReason: reason,
+      decidedAt,
+      decidedById: actorUserId,
+    };
+    await this.prisma.$transaction(async (tx) => {
+      // Lọc kèm trạng thái lúc đọc + so count (cùng idiom rejectBatchByQlsx): 1 yêu cầu khác vừa gửi Sếp 1 SKU thì không kéo nhầm ra.
+      const { count } = await tx.productionInvoiceItem.updateMany({
+        where: {
+          productionInvoiceId: pi.id,
+          OR: pi.items.map((it) => ({ id: it.id, prodApprovalStatus: it.prodApprovalStatus })),
+        },
+        data,
+      });
+      const remaining = await tx.productionInvoiceItem.count({
+        where: { productionInvoiceId: pi.id },
+      });
+      if (count !== pi.items.length || remaining > 0) {
+        throw new ConflictException(
+          `${pi.code} vừa bị 1 yêu cầu khác thay đổi trong lúc KHSX trả lệnh về - tải lại rồi thử lại`,
+        );
+      }
+      await this.cuttingProposalsService.releaseForInvoice(tx, pi.id);
+      await tx.productionInvoice.delete({ where: { id: pi.id } });
+    });
+    for (const item of pi.items) {
+      await this.auditItemApprovalTransition(item, { ...item, ...data });
+    }
+    if (pi.items.some((it) => it.prodApprovalStatus === ProdApprovalStatus.WAITING_QLSX)) {
+      await this.resolvePiNotifications('PRODUCTION_INVOICE', pi.id, ['PI_SENT_TO_QLSX']);
+    }
+    this.publishRealtime('PRODUCTION_INVOICE', pi.id, 'REJECTED', actorUserId);
+    return { movedItemIds: pi.items.map((it) => it.id.toString()) };
   }
 
   /**
@@ -2826,7 +2873,7 @@ export class ProductionInvoicesService implements OnModuleInit {
    * về "chưa gom" (`productionInvoiceId=null`) để hiện lại ở "Tối ưu cắt sắt" - KHSX gộp/cắt riêng
    * lại tổ hợp khác, không còn đường "sửa rồi gửi lại từ chính PI cũ". Áp dụng cho CẢ PI thường lẫn
    * PI gộp (không gọi `assertMergedPi` - khác `rejectBatch` của Sếp chỉ dành riêng cho PI gộp, vì
-   * đây là bước QLSX chung cho cả 2 loại, xem sendBatchToQlsx()).
+   * đây là bước QLSX chung cho cả 2 loại - chỉ còn cho lệnh cũ kẹt Chờ QLSX, gửi QLSX đã bỏ từ 08/12/2026).
    *
    * Đòi MỌI SKU của PI đang WAITING_QLSX (không chỉ lọc ra rồi bỏ qua phần còn lại) - PI xoá cả
    * cụm nên không thể chỉ xoá "một phần" PI; còn SKU nào chưa tới lượt QLSX xử lý (VD vẫn REJECTED
@@ -3267,43 +3314,51 @@ export class ProductionInvoicesService implements OnModuleInit {
       item.mfgProduct.factoryCode,
     );
 
-    const [bomPieces, results, receiptSums, transferSums, wovenInSums] = await Promise.all([
-      this.prisma.bomPiece.findMany({
-        where: { bomRevisionId: productionOrder.bomRevisionId },
-        include: { piece: true },
-      }),
-      this.prisma.transferCheckResult.findMany({
-        where: { productionInvoiceItemId: item.id },
-        include: { defects: true },
-      }),
-      // Nguồn thật cho readyQty - SUM WeavingReceipt.qty theo mảnh, mọi điểm đan cộng lại (đúng
-      // cách hàm này không phân biệt điểm đan). Xem WeavingIssuesModule.
-      this.prisma.weavingReceipt.groupBy({
-        by: ['pieceId'],
-        where: { productionOrderId: productionOrder.id },
-        _sum: { qty: true },
-      }),
-      // Mảnh không đan (Pat, Chân nhôm...) về kho qua phiếu chuyển kho nội bộ đã xác nhận.
-      this.prisma.warehouseTransferPieceItem.groupBy({
-        by: ['pieceId'],
-        where: {
-          productionOrderId: productionOrder.id,
-          transfer: { status: TransferStatus.CONFIRMED, ...PIECE_TRANSFER_LEAVES_FRAME },
-        },
-        _sum: { quantity: true },
-      }),
-      // Huỷ lệnh đợt 2 - Q6: khung đã đan chuyển từ SKU đã huỷ sang SKU này coi như đã nhận đan.
-      this.prisma.cancelledGoodsTransfer.groupBy({
-        by: ['pieceId'],
-        // Nghiệp vụ 26/11 câu 1: khung lấy khác kho chỉ đếm khi thủ kho nơi nhận đã xác nhận.
-        where: {
-          targetItemId: item.id,
-          kind: CancelledGoodsKind.WOVEN,
-          ...WOVEN_TRANSFER_RECEIVED,
-        },
-        _sum: { qty: true },
-      }),
-    ]);
+    const [bomPieces, results, receiptSums, transferSums, wovenInSums, kcsDefects] =
+      await Promise.all([
+        this.prisma.bomPiece.findMany({
+          where: { bomRevisionId: productionOrder.bomRevisionId },
+          include: { piece: true },
+        }),
+        this.prisma.transferCheckResult.findMany({
+          where: { productionInvoiceItemId: item.id },
+          include: { defects: true },
+        }),
+        // Nguồn thật cho readyQty - SUM WeavingReceipt.qty theo mảnh, mọi điểm đan cộng lại (đúng
+        // cách hàm này không phân biệt điểm đan). Xem WeavingIssuesModule.
+        this.prisma.weavingReceipt.groupBy({
+          by: ['pieceId'],
+          where: { productionOrderId: productionOrder.id },
+          _sum: { qty: true },
+        }),
+        // Mảnh không đan (Pat, Chân nhôm...) về kho qua phiếu chuyển kho nội bộ đã xác nhận.
+        this.prisma.warehouseTransferPieceItem.groupBy({
+          by: ['pieceId'],
+          where: {
+            productionOrderId: productionOrder.id,
+            transfer: { status: TransferStatus.CONFIRMED, ...PIECE_TRANSFER_LEAVES_FRAME },
+          },
+          _sum: { quantity: true },
+        }),
+        // Huỷ lệnh đợt 2 - Q6: khung đã đan chuyển từ SKU đã huỷ sang SKU này coi như đã nhận đan.
+        this.prisma.cancelledGoodsTransfer.groupBy({
+          by: ['pieceId'],
+          // Nghiệp vụ 26/11 câu 1: khung lấy khác kho chỉ đếm khi thủ kho nơi nhận đã xác nhận.
+          where: {
+            targetItemId: item.id,
+            kind: CancelledGoodsKind.WOVEN,
+            ...WOVEN_TRANSFER_RECEIVED,
+          },
+          _sum: { qty: true },
+        }),
+        // Gói 1 (08/12/2026): mảnh lỗi KCS chuyền kiểm ghi ở màn riêng (dòng chưa huỷ).
+        this.prisma.transferCheckKcsDefect.groupBy({
+          by: ['pieceId'],
+          where: { productionInvoiceItemId: item.id, cancelledAt: null },
+          _sum: { qty: true },
+        }),
+      ]);
+    const kcsByPiece = new Map(kcsDefects.map((d) => [d.pieceId.toString(), d._sum.qty ?? 0]));
 
     const receivedByPiece = new Map<string, number>(
       receiptSums.map((r) => [r.pieceId.toString(), r._sum.qty ?? 0]),
@@ -3326,7 +3381,11 @@ export class ProductionInvoicesService implements OnModuleInit {
         readyQty:
           (bp.isWoven ? receivedByPiece : transferredByPiece).get(bp.pieceId.toString()) ?? 0,
         checkedQty: pieceResults.reduce((sum, r) => sum + r.checkedQty, 0),
-        defectCount: pieceResults.reduce((sum, r) => sum + r.defects.length, 0),
+        defectCount:
+          pieceResults.reduce((sum, r) => sum + r.defects.length, 0) +
+          (kcsByPiece.get(bp.pieceId.toString()) ?? 0),
+        kcsDefectQty: kcsByPiece.get(bp.pieceId.toString()) ?? 0,
+        isWoven: bp.isWoven,
       });
     });
   }
@@ -3354,41 +3413,50 @@ export class ProductionInvoicesService implements OnModuleInit {
     const revisionIds = [...new Set(orders.map((o) => o.bomRevisionId))];
     const orderIds = orders.map((o) => o.id);
 
-    const [bomPieces, results, receiptSums, transferSums, wovenInSums] = await Promise.all([
-      this.prisma.bomPiece.findMany({
-        where: { bomRevisionId: { in: revisionIds } },
-        include: { piece: true },
-      }),
-      this.prisma.transferCheckResult.findMany({
-        where: { productionInvoiceItemId: { in: itemBigIds } },
-        include: { defects: true },
-      }),
-      // Nhóm theo CẢ pieceId lẫn productionOrderId - khác bản đơn (1 order/lần nên chỉ cần
-      // pieceId) vì ở đây nhiều order trộn chung 1 query.
-      this.prisma.weavingReceipt.groupBy({
-        by: ['pieceId', 'productionOrderId'],
-        where: { productionOrderId: { in: orderIds } },
-        _sum: { qty: true },
-      }),
-      this.prisma.warehouseTransferPieceItem.groupBy({
-        by: ['pieceId', 'productionOrderId'],
-        where: {
-          productionOrderId: { in: orderIds },
-          transfer: { status: TransferStatus.CONFIRMED, ...PIECE_TRANSFER_LEAVES_FRAME },
-        },
-        _sum: { quantity: true },
-      }),
-      // Huỷ lệnh đợt 2 - Q6: khung đã đan chuyển từ SKU đã huỷ sang.
-      this.prisma.cancelledGoodsTransfer.groupBy({
-        by: ['pieceId', 'targetItemId'],
-        where: {
-          targetItemId: { in: itemBigIds },
-          kind: CancelledGoodsKind.WOVEN,
-          ...WOVEN_TRANSFER_RECEIVED,
-        },
-        _sum: { qty: true },
-      }),
-    ]);
+    const [bomPieces, results, receiptSums, transferSums, wovenInSums, kcsDefects] =
+      await Promise.all([
+        this.prisma.bomPiece.findMany({
+          where: { bomRevisionId: { in: revisionIds } },
+          include: { piece: true },
+        }),
+        this.prisma.transferCheckResult.findMany({
+          where: { productionInvoiceItemId: { in: itemBigIds } },
+          include: { defects: true },
+        }),
+        // Nhóm theo CẢ pieceId lẫn productionOrderId - khác bản đơn (1 order/lần nên chỉ cần
+        // pieceId) vì ở đây nhiều order trộn chung 1 query.
+        this.prisma.weavingReceipt.groupBy({
+          by: ['pieceId', 'productionOrderId'],
+          where: { productionOrderId: { in: orderIds } },
+          _sum: { qty: true },
+        }),
+        this.prisma.warehouseTransferPieceItem.groupBy({
+          by: ['pieceId', 'productionOrderId'],
+          where: {
+            productionOrderId: { in: orderIds },
+            transfer: { status: TransferStatus.CONFIRMED, ...PIECE_TRANSFER_LEAVES_FRAME },
+          },
+          _sum: { quantity: true },
+        }),
+        // Huỷ lệnh đợt 2 - Q6: khung đã đan chuyển từ SKU đã huỷ sang.
+        this.prisma.cancelledGoodsTransfer.groupBy({
+          by: ['pieceId', 'targetItemId'],
+          where: {
+            targetItemId: { in: itemBigIds },
+            kind: CancelledGoodsKind.WOVEN,
+            ...WOVEN_TRANSFER_RECEIVED,
+          },
+          _sum: { qty: true },
+        }),
+        this.prisma.transferCheckKcsDefect.groupBy({
+          by: ['productionInvoiceItemId', 'pieceId'],
+          where: { productionInvoiceItemId: { in: itemBigIds }, cancelledAt: null },
+          _sum: { qty: true },
+        }),
+      ]);
+    const kcsByItemPiece = new Map(
+      kcsDefects.map((d) => [`${d.productionInvoiceItemId}:${d.pieceId}`, d._sum.qty ?? 0]),
+    );
 
     const bomPiecesByRevision = new Map<string, typeof bomPieces>();
     for (const bp of bomPieces) {
@@ -3430,7 +3498,11 @@ export class ProductionInvoicesService implements OnModuleInit {
               `${order.id}:${bp.pieceId}`,
             ) ?? 0,
           checkedQty: pieceResults.reduce((sum, r) => sum + r.checkedQty, 0),
-          defectCount: pieceResults.reduce((sum, r) => sum + r.defects.length, 0),
+          defectCount:
+            pieceResults.reduce((sum, r) => sum + r.defects.length, 0) +
+            (kcsByItemPiece.get(`${order.productionInvoiceItemId}:${bp.pieceId}`) ?? 0),
+          kcsDefectQty: kcsByItemPiece.get(`${order.productionInvoiceItemId}:${bp.pieceId}`) ?? 0,
+          isWoven: bp.isWoven,
         });
       });
     }
@@ -4080,15 +4152,6 @@ export class ProductionInvoicesService implements OnModuleInit {
       throw new NotFoundException(`Không tìm thấy SKU ${id} trong lệnh ${piId}`);
     }
     return item;
-  }
-
-  /** sendItemToQlsx: gửi lại được khi chưa từng gửi hoặc vừa bị Sếp từ chối - mirror mock. */
-  private assertNoApprovalOrRejected(item: PIItemWithRefs): void {
-    if (item.prodApprovalStatus && item.prodApprovalStatus !== ProdApprovalStatus.REJECTED) {
-      throw new ConflictException(
-        `SKU ${item.mfgProduct.factoryCode} đang ở trạng thái ${item.prodApprovalStatus}, không thể gửi lại QLSX`,
-      );
-    }
   }
 
   /**

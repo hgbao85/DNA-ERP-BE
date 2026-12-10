@@ -141,6 +141,8 @@ model User {
   warehousesStatsEntryChanged       Warehouse[]                    @relation("WarehouseStatsEntryChangedBy")
   transferCheckBatchesReported      TransferCheckBatch[]           @relation("TransferCheckBatchReportedBy")
   transferCheckBatchesReviewed      TransferCheckBatch[]           @relation("TransferCheckBatchReviewedBy")
+  transferCheckKcsDefectsRecorded   TransferCheckKcsDefect[]       @relation("TransferCheckKcsDefectRecordedBy")
+  transferCheckKcsDefectsCancelled  TransferCheckKcsDefect[]       @relation("TransferCheckKcsDefectCancelledBy")
   packingReportsReported            PackingReport[]                @relation("PackingReportReportedBy")
   packingReportsCancelled           PackingReport[]                @relation("PackingReportCancelledBy")
   // Vị trí kho Thành phẩm + load cont (25/11/2026, VI_TRI_KHO_ENABLED)
@@ -812,8 +814,9 @@ model DefectReason {
   stageType MfgStage?
 
   qcReviews               QcReview[]
-  transferCheckBatches    TransferCheckBatch[] @relation("TransferCheckBatchDefectReason")
-  transferCheckBatchesKcs TransferCheckBatch[] @relation("TransferCheckBatchKcsDefectReason")
+  transferCheckBatches    TransferCheckBatch[]     @relation("TransferCheckBatchDefectReason")
+  transferCheckBatchesKcs TransferCheckBatch[]     @relation("TransferCheckBatchKcsDefectReason")
+  transferCheckKcsDefects TransferCheckKcsDefect[]
 
   @@index([stageType])
   @@map("defect_reasons")
@@ -1019,6 +1022,7 @@ model Piece {
   stockQuants                 StockQuant[]
   transferCheckResults        TransferCheckResult[]
   transferCheckBatches        TransferCheckBatch[]
+  transferCheckKcsDefects     TransferCheckKcsDefect[]
   weavingIssues               WeavingIssue[]
   weavingReceipts             WeavingReceipt[]
   weavingFollowUps            WeavingFollowUp[]
@@ -1957,34 +1961,35 @@ model ProductionInvoiceItem {
   /// mọi chỗ gom dòng theo salesOrderItemId phải bỏ dòng có cột này. Xem ProductionOrderCancelRequest.
   cancelledAt              DateTime?
 
-  productionInvoice      ProductionInvoice?             @relation(fields: [productionInvoiceId], references: [id])
-  salesOrder             SalesOrder?                    @relation(fields: [salesOrderId], references: [id])
-  salesOrderItem         SalesOrderItem?                @relation(fields: [salesOrderItemId], references: [id])
-  mfgProduct             MfgProduct                     @relation(fields: [mfgProductId], references: [id])
-  productVariant         ProductVariant?                @relation(fields: [productVariantId], references: [id])
-  wireMaterial           Material?                      @relation("ProductionInvoiceItemWire", fields: [wireMaterialId], references: [id])
-  cushionMaterial        Material?                      @relation("ProductionInvoiceItemCushion", fields: [cushionMaterialId], references: [id])
-  requestedBy            User?                          @relation("PIItemRequestedBy", fields: [requestedById], references: [id])
-  qlsxBy                 User?                          @relation("PIItemQlsxBy", fields: [qlsxById], references: [id])
-  decidedBy              User?                          @relation("PIItemDecidedBy", fields: [decidedById], references: [id])
-  stages                 ProductionInvoiceItemStage[]
-  productionOrder        ProductionOrder?
-  transferCheckResults   TransferCheckResult[]
-  packagingRecords       PackagingRecord[]
-  transferCheckBatches   TransferCheckBatch[]
-  packingReports         PackingReport[]
-  cuttingProposalItems   CuttingProposalItem[]
+  productionInvoice       ProductionInvoice?             @relation(fields: [productionInvoiceId], references: [id])
+  salesOrder              SalesOrder?                    @relation(fields: [salesOrderId], references: [id])
+  salesOrderItem          SalesOrderItem?                @relation(fields: [salesOrderItemId], references: [id])
+  mfgProduct              MfgProduct                     @relation(fields: [mfgProductId], references: [id])
+  productVariant          ProductVariant?                @relation(fields: [productVariantId], references: [id])
+  wireMaterial            Material?                      @relation("ProductionInvoiceItemWire", fields: [wireMaterialId], references: [id])
+  cushionMaterial         Material?                      @relation("ProductionInvoiceItemCushion", fields: [cushionMaterialId], references: [id])
+  requestedBy             User?                          @relation("PIItemRequestedBy", fields: [requestedById], references: [id])
+  qlsxBy                  User?                          @relation("PIItemQlsxBy", fields: [qlsxById], references: [id])
+  decidedBy               User?                          @relation("PIItemDecidedBy", fields: [decidedById], references: [id])
+  stages                  ProductionInvoiceItemStage[]
+  productionOrder         ProductionOrder?
+  transferCheckResults    TransferCheckResult[]
+  transferCheckKcsDefects TransferCheckKcsDefect[]
+  packagingRecords        PackagingRecord[]
+  transferCheckBatches    TransferCheckBatch[]
+  packingReports          PackingReport[]
+  cuttingProposalItems    CuttingProposalItem[]
   // Phần A – Đợt 10a (YC5)
-  bookingLines           BookingLine[]
+  bookingLines            BookingLine[]
   // Vị trí kho Thành phẩm + load cont (25/11/2026)
-  locationStocks         LocationStock[]
-  locationMovements      LocationStockMovement[]
-  containerLines         BookingContainerLine[]
-  fgOpeningLines         FgOpeningLine[]
-  fgUnassignedAssigments FgUnassignedAssignment[]
+  locationStocks          LocationStock[]
+  locationMovements       LocationStockMovement[]
+  containerLines          BookingContainerLine[]
+  fgOpeningLines          FgOpeningLine[]
+  fgUnassignedAssigments  FgUnassignedAssignment[]
   // Phần A – Đợt 9 (YC2)
-  deadlineChangeRequests DeadlineChangeRequest[]
-  cancelReplacementOf    ProductionOrderCancelRequest[] @relation("PoCancelReplacementItem")
+  deadlineChangeRequests  DeadlineChangeRequest[]
+  cancelReplacementOf     ProductionOrderCancelRequest[] @relation("PoCancelReplacementItem")
 
   @@index([productionInvoiceId])
   @@index([mfgProductId])
@@ -2129,6 +2134,48 @@ model TransferCheckDefect {
 
   @@index([transferCheckResultId])
   @@map("transfer_check_defects")
+}
+
+/// Gói 1 đổi cách làm (08/12/2026): KCS chuyền kiểm xử lý mảnh lỗi ra sao.
+enum TransferCheckDefectHandling {
+  /// Sửa ngay tại chuyền kiểm - sửa xong thủ kho nhập đạt như mảnh thường.
+  FIX_IN_PLACE
+  /// Trả về tổ làm lại - chỉ ghi số theo dõi, xưởng tự xử lý ngoài phần mềm; làm lại xong quay về thì thủ kho nhập đạt.
+  REWORK
+}
+
+/// Gói 1 đổi cách làm (anh Nhân 08/12/2026, câu 2 hỏi lại): KCS chuyền kiểm ghi mảnh lỗi ở màn riêng, dùng được khi phần công nhân
+/// quét (CK_DG_QR) tắt; thủ kho thành phẩm chỉ nhập số đạt (TransferCheckResult). Số lỗi TÁCH RIÊNG số đạt (1a), ghi lúc nào cũng được
+/// (3a), không giữ chỗ "Hiện có" (mảnh sửa / làm lại xong quay về thủ kho nhập đạt) - chỉ chặn số lỗi 1 lần ghi ≤ số chưa qua kiểm.
+/// Bắt buộc ≥1 ảnh. Tách lỗi khung / đan / cả hai như KCS chấm đợt (chốt 30/11; mảnh không đan = lỗi khung). Chỉ thêm dòng; ghi nhầm
+/// thì KCS huỷ dòng đó kèm lý do (cancelledAt), dòng huỷ không tính.
+model TransferCheckKcsDefect {
+  id                      BigInt                      @id @default(autoincrement())
+  productionInvoiceItemId BigInt
+  pieceId                 BigInt
+  qty                     Int
+  frameQty                Int                         @default(0)
+  weaveQty                Int                         @default(0)
+  bothQty                 Int                         @default(0)
+  handling                TransferCheckDefectHandling
+  defectReasonId          BigInt
+  photoUrls               String[]
+  note                    String?
+  recordedById            String
+  recordedAt              DateTime                    @default(now())
+  cancelledAt             DateTime?
+  cancelledById           String?
+  cancelReason            String?
+
+  productionInvoiceItem ProductionInvoiceItem @relation(fields: [productionInvoiceItemId], references: [id])
+  piece                 Piece                 @relation(fields: [pieceId], references: [id])
+  defectReason          DefectReason          @relation(fields: [defectReasonId], references: [id])
+  recordedBy            User                  @relation("TransferCheckKcsDefectRecordedBy", fields: [recordedById], references: [id])
+  cancelledBy           User?                 @relation("TransferCheckKcsDefectCancelledBy", fields: [cancelledById], references: [id])
+
+  @@index([productionInvoiceItemId, pieceId])
+  @@index([recordedAt])
+  @@map("transfer_check_kcs_defects")
 }
 
 /// Kết quả đóng gói tại công đoạn PACKAGING - mirror TransferCheckResult (append-only, SUM-

@@ -883,8 +883,9 @@ export class CkDgQrService {
    * Câu 10 (chốt 25/11/2026): KCS chuyền kiểm tự thêm nguyên nhân lỗi - ghi vào danh mục chuyền kiểm (stageType CHUYEN_KIEM). Trùng
    * tên (không phân biệt hoa thường, bỏ khoảng trắng thừa) thì dùng lại dòng cũ, không tạo thêm. Trả nguyên nhân + danh mục mới.
    */
-  async addDefectReason(labelRaw: string) {
-    this.assertEnabled();
+  async addDefectReason(labelRaw: string, opts: { skipEnabledCheck?: boolean } = {}) {
+    // Gói 1 (08/12/2026): màn KCS ghi lỗi (kcs-chuyen-kiem) chạy cả khi công tắc quét tắt.
+    if (!opts.skipEnabledCheck) this.assertEnabled();
     const label = labelRaw.trim().replace(/\s+/g, ' ');
     if (label.length < 2) throw new BadRequestException('Ghi nguyên nhân lỗi (ít nhất 2 ký tự)');
     const existing = await this.prisma.defectReason.findFirst({

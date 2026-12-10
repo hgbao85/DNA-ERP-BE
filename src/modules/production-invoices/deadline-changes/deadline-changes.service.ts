@@ -35,6 +35,7 @@ import {
   DeadlineChangeSource,
   DeadlineEntryCheck,
   DeadlineEntryInput,
+  DeadlineEvaluateOpts,
   DeadlineFieldChange,
   DeadlineFieldKey,
   DeadlineHistoryEntry,
@@ -43,6 +44,8 @@ import {
   DecideDeadlineBatchInput,
   ORDER_VIOLATION_BLOCKS,
   PendingDeadlineChangeRef,
+  PLAN_FILE_APPROVED_DIRECT,
+  PLAN_FILE_LATE_DELIVERY_WARNS,
   UserRef,
 } from './deadline-changes.types';
 import {
@@ -50,6 +53,8 @@ import {
   FLOOR_STARTED_ERROR,
   fieldLabel,
   isFloorStarted,
+  lateDelivery,
+  lateWarningText,
   pendingRefOf,
   pickChanged,
   valuesOfItem,
@@ -72,6 +77,8 @@ export interface DeadlineSaveOutcome {
   checks: DeadlineEntryCheck[];
   items: Map<string, LoadedItem>;
   batchId: bigint | null;
+  /** Ghi chú audit cho dòng ghi thẳng (đường file Kế hoạch SX: tên file) - lịch sử hiện kèm lần sửa. */
+  auditNote?: string;
 }
 
 /** Câu báo khi đụng index "1 yêu cầu chờ / dòng" (P2002) lúc tạo lô chờ duyệt. */
@@ -166,18 +173,24 @@ export class DeadlineChangesService implements DeadlineChangesPort {
 
   // ─── Kiểm (không ghi) ─────────────────────────────────────────────────────────────────────────
 
-  async previewEntries(entries: DeadlineEntryInput[]): Promise<DeadlineEntryCheck[]> {
-    return (await this.evaluate(this.prisma, entries)).checks;
+  async previewEntries(
+    entries: DeadlineEntryInput[],
+    opts: DeadlineEvaluateOpts = {},
+  ): Promise<DeadlineEntryCheck[]> {
+    return (await this.evaluate(this.prisma, entries, opts)).checks;
   }
 
   /**
    * Kiểm từng dòng nhập. Dùng cho cả preview (ngoài giao dịch) và kiểm lại trong giao dịch của saveEntries. Trả thêm các dòng SKU đã
-   * nạp (trạng thái TRƯỚC khi ghi) để saveEntries ghi audit.
+   * nạp (trạng thái TRƯỚC khi ghi) để saveEntries ghi audit. `opts.planFile`: dòng từ file Kế hoạch SX (Câu 5 + 9, xem types).
    */
   private async evaluate(
     db: Db,
     entries: DeadlineEntryInput[],
+    opts: DeadlineEvaluateOpts = {},
   ): Promise<{ checks: DeadlineEntryCheck[]; items: Map<string, LoadedItem> }> {
+    const lateWarns = !!opts.planFile && PLAN_FILE_LATE_DELIVERY_WARNS;
+    const approvedDirect = !!opts.planFile && PLAN_FILE_APPROVED_DIRECT;
     const ids = [
       ...new Set(entries.filter((e) => /^\d+$/.test(e.itemId)).map((e) => BigInt(e.itemId))),
     ];
@@ -272,17 +285,28 @@ export class DeadlineChangesService implements DeadlineChangesPort {
       }
       const projected = { ...current };
       for (const c of changes) projected[c.key] = c.to;
+      // Đợt 9 phần 2: dòng chưa có hạn giao riêng thì so với hạn của lệnh (như form hiện) - FE kiểm cùng cách.
+      const delivery = deliveryDayOf(item);
       const warnings = milestoneOrderWarnings({
         ...projected,
-        // Đợt 9 phần 2: dòng chưa có hạn giao riêng thì so với hạn của lệnh (như form hiện) - FE kiểm cùng cách.
-        deliveryDeadline: deliveryDayOf(item),
+        // File Kế hoạch SX (Câu 5): bỏ Hạn giao khỏi chuỗi chặn, trễ hạn thành cảnh báo riêng ngay dưới.
+        deliveryDeadline: lateWarns ? null : delivery,
       });
       if (ORDER_VIOLATION_BLOCKS) check.errors.push(...warnings);
       else check.warnings.push(...warnings);
+      if (lateWarns) {
+        const late = lateDelivery(projected, delivery);
+        if (late && delivery) {
+          check.lateDays = late.days;
+          check.warnings.push(lateWarningText(late, delivery));
+        }
+      }
+      const approved = item.prodApprovalStatus === ProdApprovalStatus.APPROVED;
+      if (opts.planFile) check.approved = approved;
       check.kind =
         check.errors.length > 0
           ? 'ERROR'
-          : item.prodApprovalStatus === ProdApprovalStatus.APPROVED
+          : approved && !approvedDirect
             ? 'NEEDS_APPROVAL'
             : 'APPLY';
       return check;
@@ -342,7 +366,7 @@ export class DeadlineChangesService implements DeadlineChangesPort {
     actor: DeadlineActor,
     entries: DeadlineEntryInput[],
     source: DeadlineChangeSource,
-    opts: { strict: boolean; note?: string; idempotencyKey?: string },
+    opts: { strict: boolean; note?: string; idempotencyKey?: string; planFile?: boolean },
   ): Promise<DeadlineSaveResult> {
     if (opts.idempotencyKey) {
       const existing = await this.findBatchByKey(opts.idempotencyKey);
@@ -378,10 +402,10 @@ export class DeadlineChangesService implements DeadlineChangesPort {
     actor: DeadlineActor,
     entries: DeadlineEntryInput[],
     source: DeadlineChangeSource,
-    opts: { strict: boolean; note?: string; idempotencyKey?: string },
+    opts: { strict: boolean; note?: string; idempotencyKey?: string; planFile?: boolean },
   ): Promise<DeadlineSaveOutcome> {
     await this.lockForEntries(tx, entries);
-    const { checks, items } = await this.evaluate(tx, entries);
+    const { checks, items } = await this.evaluate(tx, entries, { planFile: opts.planFile });
     const errors = checks.filter((c) => c.kind === 'ERROR');
     if (opts.strict && errors.length > 0) {
       throw new BadRequestException(
@@ -421,7 +445,7 @@ export class DeadlineChangesService implements DeadlineChangesPort {
       });
       batchId = batch.id;
     }
-    return { checks, items, batchId };
+    return { checks, items, batchId, auditNote: opts.planFile ? opts.note : undefined };
   }
 
   /** Phần SAU commit của saveEntries: audit + thông báo (best-effort). */
@@ -442,6 +466,7 @@ export class DeadlineChangesService implements DeadlineChangesPort {
           before.productionInvoice?.code ?? '',
           before,
           after,
+          outcome.auditNote,
         );
       }
     }
@@ -895,7 +920,8 @@ export class DeadlineChangesService implements DeadlineChangesPort {
     for (const a of audits) {
       const oldV = (a.oldValue ?? {}) as Record<string, string | null>;
       const newV = (a.newValue ?? {}) as Record<string, string | null>;
-      if (newV._note) continue; // đã có dạng APPROVED từ yêu cầu
+      // Bản ghi Sếp duyệt đã có dạng APPROVED từ yêu cầu; ghi chú khác (vd tên file Kế hoạch SX) là sửa thẳng kèm ghi chú.
+      if (newV._note === NOTE_APPROVED) continue;
       const toDay = (v: string | null | undefined) => (v ? vnDayKey(new Date(v)) : null);
       const changes: DeadlineFieldChange[] = [];
       for (const f of DEADLINE_FIELDS) {
@@ -914,7 +940,7 @@ export class DeadlineChangesService implements DeadlineChangesPort {
         kind: 'DIRECT',
         source: null,
         changes,
-        note: null,
+        note: newV._note ?? null,
       });
     }
     for (const r of requests) {

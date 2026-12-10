@@ -110,6 +110,8 @@ describe('ProductionInvoicesService - CK / ĐG ghi tên (QA 09/12/2026)', () => 
         create: jest.fn().mockResolvedValue({ id: 100n }),
         findMany: jest.fn().mockResolvedValue([{ pieceId: 30n, checkedQty: 3, defects: [] }]),
       },
+      // Gói 1 (08/12/2026): mảnh lỗi KCS chuyền kiểm ghi ở bảng riêng - listTransferCheckPieces đọc thêm.
+      transferCheckKcsDefect: { groupBy: jest.fn().mockResolvedValue([]) },
       packagingRecord: {
         aggregate: jest.fn().mockResolvedValue({ _sum: { boxesPacked: 0 } }),
         create: jest.fn().mockResolvedValue({ id: 5n }),
