@@ -24,13 +24,25 @@ export interface MergeRuleItem {
   /** tên hiện trong câu báo, vd mã SKU */
   label: string;
   /**
-   * Khoá đếm SKU (09/12/2026): các phần chưa gom của CÙNG một dòng đơn (tách khi tính ít hơn số bộ - đợt 4 Tính cắt nháp) có chung
-   * khoá = salesOrderItemId, chỉ tính 1 SKU trong luật "tối đa N SKU". Trống = mỗi dòng là 1 SKU.
+   * Khoá đếm SKU - lấy bằng `mergeGroupKeyOf`. Các dòng chung khoá chỉ tính 1 SKU trong luật "tối đa N SKU". Trống = mỗi dòng là 1 SKU.
+   * - 09/12/2026: các phần chưa gom của cùng một dòng đơn (tách khi tính ít hơn số bộ) tính 1;
+   * - 10/12/2026 (quản lý xưởng trả lời): CÙNG MẪU khác màu tính 1, kể cả khác đơn, khác khách (GP-214, GP-214-2, GP-214-3)
+   *   -> khoá = mẫu sản phẩm (mfgProductId); màu dây / vải nệm nằm ở dòng đơn nên không làm khác mẫu.
    */
   groupKey?: string | null;
 }
 
-/** Số SKU theo luật gộp: các phần cùng `groupKey` (cùng dòng đơn) tính 1. */
+/** Khoá đếm SKU của 1 dòng: mẫu sản phẩm; thiếu mẫu thì dòng đơn; thiếu cả hai -> null (tính riêng). */
+export function mergeGroupKeyOf(item: {
+  mfgProductId?: bigint | string | number | null;
+  salesOrderItemId?: bigint | string | number | null;
+}): string | null {
+  if (item.mfgProductId != null) return `p${String(item.mfgProductId)}`;
+  if (item.salesOrderItemId != null) return `d${String(item.salesOrderItemId)}`;
+  return null;
+}
+
+/** Số SKU theo luật gộp: các dòng cùng `groupKey` (cùng mẫu) tính 1. */
 export function mergeSkuCount(items: Pick<MergeRuleItem, 'groupKey'>[]): number {
   const keys = new Set<string>();
   let loose = 0;
