@@ -32,16 +32,30 @@ describe('WarehousesService.setStatsEntry (CK / ĐG ghi tên, 09/12/2026)', () =
     service = new WarehousesService(prisma as unknown as PrismaServiceType);
   });
 
-  it('bật kho thành phẩm: ghi người + giờ đổi và AuditLog', async () => {
-    prisma.warehouse.findUnique.mockResolvedValue(base);
-    prisma.warehouse.update.mockResolvedValue({ ...base, statsEntryEnabled: true });
+  const BLOCK_MSG =
+    'Chuyền kiểm / đóng gói không ghi tên công nhân (chốt 09/12) - không bật nhập thay theo kho thành phẩm';
 
-    const res = await service.setStatsEntry('5', true, 'admin-1');
+  it('BẬT kho thành phẩm (đang tắt hay đang bật): 400 câu chốt 09/12, không ghi gì', async () => {
+    for (const statsEntryEnabled of [false, true]) {
+      prisma.warehouse.findUnique.mockResolvedValue({ ...base, statsEntryEnabled });
+      const p = service.setStatsEntry('5', true, 'admin-1');
+      await expect(p).rejects.toThrow(BadRequestException);
+      await expect(p).rejects.toThrow(BLOCK_MSG);
+    }
+    expect(prisma.warehouse.update).not.toHaveBeenCalled();
+    expect(prisma.auditLog.create).not.toHaveBeenCalled();
+  });
+
+  it('TẮT kho đang bật: ghi người + giờ đổi và AuditLog', async () => {
+    prisma.warehouse.findUnique.mockResolvedValue({ ...base, statsEntryEnabled: true });
+    prisma.warehouse.update.mockResolvedValue({ ...base, statsEntryEnabled: false });
+
+    const res = await service.setStatsEntry('5', false, 'admin-1');
 
     expect(prisma.warehouse.update).toHaveBeenCalledWith({
       where: { id: 5n },
       data: {
-        statsEntryEnabled: true,
+        statsEntryEnabled: false,
         statsEntryChangedAt: expect.any(Date) as unknown,
         statsEntryChangedById: 'admin-1',
       },
@@ -51,22 +65,22 @@ describe('WarehousesService.setStatsEntry (CK / ĐG ghi tên, 09/12/2026)', () =
         userId: 'admin-1',
         tableName: 'Warehouse',
         recordId: '5',
-        oldValue: { action: WAREHOUSE_STATS_ENTRY_TOGGLE, statsEntryEnabled: false },
-        newValue: { action: WAREHOUSE_STATS_ENTRY_TOGGLE, statsEntryEnabled: true },
+        oldValue: { action: WAREHOUSE_STATS_ENTRY_TOGGLE, statsEntryEnabled: true },
+        newValue: { action: WAREHOUSE_STATS_ENTRY_TOGGLE, statsEntryEnabled: false },
       }) as unknown,
     });
-    expect(res.statsEntryEnabled).toBe(true);
+    expect(res.statsEntryEnabled).toBe(false);
   });
 
-  it('đặt lại đúng giá trị đang có: không ghi gì', async () => {
-    prisma.warehouse.findUnique.mockResolvedValue({ ...base, statsEntryEnabled: true });
-    const res = await service.setStatsEntry('5', true, 'admin-1');
+  it('TẮT kho đang tắt rồi: không ghi gì', async () => {
+    prisma.warehouse.findUnique.mockResolvedValue(base);
+    const res = await service.setStatsEntry('5', false, 'admin-1');
     expect(prisma.warehouse.update).not.toHaveBeenCalled();
     expect(prisma.auditLog.create).not.toHaveBeenCalled();
-    expect(res.statsEntryEnabled).toBe(true);
+    expect(res.statsEntryEnabled).toBe(false);
   });
 
-  it('kho không phải thành phẩm: 400 câu tiếng Việt', async () => {
+  it('kho không phải thành phẩm: 400 câu tiếng Việt (kiểm trước chặn bật)', async () => {
     prisma.warehouse.findUnique.mockResolvedValue({ ...base, kind: 'PHOI' });
     await expect(service.setStatsEntry('5', true, 'admin-1')).rejects.toThrow(
       'Chỉ kho thành phẩm có công tắc nhập thay công nhân',

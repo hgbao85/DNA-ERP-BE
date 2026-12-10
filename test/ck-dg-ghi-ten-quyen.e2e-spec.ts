@@ -113,34 +113,31 @@ describe('CK / ĐG ghi tên: Phần I - quyền, hợp đồng, kho bật / tắ
       expect(await c.counts(l.itemId)).toMatchObject({ checkedQty: 5, packedQty: 7 });
     });
 
-    it('AC2: Admin bật TP1 -> TP1 bật + giờ đổi + người đổi + 1 dòng nhật ký; TP2 vẫn tắt, thủ kho TP2 nhập không cần công nhân', async () => {
+    it('AC2 (đổi 09/12): Admin BẬT TP1 -> 400 "Chuyền kiểm / đóng gói không ghi tên công nhân (chốt 09/12)...", DB không đổi, không thêm nhật ký; TP2 vẫn tắt, thủ kho TP2 nhập không cần công nhân', async () => {
       await c.setWh(c.wh.tp1, false);
-      const auditBefore = (await toggleLogs(c.wh.tp1.id)).length;
+      const auditBefore = await c.prisma.auditLog.count({
+        where: { tableName: 'Warehouse', recordId: c.wh.tp1.id.toString() },
+      });
+      const rowBefore = await c.prisma.warehouse.findUniqueOrThrow({ where: { id: c.wh.tp1.id } });
       const res = await c.call('admin', 'patch', `/warehouses/${c.wh.tp1.id}/stats-entry`, {
         enabled: true,
       });
-      ok(res, 200);
-      expect(dataOf<{ statsEntryEnabled: boolean }>(res).statsEntryEnabled).toBe(true);
-
-      const one = await c.call('admin', 'get', `/warehouses/${c.wh.tp1.id}`);
-      const tp1 = dataOf<{ statsEntryEnabled: boolean; statsEntryChangedAt: string | null }>(one);
-      expect(tp1.statsEntryEnabled).toBe(true);
-      expect(tp1.statsEntryChangedAt).not.toBeNull();
-      const two = await c.call('admin', 'get', `/warehouses/${c.wh.tp2.id}`);
-      expect(dataOf<{ statsEntryEnabled: boolean }>(two).statsEntryEnabled).toBe(false);
+      expect(res.status).toBe(400);
+      expect(messageOf(res)).toBe(
+        'Chuyền kiểm / đóng gói không ghi tên công nhân (chốt 09/12) - không bật nhập thay theo kho thành phẩm',
+      );
 
       const row = await c.prisma.warehouse.findUniqueOrThrow({ where: { id: c.wh.tp1.id } });
-      expect(row.statsEntryChangedById).toBe(c.ids.admin);
-      const logs = await toggleLogs(c.wh.tp1.id);
-      expect(logs.length).toBe(auditBefore + 1);
-      expect(logs[0].oldValue).toMatchObject({
-        action: 'WAREHOUSE_STATS_ENTRY_TOGGLE',
-        statsEntryEnabled: false,
-      });
-      expect(logs[0].newValue).toMatchObject({
-        action: 'WAREHOUSE_STATS_ENTRY_TOGGLE',
-        statsEntryEnabled: true,
-      });
+      expect(row.statsEntryEnabled).toBe(false);
+      expect(row.statsEntryChangedAt).toEqual(rowBefore.statsEntryChangedAt);
+      expect(row.statsEntryChangedById).toBe(rowBefore.statsEntryChangedById);
+      expect(
+        await c.prisma.auditLog.count({
+          where: { tableName: 'Warehouse', recordId: c.wh.tp1.id.toString() },
+        }),
+      ).toBe(auditBefore);
+      const two = await c.call('admin', 'get', `/warehouses/${c.wh.tp2.id}`);
+      expect(dataOf<{ statsEntryEnabled: boolean }>(two).statsEntryEnabled).toBe(false);
 
       const s2 = await freshS({ warehouseCode: c.wh.tp2.code });
       ok(await postCk('tk2', s2, ckBody(1)), 201);
@@ -170,19 +167,38 @@ describe('CK / ĐG ghi tên: Phần I - quyền, hợp đồng, kho bật / tắ
       expect(extra.status).toBe(400);
       expect(messageOf(extra)).toContain('Không được gửi');
 
+      // kho lỡ đang bật (đặt bằng prisma): TẮT được + ghi nhật ký; tắt lại lần nữa không thêm nhật ký
       await c.setWh(c.wh.tp1, true);
-      const before = await c.prisma.auditLog.count({
-        where: { tableName: 'Warehouse', recordId: c.wh.tp1.id.toString() },
+      const countLogs = () =>
+        c.prisma.auditLog.count({
+          where: { tableName: 'Warehouse', recordId: c.wh.tp1.id.toString() },
+        });
+      const logsBefore = (await toggleLogs(c.wh.tp1.id)).length;
+      const off = await c.call('admin', 'patch', `/warehouses/${c.wh.tp1.id}/stats-entry`, {
+        enabled: false,
       });
+      ok(off, 200);
+      expect(dataOf<{ statsEntryEnabled: boolean }>(off).statsEntryEnabled).toBe(false);
+      const row = await c.prisma.warehouse.findUniqueOrThrow({ where: { id: c.wh.tp1.id } });
+      expect(row.statsEntryEnabled).toBe(false);
+      expect(row.statsEntryChangedById).toBe(c.ids.admin);
+      const logs = await toggleLogs(c.wh.tp1.id);
+      expect(logs.length).toBe(logsBefore + 1);
+      expect(logs[0].oldValue).toMatchObject({
+        action: 'WAREHOUSE_STATS_ENTRY_TOGGLE',
+        statsEntryEnabled: true,
+      });
+      expect(logs[0].newValue).toMatchObject({
+        action: 'WAREHOUSE_STATS_ENTRY_TOGGLE',
+        statsEntryEnabled: false,
+      });
+
+      const before = await countLogs();
       const same = await c.call('admin', 'patch', `/warehouses/${c.wh.tp1.id}/stats-entry`, {
-        enabled: true,
+        enabled: false,
       });
       ok(same, 200);
-      expect(
-        await c.prisma.auditLog.count({
-          where: { tableName: 'Warehouse', recordId: c.wh.tp1.id.toString() },
-        }),
-      ).toBe(before);
+      expect(await countLogs()).toBe(before);
     });
   });
 
