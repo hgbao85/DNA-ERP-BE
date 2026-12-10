@@ -500,6 +500,10 @@ describe('MaterialIssuesService', () => {
 
     it('ném ConflictException khi PI của order chưa có SKU nào ACTIVE', async () => {
       prisma.productionOrder.findFirst.mockResolvedValue(null);
+      // 10/12/2026: cổng đọc thêm danh sách lệnh khi bị chặn (lệnh huỷ hết báo câu riêng).
+      (prisma.productionOrder as unknown as { findMany?: jest.Mock }).findMany ??= jest
+        .fn()
+        .mockResolvedValue([]);
 
       await expect(service.create('1', dto, 'user-1', null)).rejects.toThrow(ConflictException);
       expect(prisma.productionInvoiceItem.findUniqueOrThrow).toHaveBeenCalledWith({
@@ -642,6 +646,10 @@ describe('MaterialIssuesService', () => {
 
     it('ném ConflictException khi PI đã bị QLSX "Tạm dừng"/"Kết thúc" (assertItemPiHasActiveFloor, 2026-09-01)', async () => {
       prisma.productionOrder.findFirst.mockResolvedValue(null);
+      // 10/12/2026: cổng đọc thêm danh sách lệnh khi bị chặn (lệnh huỷ hết báo câu riêng).
+      (prisma.productionOrder as unknown as { findMany?: jest.Mock }).findMany ??= jest
+        .fn()
+        .mockResolvedValue([]);
 
       await expect(service.receive('100', {}, 'user-2', null)).rejects.toThrow(ConflictException);
       expect(prisma.materialIssue.update).not.toHaveBeenCalled();

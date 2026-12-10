@@ -571,6 +571,10 @@ describe('UB6 chân nhôm: chặn báo vượt, chốt, tính kho (QA)', () => {
     it('AC11: lệnh dừng -> câu floor-gate nhãn "chốt để chấm", kiểm trong khoá; nhãn mặc định "gửi KCS công đoạn"', async () => {
       const a = build();
       a.prisma.productionOrder.findFirst.mockResolvedValue(null);
+      // 10/12/2026: cổng đọc thêm danh sách lệnh khi bị chặn (lệnh huỷ hết báo câu riêng).
+      (a.prisma.productionOrder as unknown as { findMany?: jest.Mock }).findMany ??= jest
+        .fn()
+        .mockResolvedValue([]);
       await expect(
         a.service.submitStep('5', sub, 'kcs-1', null, {
           notifyKcs: false,
@@ -579,6 +583,10 @@ describe('UB6 chân nhôm: chặn báo vượt, chốt, tính kho (QA)', () => {
       ).rejects.toThrow('chưa/không thể chốt để chấm');
       const b = build();
       b.prisma.productionOrder.findFirst.mockResolvedValue(null);
+      // 10/12/2026: cổng đọc thêm danh sách lệnh khi bị chặn (lệnh huỷ hết báo câu riêng).
+      (b.prisma.productionOrder as unknown as { findMany?: jest.Mock }).findMany ??= jest
+        .fn()
+        .mockResolvedValue([]);
       await expect(b.service.submitStep('5', sub, 'tk-1', null)).rejects.toThrow(
         'chưa/không thể gửi KCS công đoạn',
       );
