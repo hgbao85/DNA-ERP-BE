@@ -9,6 +9,6 @@ export class UpdateItemLsxDto {
   @ApiProperty({ type: String, nullable: true, example: 'MY-313' })
   @ValidateIf((o: UpdateItemLsxDto) => o.lsxCode !== null)
   @IsString()
-  @MaxLength(20)
+  @MaxLength(60)
   lsxCode!: string | null;
 }

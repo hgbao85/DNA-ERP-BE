@@ -10,28 +10,45 @@ import type { PrismaServiceType } from '../../prisma/prisma.service';
  *   thì dùng mã PI (PI-2026-xxx).
  */
 
-/** Dạng chuẩn sau khi chuẩn hoá: 1–6 chữ cái in hoa, gạch ngang, 1–6 chữ số. */
-export const LSX_CODE_PATTERN = /^[A-Z]{1,6}-\d{1,6}$/;
+/**
+ * Dạng chuẩn sau khi chuẩn hoá (10/12/2026, quản lý xưởng trả lời 3 câu số LSX: gõ y cột Lệnh của file Kế hoạch SX):
+ * TIỀN TỐ-SỐ[-ĐUÔI][ (GHI CHÚ)], vd MY-313, GP-214-2, C24H-002, GP-190 (bàn), MY-324 (I41), C24H-001 (TIM IEA 0001).
+ * - tiền tố: chữ cái đầu + tối đa 5 chữ cái / chữ số (C24H là tiền tố có số duy nhất hiện có);
+ * - đuôi -2, -3: các dòng cùng lệnh (GP-214, GP-214-2, GP-214-3);
+ * - ghi chú trong ngoặc: giữ đúng chữ người gõ (phần bàn / ghế / sofa, tên đơn) - không in hoa.
+ */
+export const LSX_CODE_PATTERN = /^[A-Z][A-Z0-9]{0,5}-\d{1,6}(?:-\d{1,3})?(?: \([^()]{1,40}\))?$/;
 /** Tiền tố hợp lệ (Admin khai ở SystemConfig.lsxPrefixes). */
-export const LSX_PREFIX_PATTERN = /^[A-Z]{1,6}$/;
+export const LSX_PREFIX_PATTERN = /^[A-Z][A-Z0-9]{0,5}$/;
 export const LENH_CODE_SEPARATOR = ' + ';
+/** Câu báo khi số LSX sai dạng - FE dùng cùng câu (src/utils/lenhCode.ts). */
+export const LSX_FORMAT_HINT =
+  'Số LSX phải dạng TIỀN TỐ-SỐ, vd MY-313, GP-214-2, C24H-002, GP-190 (bàn)';
 
 /**
- * Chuẩn hoá chuỗi người dùng gõ: bỏ khoảng trắng 2 đầu, in hoa, và cho phép gõ "my 313" / "MY_313" / "my313" -> "MY-313".
- * Không tự bỏ số 0 đầu (giữ đúng số xưởng ghi). Trả lại chuỗi đã in hoa/bỏ trắng nếu không khớp dạng - nơi gọi kiểm bằng
- * `isValidLsxCode` để báo lỗi.
+ * Chuẩn hoá chuỗi người dùng gõ: bỏ khoảng trắng thừa, in hoa phần số lệnh (giữ nguyên chữ trong ngoặc), cho phép gõ
+ * "my 313" / "MY_313" / "my313" -> "MY-313", "gp 214 2" -> "GP-214-2", "gp-190(bàn)" -> "GP-190 (bàn)". Tiền tố có chữ số
+ * (C24H) phải có gạch / khoảng trắng trước số. Không tự bỏ số 0 đầu (giữ đúng số xưởng ghi). Không khớp dạng thì trả chuỗi
+ * đã in hoa / bỏ trắng - nơi gọi kiểm bằng `isValidLsxCode` để báo lỗi.
  */
 export function normalizeLsxCode(raw: string): string {
-  const s = raw.trim().toUpperCase();
-  const m = /^([A-Z]{1,6})[\s_-]*(\d{1,6})$/.exec(s);
-  return m ? `${m[1]}-${m[2]}` : s.replace(/\s+/g, '');
+  const s = raw.normalize('NFC').trim().replace(/\s+/g, ' ');
+  const withNote = /^(.*?)\s*\(\s*([^()]*?)\s*\)$/.exec(s);
+  const head = (withNote ? withNote[1] : s).toUpperCase();
+  const note = withNote?.[2] ?? '';
+  const m =
+    /^([A-Z][A-Z0-9]{0,5})[\s_-]+(\d{1,6})(?:[\s_-]+(\d{1,3}))?$/.exec(head) ??
+    /^([A-Z]{1,6})(\d{1,6})$/.exec(head);
+  if (!m) return s.toUpperCase().replace(/\s+/g, '');
+  const code = `${m[1]}-${m[2]}${m[3] ? `-${m[3]}` : ''}`;
+  return note ? `${code} (${note})` : code;
 }
 
 export function isValidLsxCode(code: string): boolean {
   return LSX_CODE_PATTERN.test(code);
 }
 
-/** "MY-313" -> "MY". Chuỗi không đúng dạng -> null. */
+/** "MY-313" / "GP-190 (bàn)" -> "MY" / "GP". Chuỗi không đúng dạng -> null. */
 export function lsxPrefixOf(code: string): string | null {
   return isValidLsxCode(code) ? code.slice(0, code.indexOf('-')) : null;
 }

@@ -66,6 +66,7 @@ import {
   loadLenhDisplayCodes,
   lsxPrefixOf,
   normalizeLsxCode,
+  LSX_FORMAT_HINT,
 } from '../../common/utils/lenh-code.util';
 import { writeAuditLog } from '../../prisma/extensions/audit-log.extension';
 import { PRISMA_SERVICE, PrismaServiceType, PrismaTx } from '../../prisma/prisma.service';
@@ -1428,9 +1429,7 @@ export class ProductionInvoicesService implements OnModuleInit {
     const trimmed = raw === null ? '' : raw.trim();
     const next = trimmed === '' ? null : normalizeLsxCode(trimmed);
     if (next !== null && !isValidLsxCode(next)) {
-      throw new BadRequestException(
-        'Số LSX phải dạng TIỀN TỐ-SỐ, vd MY-313 (1–6 chữ cái, 1–6 chữ số)',
-      );
+      throw new BadRequestException(LSX_FORMAT_HINT);
     }
     if (next === item.lsxCode) return this.toItemResponseDto(item);
 
@@ -1492,7 +1491,8 @@ export class ProductionInvoicesService implements OnModuleInit {
   /** Số LSX đã có ở dòng khác -> 409 kèm mã lệnh đang giữ số. */
   private async assertLsxNotTaken(lsxCode: string, exceptItemId: bigint): Promise<void> {
     const holder = await this.prisma.productionInvoiceItem.findFirst({
-      where: { lsxCode, id: { not: exceptItemId } },
+      // Không phân biệt hoa thường: "GP-190 (bàn)" và "GP-190 (Bàn)" là 1 số (file Kế hoạch SX cũng so như vậy - lsxKey).
+      where: { lsxCode: { equals: lsxCode, mode: 'insensitive' }, id: { not: exceptItemId } },
       include: { mfgProduct: true },
     });
     if (!holder) return;
