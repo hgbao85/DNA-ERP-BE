@@ -42,7 +42,21 @@ import {
   sharedPoolWarehouseId,
 } from '../material-yield-recipes/shared-pool-demand.util';
 import { MaterialYieldRecipePurchaseResultDto } from './dto/material-yield-recipe-purchase-result.dto';
-import { purchaseBuyQtyWithWaste } from '../../common/utils/purchase-waste.util';
+import {
+  DemandOrder,
+  NonSteelSourcePreview,
+  missingWarehousePreviewMessage,
+  nonSteelBuyQty,
+  nonSteelUsableQty,
+  PreviewCellInput,
+  PreviewContext,
+  loadPreviewCells,
+  previewCellKey,
+  previewNewBuyQty,
+  recipeOwnInputQty,
+  recipeOwnRequiredOutput,
+  virtualSharedPoolRemainingByOutput,
+} from './non-steel-demand.util';
 import { findOpenProposalForRecompute } from '../../common/utils/purchase-proposal-lock.util';
 import {
   PurchaseRecomputeEvent,
@@ -620,26 +634,22 @@ export class MaterialYieldRecipePurchaseService {
           materialId,
           actualStock,
         );
-        const consumeQty = Math.min(
-          Math.max(0, acc.requiredInputQty - own.ownConsumedQty - own.inTransitQty),
-          available,
-        );
         // % hao hụt khi mua (Material.purchaseWastePercentage) - 2026-11-04 (V3-3) đệm trên TOÀN BỘ
-        // nhu cầu rồi mới trừ tồn khả dụng, cùng công thức ConsumableMaterialPurchaseService. Đơn vị ở đây
+        // nhu cầu rồi mới trừ tồn khả dụng (nonSteelBuyQty, dùng chung với xem trước). Đơn vị ở đây
         // MẶC ĐỊNH là cây/tấm NGUYÊN (Int) nên ceil lại sau khi nhân - không mua lẻ cây/tấm.
+        // 2026-10-10: ngoại lệ vật tư mua theo tấm LẺ - Admin ép giữ thập phân qua Material.purchaseRoundUp=false.
+        // Tri-state: null/true đều ceil (mặc định gốc của luồng này), chỉ false mới giữ thập phân.
         const materialForWaste = materialById.get(materialIdStr)!;
         const wastePct = materialForWaste.purchaseWastePercentage?.toNumber() ?? 0;
-        const buyQtyRaw = purchaseBuyQtyWithWaste(
-          acc.requiredInputQty,
-          available + own.ownConsumedQty + own.inTransitQty,
+        const { consumeQty, buyQty } = nonSteelBuyQty({
+          required: acc.requiredInputQty,
+          available,
+          ownConsumedQty: own.ownConsumedQty,
+          inTransitQty: own.inTransitQty,
           wastePct,
-        );
-        // 2026-10-10: ngoại lệ cho vật tư mua theo tấm LẺ (vd Tấm sắt la, xem docs/
-        // LICH_SU_TRAO_DOI_CLAUDE_den_10-10-2026.md 08/10 05:11) - Admin ép giữ thập phân qua
-        // Material.purchaseRoundUp=false. Tri-state: null/true đều ceil (mặc định gốc của luồng
-        // này), chỉ false mới giữ thập phân - ngược chiều với ConsumableMaterialPurchaseService.
-        const buyQty =
-          materialForWaste.purchaseRoundUp === false ? buyQtyRaw : Math.ceil(buyQtyRaw);
+          purchaseRoundUp: materialForWaste.purchaseRoundUp,
+          defaultRoundUp: true,
+        });
         computed.push({
           materialId,
           materialIdStr,
@@ -781,5 +791,280 @@ export class MaterialYieldRecipePurchaseService {
     }
 
     return results;
+  }
+
+  /**
+   * XEM TRƯỚC (việc 1 gói màn Sếp), CHỈ ĐỌC: phần THEO LỆNH (chân nhôm...) nếu `orders` (lệnh thật + lệnh ảo của dòng chờ duyệt)
+   * được tính. Nhu cầu vật tư ra tính bằng recipeOwnRequiredOutput (lệnh ảo chưa có ProductionOrder nên không qua
+   * getProductionDemand); phần quy ra nguyên liệu vào + số mua dùng recipeOwnInputQty / nonSteelBuyQty / planPurchaseRecompute.
+   * Chạy SAU previewSharedPool (đúng thứ tự đường ghi). Không khoá, không ghi.
+   */
+  async previewOwnDemand(
+    piBigId: bigint,
+    orders: DemandOrder[],
+    ctx: PreviewContext,
+  ): Promise<NonSteelSourcePreview> {
+    const out: NonSteelSourcePreview = { lines: [], errors: [] };
+    if (orders.length === 0) return out;
+    const recipes = await this.prisma.materialYieldRecipe.findMany({
+      where: { isActive: true, sharedPoolSince: null },
+      include: { outputMaterial: true, inputMaterial: true },
+    });
+    if (recipes.length === 0) return out;
+    const outputIds = recipes.map((r) => r.outputMaterialId);
+    const bomRevisionIds = [...new Set(orders.map((o) => o.bomRevisionId))];
+    const lines = await this.prisma.pieceMaterialItem.findMany({
+      where: {
+        bomRevisionId: { in: bomRevisionIds },
+        materialId: { in: outputIds },
+        includeInWeaving: true,
+      },
+    });
+    if (lines.length === 0) return out;
+    const bomPieces = await this.prisma.bomPiece.findMany({
+      where: { bomRevisionId: { in: bomRevisionIds } },
+    });
+    const requiredOutput = recipeOwnRequiredOutput(orders, lines, bomPieces);
+    if (requiredOutput.size === 0) return out;
+
+    const stockRows = await this.prisma.stockQuant.findMany({
+      where: { materialId: { in: outputIds } },
+    });
+    const onHandByMaterialWarehouse = new Map<string, number>();
+    for (const row of stockRows) {
+      if (row.materialId == null) continue;
+      const key = `${row.materialId}:${row.warehouseId}`;
+      onHandByMaterialWarehouse.set(
+        key,
+        (onHandByMaterialWarehouse.get(key) ?? 0) + row.qty.toNumber(),
+      );
+    }
+    const neededByInput = new Map<string, { requiredInputQty: number; orderIds: Set<string> }>();
+    for (const recipe of recipes) {
+      const key = recipe.outputMaterialId.toString();
+      const requiredOutputQty = requiredOutput.get(key);
+      if (requiredOutputQty == null) continue;
+      const ownWarehouseId = recipe.outputMaterial.warehouseId;
+      const onHandOutputQty =
+        (ownWarehouseId != null && onHandByMaterialWarehouse.get(`${key}:${ownWarehouseId}`)) || 0;
+      const requiredInputQty = recipeOwnInputQty(
+        Math.max(0, requiredOutputQty - onHandOutputQty),
+        recipe.piecesPerBar,
+      );
+      // Vẫn ghi nhận lệnh góp vào (kể cả phần đã đủ tồn vật tư ra) để xem trước biết SKU có định mức này.
+      const inputKey = recipe.inputMaterialId.toString();
+      const acc = neededByInput.get(inputKey) ?? {
+        requiredInputQty: 0,
+        orderIds: new Set<string>(),
+      };
+      acc.requiredInputQty += requiredInputQty;
+      for (const o of orders) {
+        if (
+          lines.some(
+            (l) => l.bomRevisionId === o.bomRevisionId && l.materialId === recipe.outputMaterialId,
+          )
+        ) {
+          acc.orderIds.add(o.id.toString());
+        }
+      }
+      neededByInput.set(inputKey, acc);
+    }
+    if (neededByInput.size === 0) return out;
+
+    const materials = await this.prisma.material.findMany({
+      where: { id: { in: [...neededByInput.keys()].map((id) => BigInt(id)) } },
+      include: { warehouse: true },
+    });
+    const materialById = new Map(materials.map((m) => [m.id.toString(), m]));
+    for (const [inputKey, acc] of neededByInput) {
+      const material = materialById.get(inputKey);
+      if (!material?.warehouse && acc.requiredInputQty > 0) {
+        out.errors.push({
+          source: 'VAT_TU_TP',
+          message: missingWarehousePreviewMessage(material?.code, 'VAT_TU_TP'),
+          orderIds: [...acc.orderIds],
+        });
+      }
+    }
+    if (out.errors.length > 0) return out;
+
+    const resolver = new WorkshopWarehouseResolver(this.prisma);
+    const cells: PreviewCellInput[] = [];
+    for (const inputKey of [...neededByInput.keys()].sort()) {
+      const material = materialById.get(inputKey);
+      if (!material?.warehouse) continue; // chỉ xảy ra khi nhu cầu 0 (không báo lỗi)
+      cells.push({
+        warehouseId: (await resolver.resolveForPi(material.warehouse, piBigId)).id,
+        materialId: BigInt(inputKey),
+        spec: '',
+      });
+    }
+    const states = await loadPreviewCells(
+      { db: this.prisma, stockReservations: this.stockReservationsService },
+      ctx,
+      {
+        refType: StockReservationRefType.MATERIAL_YIELD_RECIPE_PURCHASE,
+        productionInvoiceId: piBigId,
+        cells,
+        sumAllSpecs: true,
+        floorOnHand: true,
+      },
+    );
+    for (const cell of cells) {
+      const acc = neededByInput.get(cell.materialId.toString())!;
+      const material = materialById.get(cell.materialId.toString())!;
+      const state = states.get(previewCellKey(cell))!;
+      const { consumeQty, buyQty } = nonSteelBuyQty({
+        required: acc.requiredInputQty,
+        available: state.available,
+        ownConsumedQty: state.ownConsumedQty,
+        inTransitQty: state.inTransitQty,
+        wastePct: material.purchaseWastePercentage?.toNumber() ?? 0,
+        purchaseRoundUp: material.purchaseRoundUp,
+        defaultRoundUp: true,
+      });
+      ctx.hold(cell.warehouseId, cell.materialId, '', consumeQty);
+      out.lines.push({
+        materialId: cell.materialId,
+        spec: null,
+        source: 'VAT_TU_TP',
+        warehouseId: cell.warehouseId,
+        needQty: acc.requiredInputQty,
+        availableQty: nonSteelUsableQty(state),
+        buyQty: previewNewBuyQty(ctx, cell.materialId, undefined, buyQty),
+        orderIds: [...acc.orderIds],
+        note: null,
+      });
+    }
+    return out;
+  }
+
+  /**
+   * XEM TRƯỚC (việc 1 gói màn Sếp), CHỈ ĐỌC: phần TỒN CHUNG (chốt, pat). `virtualOrders` = lệnh ảo của dòng chờ duyệt (lệnh thật đã
+   * duyệt nằm sẵn trong loadSharedPoolDemand). Dùng đúng sharedPoolInputNeed / sharedPoolShortfall của applySharedPool: "Mua thêm" =
+   * phần thiếu khi cộng nhu cầu của lệnh này (có trừ tồn khả dụng + hàng đang về) = số dòng tồn chung sẽ được cộng khi duyệt. Chỉ
+   * xét vật tư vào mà lệnh này có dùng. Tồn khả dụng cộng giữ chỗ ảo của nguồn piece / tiêu hao chạy trước (`ctx`). Vật tư vào nào
+   * chưa gắn kho thì cả nguồn thành lỗi (đường ghi huỷ cả lượt). Không khoá, không ghi.
+   */
+  async previewSharedPool(
+    piBigId: bigint,
+    virtualOrders: DemandOrder[],
+    ctx: PreviewContext,
+  ): Promise<NonSteelSourcePreview> {
+    const out: NonSteelSourcePreview = { lines: [], errors: [] };
+    if (virtualOrders.length === 0) return out;
+    const recipes = await loadSharedPoolRecipes(this.prisma);
+    if (recipes.length === 0) return out;
+    const resolver = new WorkshopWarehouseResolver(this.prisma);
+    const workshopId =
+      (await resolver.workshopIdOfPi(piBigId)) ?? (await rootWorkshopId(this.prisma));
+    if (workshopId == null) return out;
+
+    const outputIds = recipes.map((r) => r.outputMaterialId);
+    const bomRevisionIds = [...new Set(virtualOrders.map((o) => o.bomRevisionId))];
+    const [lines, bomPieces] = await Promise.all([
+      this.prisma.pieceMaterialItem.findMany({
+        where: { bomRevisionId: { in: bomRevisionIds }, materialId: { in: outputIds } },
+        select: { bomRevisionId: true, pieceId: true, materialId: true, qtyPerPiece: true },
+      }),
+      this.prisma.bomPiece.findMany({
+        where: { bomRevisionId: { in: bomRevisionIds } },
+        select: { bomRevisionId: true, pieceId: true, qtyPerUnit: true },
+      }),
+    ]);
+    const virtualByOutput = virtualSharedPoolRemainingByOutput(virtualOrders, lines, bomPieces);
+    if (virtualByOutput.size === 0) return out;
+
+    const inputIds = [
+      ...new Set(
+        recipes
+          .filter((r) => virtualByOutput.has(r.outputMaterialId.toString()))
+          .map((r) => r.inputMaterialId),
+      ),
+    ].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+    const materials = await this.prisma.material.findMany({
+      where: { id: { in: inputIds } },
+      select: { id: true, code: true, warehouseId: true },
+    });
+    const materialOf = new Map(materials.map((m) => [m.id.toString(), m]));
+    const orderIdsOf = (inputId: bigint): string[] => {
+      const outputsOfInput = recipes
+        .filter((r) => r.inputMaterialId === inputId)
+        .map((r) => r.outputMaterialId);
+      return virtualOrders
+        .filter((o) =>
+          lines.some(
+            (l) => l.bomRevisionId === o.bomRevisionId && outputsOfInput.includes(l.materialId),
+          ),
+        )
+        .map((o) => o.id.toString());
+    };
+    for (const inputId of inputIds) {
+      const material = materialOf.get(inputId.toString());
+      if (material?.warehouseId == null) {
+        out.errors.push({
+          source: 'TON_CHUNG',
+          message: missingWarehousePreviewMessage(material?.code, 'TON_CHUNG'),
+          orderIds: orderIdsOf(inputId),
+        });
+      }
+    }
+    if (out.errors.length > 0) return out;
+
+    const demand = await loadSharedPoolDemand(this.prisma, {
+      workshopIds: [workshopId],
+      outputMaterialIds: outputIds,
+    });
+    const demandByOutput = new Map<string, number>();
+    for (const d of demand) {
+      const key = d.outputMaterialId.toString();
+      demandByOutput.set(key, (demandByOutput.get(key) ?? 0) + d.remaining);
+    }
+    for (const [key, qty] of virtualByOutput) {
+      demandByOutput.set(key, (demandByOutput.get(key) ?? 0) + qty);
+    }
+
+    for (const inputId of inputIds) {
+      const perRecipe: SharedRecipeNeed[] = [];
+      for (const recipe of recipes.filter((r) => r.inputMaterialId === inputId)) {
+        const outputWarehouseId = await sharedPoolWarehouseId(
+          this.prisma,
+          recipe.outputMaterialId,
+          workshopId,
+        );
+        perRecipe.push({
+          outputNeed: demandByOutput.get(recipe.outputMaterialId.toString()) ?? 0,
+          outputStock: await sharedPoolStockQty(
+            this.prisma,
+            outputWarehouseId,
+            recipe.outputMaterialId,
+          ),
+          piecesPerBar: recipe.piecesPerBar,
+        });
+      }
+      const need = sharedPoolInputNeed(perRecipe);
+      const wh = await sharedPoolWarehouse(this.prisma, inputId, workshopId);
+      // sharedPoolInputAvailable kẹp về 0 (tồn trừ MỌI giữ chỗ ở kho); cộng phần giữ chỗ ảo / phần co của các nguồn chạy trước.
+      const availableDb = await sharedPoolInputAvailable(this.prisma, wh.id, inputId);
+      const available = Math.max(0, availableDb - ctx.reservedDelta(wh.id, inputId));
+      const openItems = await loadSharedPoolOpenItems(this.prisma, {
+        materialId: inputId,
+        warehouse: wh,
+      });
+      const incoming = sharedPoolIncomingQty(openItems);
+      const shortfall = sharedPoolShortfall({ need, available, incoming });
+      out.lines.push({
+        materialId: inputId,
+        spec: null,
+        source: 'TON_CHUNG',
+        warehouseId: wh.id,
+        needQty: need,
+        availableQty: available + incoming,
+        buyQty: Math.max(0, shortfall),
+        orderIds: orderIdsOf(inputId),
+        note: 'Cần / Có thể dùng là số của cả xưởng (chốt / pat tồn chung)',
+      });
+    }
+    return out;
   }
 }

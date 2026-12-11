@@ -2,6 +2,7 @@ import {
   BadRequestException,
   Body,
   Controller,
+  ForbiddenException,
   Get,
   Param,
   Patch,
@@ -254,6 +255,24 @@ export class ProductionInvoicesController {
     @CurrentUser('id') userId: string,
   ) {
     return this.productionInvoicesService.changeWorkshop(id, dto.workshopId, dto.reason, userId);
+  }
+
+  /**
+   * Việc 1 gói màn Sếp: vật tư ngoài sắt phải mua thêm NẾU duyệt lệnh này (chỉ đọc, không khoá, cache 60 s). Chỉ Giám đốc + Admin.
+   * Id không phải số -> 400 "Mã lệnh không hợp lệ" (câu lỗi không nêu id DB).
+   */
+  @Get(':id/approval-preview')
+  @RequirePermissions(VIEW)
+  getApprovalPreview(@Param('id') id: string, @CurrentUser() user: AuthenticatedUser) {
+    // Câu 403 riêng của màn Giám đốc (RoleGuard chung ghi tên vai tiếng Anh) - nên kiểm vai tại đây.
+    const roles = user?.roles ?? [];
+    if (!roles.includes(BUSINESS_ROLES.BOSS) && !roles.includes(DEFAULT_ROLES.ADMIN)) {
+      throw new ForbiddenException('Chỉ Giám đốc hoặc Admin xem được phần này');
+    }
+    if (!/^\d{1,19}$/.test(id) || BigInt(id) > 9223372036854775807n) {
+      throw new BadRequestException('Mã lệnh không hợp lệ');
+    }
+    return this.productionInvoicesService.getApprovalPreview(BigInt(id));
   }
 
   /** Phần A: danh sách lệnh đang cần kiểm lại phương án cắt (đổi xưởng sau khi phương án đã duyệt). 2 segment để không bị ':id' nuốt. */

@@ -67,6 +67,9 @@ describe('NotificationsService', () => {
       findUnique: jest.Mock;
     };
     $transaction?: jest.Mock;
+    $executeRaw: jest.Mock;
+    // findBossDigestRecipientIds (loại có cờ bossDigest) - mặc định không có Giám đốc nhận tin sáng.
+    user: { findMany: jest.Mock };
     auditLog: { create: jest.Mock };
     notificationRecipient: {
       createMany: jest.Mock;
@@ -117,6 +120,8 @@ describe('NotificationsService', () => {
 
   beforeEach(() => {
     prisma = {
+      $executeRaw: jest.fn().mockResolvedValue(1),
+      user: { findMany: jest.fn().mockResolvedValue([]) },
       auditLog: { create: jest.fn() },
       notification: {
         create: jest.fn().mockResolvedValue(notification),
@@ -161,6 +166,122 @@ describe('NotificationsService', () => {
   });
 
   describe('emit', () => {
+    describe('loại "để biết" gom vào tin sáng Giám đốc (cờ bossDigest, 10/12/2026)', () => {
+      const wsParams = {
+        piCode: 'PI-7',
+        displayCode: 'MY-313',
+        fromWorkshop: 'Phú An',
+        toWorkshop: 'Mỹ Yến',
+        reason: 'lý do',
+        count: 2,
+      };
+
+      it('đúng 5 loại mang cờ bossDigest, loại chờ duyệt / CRITICAL thì không', () => {
+        const flagged = Object.entries(NOTIFICATION_TYPES)
+          .filter(([, d]) => (d as { bossDigest?: boolean }).bossDigest === true)
+          .map(([k]) => k)
+          .sort();
+        expect(flagged).toEqual([
+          'CUTTING_WASTE_DEFAULT_CHANGED',
+          'PI_WORKSHOP_CHANGED',
+          'PLAN_FILE_APPLIED',
+          'PURCHASE_DEMAND_DROPPED',
+          'STAGE_HANDOVER_OVERRIDE',
+        ]);
+        for (const [, d] of Object.entries(NOTIFICATION_TYPES)) {
+          if ((d as { bossDigest?: boolean }).bossDigest) expect(d.severity).not.toBe('CRITICAL');
+        }
+      });
+
+      it('bỏ Giám đốc nhận tin sáng khỏi tin lẻ, ghi hàng chờ, người nhận khác giữ nguyên', async () => {
+        prisma.user.findMany.mockResolvedValue([{ id: 'user-2' }]);
+
+        await service.emit('PI_WORKSHOP_CHANGED', { entityId: '7', params: wsParams });
+
+        expect(prisma.$executeRaw).toHaveBeenCalledTimes(1);
+        expect(prisma.notificationRecipient.createMany).toHaveBeenCalledWith({
+          data: [{ notificationId: notification.id, userId: 'user-1' }],
+        });
+      });
+
+      it('chỉ Giám đốc là người nhận (PLAN_FILE_APPLIED): vào hàng chờ, không tạo tin lẻ', async () => {
+        recipientResolver.resolve.mockResolvedValue(['boss-1']);
+        prisma.user.findMany.mockResolvedValue([{ id: 'boss-1' }]);
+
+        await service.emit('PLAN_FILE_APPLIED', {
+          entityId: 'f1',
+          params: { lenhCount: 1, skuCount: 2, late: [], actorName: 'A', fileName: 'x.xlsx' },
+        });
+
+        expect(prisma.$executeRaw).toHaveBeenCalledTimes(1);
+        expect(prisma.notification.create).not.toHaveBeenCalled();
+      });
+
+      it('BOSS có mfgRole (không thuộc tập tin sáng) vẫn nhận tin lẻ, không ghi hàng chờ', async () => {
+        prisma.user.findMany.mockResolvedValue([]);
+
+        await service.emit('PI_WORKSHOP_CHANGED', { entityId: '7', params: wsParams });
+
+        expect(prisma.$executeRaw).not.toHaveBeenCalled();
+        expect(prisma.notificationRecipient.createMany).toHaveBeenCalledWith({
+          data: [
+            { notificationId: notification.id, userId: 'user-1' },
+            { notificationId: notification.id, userId: 'user-2' },
+          ],
+        });
+      });
+
+      it('loại không có cờ (PI_SENT_TO_BOSS) không đụng hàng chờ', async () => {
+        prisma.user.findMany.mockResolvedValue([{ id: 'user-2' }]);
+
+        await service.emit('PI_SENT_TO_BOSS', {
+          entityId: '7',
+          params: { piCode: 'PI-7' },
+        });
+
+        expect(prisma.$executeRaw).not.toHaveBeenCalled();
+        expect(prisma.user.findMany).not.toHaveBeenCalled();
+      });
+
+      it('ghi hàng chờ lỗi (không tx): Giám đốc nhận tin lẻ như cũ + Admin nhận BOSS_DIGEST_QUEUE_FAILED', async () => {
+        prisma.user.findMany.mockResolvedValue([{ id: 'user-2' }]);
+        prisma.$executeRaw.mockRejectedValue(new Error('db down'));
+
+        await expect(
+          service.emit('PI_WORKSHOP_CHANGED', { entityId: '7', params: wsParams }),
+        ).resolves.toBeUndefined();
+
+        // tin báo Admin phát trước (trong bước ghi hàng chờ), rồi tin lẻ đủ cả user-2
+        const createCalls = prisma.notification.create.mock.calls as [
+          { data: { type: string; dedupeKey: string | null } },
+        ][];
+        const types = createCalls.map((c) => c[0].data.type);
+        expect(types).toEqual(['BOSS_DIGEST_QUEUE_FAILED', 'PI_WORKSHOP_CHANGED']);
+        const recipientCalls = prisma.notificationRecipient.createMany.mock.calls as [
+          { data: { userId: string }[] },
+        ][];
+        expect(recipientCalls[1][0].data.map((d) => d.userId)).toEqual(['user-1', 'user-2']);
+        expect(createCalls[0][0].data.dedupeKey).toMatch(
+          /^BOSS_DIGEST_QUEUE_FAILED:\d{4}-\d{2}-\d{2}$/,
+        );
+      });
+
+      it('ghi hàng chờ lỗi khi có tx: ném ra để hỏng transaction của nơi gọi', async () => {
+        prisma.user.findMany.mockResolvedValue([{ id: 'user-2' }]);
+        const tx = {
+          user: prisma.user,
+          $executeRaw: jest.fn().mockRejectedValue(new Error('tx lỗi')),
+          notification: prisma.notification,
+          notificationRecipient: prisma.notificationRecipient,
+        };
+
+        await expect(
+          service.emit('PI_WORKSHOP_CHANGED', { entityId: '7', params: wsParams, tx: tx as never }),
+        ).rejects.toThrow('tx lỗi');
+        expect(prisma.notification.create).not.toHaveBeenCalled();
+      });
+    });
+
     describe('QLSX theo xưởng (2026-11-12)', () => {
       const emitOnce = () =>
         service.emit('CUTTING_PROPOSAL_AUTO_APPROVED', {

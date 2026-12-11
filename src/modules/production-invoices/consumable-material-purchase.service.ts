@@ -1,11 +1,9 @@
 import { BadRequestException, Inject, Injectable, NotFoundException } from '@nestjs/common';
 import {
-  MfgStage,
   Prisma,
   PurchaseProposalSource,
   PurchaseProposalStatus,
   StockReservationRefType,
-  SteelSubGroup,
 } from '../../generated/prisma/client';
 import { lockBusinessKey } from '../../common/utils/advisory-lock.util';
 import { parseBigIntId } from '../../common/utils/parse-bigint-id.util';
@@ -19,7 +17,21 @@ import { NotificationsService } from '../notifications/notifications.service';
 import { StockReservationsService } from '../stock/stock-reservations.service';
 import { WorkshopWarehouseResolver } from '../stock/workshop-warehouse.util';
 import { ConsumableMaterialPurchaseResultDto } from './dto/consumable-material-purchase-result.dto';
-import { purchaseBuyQtyWithWaste } from '../../common/utils/purchase-waste.util';
+import {
+  DemandOrder,
+  NonSteelSourcePreview,
+  accumulateConsumableRequired,
+  loadConsumableDemandData,
+  missingWarehousePreviewMessage,
+  nonSteelBuyQty,
+  nonSteelUsableQty,
+  PreviewCellInput,
+  PreviewContext,
+  loadPreviewCells,
+  previewCellKey,
+  previewNewBuyQty,
+  toDemandOrder,
+} from './non-steel-demand.util';
 import { findOpenProposalForRecompute } from '../../common/utils/purchase-proposal-lock.util';
 import {
   PurchaseRecomputeEvent,
@@ -32,6 +44,8 @@ import {
 } from '../../common/utils/purchase-recompute.util';
 import { NOT_CANCELLED_ORDER } from '../../common/utils/cancelled-order.util';
 import { PURCHASE_TX_OPTIONS } from './purchase-tx-options';
+
+type MaterialWithWarehouse = Prisma.MaterialGetPayload<{ include: { warehouse: true } }>;
 
 /**
  * Tính nhu cầu mua "vật tư tiêu hao phẳng" cho 1 PI - gộp cả 3 nguồn định mức không có khái
@@ -74,96 +88,19 @@ export class ConsumableMaterialPurchaseService {
     }
     const bomRevisionIds = [...new Set(orders.map((o) => o.bomRevisionId))];
 
-    const [bomPieces, pieceMaterialItems, consumableBoms, accessoryItems] = await Promise.all([
-      this.prisma.bomPiece.findMany({ where: { bomRevisionId: { in: bomRevisionIds } } }),
-      this.prisma.pieceMaterialItem.findMany({
-        where: {
-          bomRevisionId: { in: bomRevisionIds },
-          // Loại trừ "vật tư thành phẩm" (vd chân nhôm, 2026-10-02) - vật tư này KHÔNG mua trực
-          // tiếp từ NCC, nó TỰ SẢN XUẤT trong nhà từ 1 nguyên liệu khác (MaterialYieldRecipe,
-          // piecesPerBar). Nhu cầu mua nguyên liệu ĐẦU VÀO của nó (vd thanh nhôm) đã được tính
-          // riêng ở MaterialYieldRecipePurchaseService - giữ dòng này ở đây sẽ tạo thêm 1 đề xuất
-          // SAI "mua thẳng chân nhôm" (không NCC nào bán) chồng lên đề xuất đúng, kế toán kép.
-          // 2026-10-05 (bug thật, test sống PI-2026-001): Dây/Đinh/Tán rút/Nút nhựa có
-          // steelSubGroup = NULL (không thuộc nhóm Sắt). Prisma `not` dịch thành `<> 'X'` - với NULL
-          // SQL ra UNKNOWN nên các dòng này bị LOẠI NHẦM, toàn bộ định mức theo piece biến mất khỏi
-          // đề xuất mua. Phải nói rõ "NULL cũng được giữ".
-          OR: [
-            { material: { steelSubGroup: null } },
-            { material: { steelSubGroup: { not: SteelSubGroup.FINISHED_COMPONENT } } },
-          ],
-        },
-      }),
-      this.prisma.consumableBom.findMany({
-        where: {
-          bomRevisionId: { in: bomRevisionIds },
-          stage: { in: [MfgStage.HAN, MfgStage.SON] },
-        },
-      }),
-      this.prisma.bomAccessoryItem.findMany({ where: { bomRevisionId: { in: bomRevisionIds } } }),
-    ]);
-    const pieceQtyByRevPiece = new Map<string, number>(
-      bomPieces.map((bp) => [`${bp.bomRevisionId}:${bp.pieceId}`, bp.qtyPerUnit]),
-    );
-
-    const requiredByMaterial = new Map<string, number>();
-    // Nhu cầu theo (vật tư, quy cách) - quy cách riêng theo SKU CHỈ có ở nệm (BomAccessoryItem.spec); khoá '' =
-    // không có quy cách riêng. Tồn kho/hao hụt vẫn tính theo TỔNG vật tư (requiredByMaterial), sau đó chia lại về
-    // từng quy cách để ra các dòng mua riêng.
-    const requiredBySpec = new Map<string, Map<string, number>>();
-    const addRequired = (materialId: bigint, qty: number, spec?: string | null) => {
-      const key = materialId.toString();
-      requiredByMaterial.set(key, (requiredByMaterial.get(key) ?? 0) + qty);
-      const bySpec = requiredBySpec.get(key) ?? new Map<string, number>();
-      const specKey = spec?.trim() ?? '';
-      bySpec.set(specKey, (bySpec.get(specKey) ?? 0) + qty);
-      requiredBySpec.set(key, bySpec);
-    };
-
-    // Kho QLSX chọn cho PI đó, chụp lại theo TỪNG vật tư chạm tới - dùng SAU khi biết kho mặc
-    // định của vật tư (materialById, xem dưới) để quyết định có ghi đè hay không. Không quyết
-    // định được ngay tại đây (materialById chưa có).
-    const chosenWarehouseByMaterial = new Map<string, string>();
-    const trackChosenWarehouse = (materialId: bigint, order: (typeof orders)[number]) => {
-      if (order.productionInvoiceItem.warehouseCode) {
-        chosenWarehouseByMaterial.set(
-          materialId.toString(),
-          order.productionInvoiceItem.warehouseCode,
-        );
-      }
-    };
+    const demandOrders = orders.map(toDemandOrder);
+    const demandData = await loadConsumableDemandData(this.prisma, bomRevisionIds);
 
     // Loại dây/nệm đã tick trong định mức mà MỖI lệnh không chọn - dòng của chúng KHÔNG được tính
     // (nếu không, mảnh có 2 dòng dây sẽ mua cả 2 loại). Tính theo từng lệnh nên 2 lệnh cùng SKU khác
     // dây trong cùng 1 PI vẫn cộng đúng từng loại (xem bom-option.util.ts).
     const excludedByOrder = await loadBomOptionExclusions(this.prisma, orders);
 
-    for (const order of orders) {
-      const excluded = excludedByOrder.get(order.id.toString()) ?? new Set<string>();
-      // Dây/Đinh/Tán rút/Nút nhựa - PHẢI nhân thêm BomPiece.qtyPerUnit (SL mảnh/SKU) vì định mức
-      // này gắn theo TỪNG PIECE, khác ConsumableBom/BomAccessoryItem phẳng theo cả lệnh.
-      for (const pmi of pieceMaterialItems) {
-        if (pmi.bomRevisionId !== order.bomRevisionId) continue;
-        if (excluded.has(pmi.materialId.toString())) continue;
-        const pieceQty = pieceQtyByRevPiece.get(`${order.bomRevisionId}:${pmi.pieceId}`);
-        if (!pieceQty) continue; // piece không thuộc BOM của order này - bỏ qua, không throw
-        addRequired(pmi.materialId, pieceQty * order.quantity * pmi.qtyPerPiece.toNumber());
-        trackChosenWarehouse(pmi.materialId, order);
-      }
-      // Sơn (ConsumableBom, HAN/SON) - phẳng, không qua piece.
-      for (const cb of consumableBoms) {
-        if (cb.bomRevisionId !== order.bomRevisionId) continue;
-        addRequired(cb.materialId, cb.qtyPerUnit.toNumber() * order.quantity);
-        trackChosenWarehouse(cb.materialId, order);
-      }
-      // Phụ kiện/Bao bì (BomAccessoryItem) - phẳng, không qua piece.
-      for (const item of accessoryItems) {
-        if (item.bomRevisionId !== order.bomRevisionId) continue;
-        if (excluded.has(item.materialId.toString())) continue;
-        addRequired(item.materialId, item.qtyPerUnit.toNumber() * order.quantity, item.spec);
-        trackChosenWarehouse(item.materialId, order);
-      }
-    }
+    // Nhu cầu theo vật tư và theo (vật tư, quy cách), kho QLSX chọn: phần ĐỌC SỐ dùng chung với xem trước (non-steel-demand.util.ts).
+    // Quy cách riêng theo SKU CHỈ có ở nệm (BomAccessoryItem.spec); tồn kho/hao hụt vẫn tính theo TỔNG vật tư, sau đó chia lại về
+    // từng quy cách để ra các dòng mua riêng. Kho QLSX chọn dùng SAU khi biết kho mặc định của vật tư (materialById, xem dưới).
+    const { requiredByMaterial, requiredBySpec, chosenWarehouseByMaterial } =
+      accumulateConsumableRequired(demandOrders, demandData, excludedByOrder);
     if (requiredByMaterial.size === 0) {
       return [];
     }
@@ -183,51 +120,13 @@ export class ConsumableMaterialPurchaseService {
       }
     }
 
-    // Kho nhận GHI ĐÈ (2026-09-04, xác nhận lại nghiệp vụ với user sau khi phát hiện qua test
-    // sống): CHỈ áp dụng cho vật tư mà kho MẶC ĐỊNH của nó (Material.warehouseId) đã sẵn thuộc họ
-    // "thanh-pham" (vd Bì zipper/Nhãn/Bao nylon - xem Admin > Vật tư, nhiều dòng gán sẵn "Kho
-    // thành phẩm" gốc) - đổi sang ĐÚNG instance QLSX đã chọn cho PI này (vd "Kho thành phẩm 2")
-    // thay vì luôn rơi về kho gốc cứng. KHÔNG áp dụng cho vật tư mặc định về vat-tu-tp/phoi-son-han
-    // (vd Nút vặn/Dây/Đinh/Sắt) - nhóm này BẮT BUỘC phải nằm ở kho trung chuyển để bước Đóng gói
-    // (PackagingIssuesService, do thủ kho vat-tu-tp thao tác) lấy ra kết hợp với mảnh - ghi đè
-    // nhóm này sẽ khiến Đóng gói không tìm thấy vật tư (đã test sống, tồn kho khả dụng báo 0/thiếu
-    // dù hàng đã về công ty, chỉ là về sai kho không ai lấy ra được).
-    const receiveWarehouseByMaterial = new Map<string, string>();
-    for (const [materialIdStr, chosenWarehouseCode] of chosenWarehouseByMaterial) {
-      const material = materialById.get(materialIdStr);
-      if (material?.warehouse && warehouseFamilyOf(material.warehouse.code) === 'thanh-pham') {
-        receiveWarehouseByMaterial.set(materialIdStr, chosenWarehouseCode);
-      }
-    }
-    // Đợt 7 (chia 9 kho): vật tư Hàn (dây hàn, CO2, tán rút...) của lệnh xưởng Phước An tồn/giữ chỗ/nhập ở kho Hàn Phước
-    // An - kho thật khác kho mặc định thì cũng ghi vào receiveWarehouseCode.
-    const realWarehouseByMaterial = new Map<string, { id: bigint; code: string }>();
-    const resolver = new WorkshopWarehouseResolver(this.prisma);
-    // 13/11/2026: vật tư đóng gói nhận về kho thành phẩm QLSX chọn (receiveWarehouseCode ở trên) thì tồn + giữ chỗ cũng
-    // phải đọc ở ĐÚNG kho đó - trước đây vẫn đọc kho thành phẩm mặc định nên hàng dư đã về "Kho thành phẩm 2" không được
-    // trừ ở lần tính sau (mua lặp).
-    const chosenTpCodes = [...new Set(receiveWarehouseByMaterial.values())];
-    const chosenTpByCode = new Map(
-      (
-        await this.prisma.warehouse.findMany({
-          where: { code: { in: chosenTpCodes } },
-          select: { id: true, code: true },
-        })
-      ).map((w) => [w.code, w]),
-    );
-    for (const materialIdStr of requiredByMaterial.keys()) {
-      const material = materialById.get(materialIdStr)!;
-      const chosenTp = chosenTpByCode.get(receiveWarehouseByMaterial.get(materialIdStr) ?? '');
-      if (chosenTp) {
-        realWarehouseByMaterial.set(materialIdStr, { id: chosenTp.id, code: chosenTp.code });
-        continue;
-      }
-      const real = await resolver.resolveForPi(material.warehouse!, piBigId);
-      realWarehouseByMaterial.set(materialIdStr, { id: real.id, code: real.code });
-      if (real.id !== material.warehouse!.id && !receiveWarehouseByMaterial.has(materialIdStr)) {
-        receiveWarehouseByMaterial.set(materialIdStr, real.code);
-      }
-    }
+    const { realWarehouseByMaterial, receiveWarehouseByMaterial } =
+      await this.resolveRealWarehouses(
+        piBigId,
+        requiredByMaterial,
+        chosenWarehouseByMaterial,
+        materialById,
+      );
 
     // Gộp CẢ PI vào 1 PurchaseProposal duy nhất, bất kể vật tư thuộc kho nào - quyết định nghiệp
     // vụ 2026-08-24 ("Khác kho vẫn gộp chung luôn, Thống nhất là theo 1 PI"): trước đây mỗi vật tư
@@ -319,31 +218,32 @@ export class ConsumableMaterialPurchaseService {
             specKey,
           );
           // Phần đã xuất cho PI này (ownConsumedQty) và hàng của PI còn ở kho Phôi/Hàn xưởng cũ sẽ chuyển sang (inTransitQty,
-          // rà soát 14/11 CK2) đã đáp ứng 1 phần nhu cầu - chỉ còn giữ chỗ / mua cho phần còn lại.
-          const consumeQty = Math.min(
-            Math.max(0, required - own.ownConsumedQty - own.inTransitQty),
-            available,
-          );
+          // rà soát 14/11 CK2) đã đáp ứng 1 phần nhu cầu - chỉ còn giữ chỗ / mua cho phần còn lại (consumeQty, xem nonSteelBuyQty).
           // % hao hụt khi mua (Material.purchaseWastePercentage, vd bao bì rách/lỗi lúc vận chuyển).
           // 2026-11-04 (V3-3): đệm trên TOÀN BỘ nhu cầu rồi mới trừ tồn khả dụng, xem
           // purchaseBuyQtyWithWaste. KHÔNG đụng required/consumeQty/reserveOrAdjust (giữ chỗ tồn kho
           // tính theo nhu cầu THẬT). null/0 -> buyQty = nhu cầu − tồn như trước.
-          const wastePct = material.purchaseWastePercentage?.toNumber() ?? 0;
-          const buyQtyRaw = purchaseBuyQtyWithWaste(
-            required,
-            available + own.ownConsumedQty + own.inTransitQty,
-            wastePct,
-          );
           // 2026-10-10: mặc định luồng này GIỮ thập phân (vd kg sơn/dây) - CHỈ ceil lên nguyên khi
           // Admin chủ động ép qua Material.purchaseRoundUp=true (vd Đinh/Vis/Nút - không mua được
           // số lẻ). Tri-state: null/false đều giữ thập phân, chỉ true mới ceil - xem schema.prisma.
+          // Công thức nằm ở nonSteelBuyQty (dùng chung với đường xem trước của màn duyệt lệnh).
+          const wastePct = material.purchaseWastePercentage?.toNumber() ?? 0;
+          const { consumeQty, buyQty } = nonSteelBuyQty({
+            required,
+            available,
+            ownConsumedQty: own.ownConsumedQty,
+            inTransitQty: own.inTransitQty,
+            wastePct,
+            purchaseRoundUp: material.purchaseRoundUp,
+            defaultRoundUp: false,
+          });
           computed.push({
             materialId,
             materialIdStr,
             spec: specKey || null,
             required,
             actualStock,
-            buyQty: material.purchaseRoundUp === true ? Math.ceil(buyQtyRaw) : buyQtyRaw,
+            buyQty,
             appliedWastePct: wastePct,
             warehouseCode: realWarehouseByMaterial.get(materialIdStr)!.code,
             receiveWarehouseCode: receiveWarehouseByMaterial.get(materialIdStr) ?? null,
@@ -505,5 +405,175 @@ export class ConsumableMaterialPurchaseService {
     }
 
     return results;
+  }
+
+  /**
+   * Kho thật + kho nhận của từng vật tư cho PI (tách ra từ computeAndUpsertProposals để đường xem trước dùng đúng cùng luật kho,
+   * không đổi hành vi). Chỉ ĐỌC kho / vật tư, không khoá.
+   */
+  private async resolveRealWarehouses(
+    piBigId: bigint,
+    requiredByMaterial: Map<string, number>,
+    chosenWarehouseByMaterial: Map<string, string>,
+    materialById: Map<string, MaterialWithWarehouse>,
+  ): Promise<{
+    realWarehouseByMaterial: Map<string, { id: bigint; code: string }>;
+    receiveWarehouseByMaterial: Map<string, string>;
+  }> {
+    // Kho nhận GHI ĐÈ (2026-09-04, xác nhận lại nghiệp vụ với user sau khi phát hiện qua test
+    // sống): CHỈ áp dụng cho vật tư mà kho MẶC ĐỊNH của nó (Material.warehouseId) đã sẵn thuộc họ
+    // "thanh-pham" (vd Bì zipper/Nhãn/Bao nylon - xem Admin > Vật tư, nhiều dòng gán sẵn "Kho
+    // thành phẩm" gốc) - đổi sang ĐÚNG instance QLSX đã chọn cho PI này (vd "Kho thành phẩm 2")
+    // thay vì luôn rơi về kho gốc cứng. KHÔNG áp dụng cho vật tư mặc định về vat-tu-tp/phoi-son-han
+    // (vd Nút vặn/Dây/Đinh/Sắt) - nhóm này BẮT BUỘC phải nằm ở kho trung chuyển để bước Đóng gói
+    // (PackagingIssuesService, do thủ kho vat-tu-tp thao tác) lấy ra kết hợp với mảnh - ghi đè
+    // nhóm này sẽ khiến Đóng gói không tìm thấy vật tư (đã test sống, tồn kho khả dụng báo 0/thiếu
+    // dù hàng đã về công ty, chỉ là về sai kho không ai lấy ra được).
+    const receiveWarehouseByMaterial = new Map<string, string>();
+    for (const [materialIdStr, chosenWarehouseCode] of chosenWarehouseByMaterial) {
+      const material = materialById.get(materialIdStr);
+      if (material?.warehouse && warehouseFamilyOf(material.warehouse.code) === 'thanh-pham') {
+        receiveWarehouseByMaterial.set(materialIdStr, chosenWarehouseCode);
+      }
+    }
+    // Đợt 7 (chia 9 kho): vật tư Hàn (dây hàn, CO2, tán rút...) của lệnh xưởng Phước An tồn/giữ chỗ/nhập ở kho Hàn Phước
+    // An - kho thật khác kho mặc định thì cũng ghi vào receiveWarehouseCode.
+    const realWarehouseByMaterial = new Map<string, { id: bigint; code: string }>();
+    const resolver = new WorkshopWarehouseResolver(this.prisma);
+    // 13/11/2026: vật tư đóng gói nhận về kho thành phẩm QLSX chọn (receiveWarehouseCode ở trên) thì tồn + giữ chỗ cũng
+    // phải đọc ở ĐÚNG kho đó - trước đây vẫn đọc kho thành phẩm mặc định nên hàng dư đã về "Kho thành phẩm 2" không được
+    // trừ ở lần tính sau (mua lặp).
+    const chosenTpCodes = [...new Set(receiveWarehouseByMaterial.values())];
+    const chosenTpByCode = new Map(
+      (
+        await this.prisma.warehouse.findMany({
+          where: { code: { in: chosenTpCodes } },
+          select: { id: true, code: true },
+        })
+      ).map((w) => [w.code, w]),
+    );
+    for (const materialIdStr of requiredByMaterial.keys()) {
+      const material = materialById.get(materialIdStr)!;
+      const chosenTp = chosenTpByCode.get(receiveWarehouseByMaterial.get(materialIdStr) ?? '');
+      if (chosenTp) {
+        realWarehouseByMaterial.set(materialIdStr, { id: chosenTp.id, code: chosenTp.code });
+        continue;
+      }
+      const real = await resolver.resolveForPi(material.warehouse!, piBigId);
+      realWarehouseByMaterial.set(materialIdStr, { id: real.id, code: real.code });
+      if (real.id !== material.warehouse!.id && !receiveWarehouseByMaterial.has(materialIdStr)) {
+        receiveWarehouseByMaterial.set(materialIdStr, real.code);
+      }
+    }
+    return { realWarehouseByMaterial, receiveWarehouseByMaterial };
+  }
+
+  /**
+   * XEM TRƯỚC (việc 1 gói màn Sếp), CHỈ ĐỌC: nếu `orders` (lệnh thật + lệnh ảo của dòng chờ Giám đốc duyệt) được tính thì dòng mua
+   * của nguồn tiêu hao sẽ ra sao. Cùng hàm đọc số với computeAndUpsertProposals (accumulateConsumableRequired, resolveRealWarehouses,
+   * nonSteelBuyQty, planPurchaseRecompute qua previewNewBuyQty) nhưng KHÔNG khoá (không lockBusinessKey, không FOR UPDATE, không
+   * co / ghi giữ chỗ, không ghi bảng nào). `ctx` dồn giữ chỗ ảo giữa các nguồn (đường ghi: piece -> tiêu hao -> công thức).
+   * Vật tư chưa gắn kho -> cả nguồn thành lỗi (đường ghi cũng ném cho cả nguồn), không ném ra ngoài.
+   */
+  async previewDemand(
+    piBigId: bigint,
+    orders: DemandOrder[],
+    ctx: PreviewContext,
+  ): Promise<NonSteelSourcePreview> {
+    const out: NonSteelSourcePreview = { lines: [], errors: [] };
+    if (orders.length === 0) return out;
+    const bomRevisionIds = [...new Set(orders.map((o) => o.bomRevisionId))];
+    const demandData = await loadConsumableDemandData(this.prisma, bomRevisionIds);
+    const excludedByOrder = await loadBomOptionExclusions(this.prisma, orders);
+    const { requiredByMaterial, requiredBySpec, chosenWarehouseByMaterial, orderIdsByMaterial } =
+      accumulateConsumableRequired(orders, demandData, excludedByOrder);
+    if (requiredByMaterial.size === 0) return out;
+
+    const materialIds = [...requiredByMaterial.keys()].map((id) => BigInt(id));
+    const materialRows = await this.prisma.material.findMany({
+      where: { id: { in: materialIds } },
+      include: { warehouse: true },
+    });
+    const materialById = new Map(materialRows.map((m) => [m.id.toString(), m]));
+    for (const materialIdStr of requiredByMaterial.keys()) {
+      const material = materialById.get(materialIdStr);
+      if (!material?.warehouse) {
+        out.errors.push({
+          source: 'TIEU_HAO',
+          message: missingWarehousePreviewMessage(material?.code, 'TIEU_HAO'),
+          orderIds: [...(orderIdsByMaterial.get(materialIdStr) ?? [])],
+        });
+      }
+    }
+    if (out.errors.length > 0) return out;
+
+    const { realWarehouseByMaterial } = await this.resolveRealWarehouses(
+      piBigId,
+      requiredByMaterial,
+      chosenWarehouseByMaterial,
+      materialById,
+    );
+    const orderedMaterialIds = [...materialIds].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+    const entries: {
+      materialId: bigint;
+      specKey: string;
+      required: number;
+      cell: PreviewCellInput;
+    }[] = [];
+    for (const materialId of orderedMaterialIds) {
+      const materialIdStr = materialId.toString();
+      const warehouseId = realWarehouseByMaterial.get(materialIdStr)!.id;
+      const specEntries = [
+        ...(
+          requiredBySpec.get(materialIdStr) ??
+          new Map([['', requiredByMaterial.get(materialIdStr)!]])
+        ).entries(),
+      ].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+      for (const [specKey, required] of specEntries) {
+        entries.push({
+          materialId,
+          specKey,
+          required,
+          cell: { warehouseId, materialId, spec: specKey },
+        });
+      }
+    }
+    const states = await loadPreviewCells(
+      { db: this.prisma, stockReservations: this.stockReservationsService },
+      ctx,
+      {
+        refType: StockReservationRefType.CONSUMABLE_MATERIAL_PURCHASE,
+        productionInvoiceId: piBigId,
+        cells: entries.map((e) => e.cell),
+        sumAllSpecs: false,
+        floorOnHand: false,
+      },
+    );
+    for (const e of entries) {
+      const state = states.get(previewCellKey(e.cell))!;
+      const material = materialById.get(e.materialId.toString())!;
+      const { consumeQty, buyQty } = nonSteelBuyQty({
+        required: e.required,
+        available: state.available,
+        ownConsumedQty: state.ownConsumedQty,
+        inTransitQty: state.inTransitQty,
+        wastePct: material.purchaseWastePercentage?.toNumber() ?? 0,
+        purchaseRoundUp: material.purchaseRoundUp,
+        defaultRoundUp: false,
+      });
+      ctx.hold(e.cell.warehouseId, e.materialId, e.specKey, consumeQty);
+      out.lines.push({
+        materialId: e.materialId,
+        spec: e.specKey || null,
+        source: 'TIEU_HAO',
+        warehouseId: e.cell.warehouseId,
+        needQty: e.required,
+        availableQty: nonSteelUsableQty(state),
+        buyQty: previewNewBuyQty(ctx, e.materialId, e.specKey, buyQty),
+        orderIds: [...(orderIdsByMaterial.get(e.materialId.toString()) ?? [])],
+        note: null,
+      });
+    }
+    return out;
   }
 }

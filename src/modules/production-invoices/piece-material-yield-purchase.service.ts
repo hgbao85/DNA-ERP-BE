@@ -16,7 +16,21 @@ import { ProductionBatchesService } from '../production-batches/production-batch
 import { StockReservationsService } from '../stock/stock-reservations.service';
 import { WorkshopWarehouseResolver } from '../stock/workshop-warehouse.util';
 import { PieceMaterialYieldPurchaseResultDto } from './dto/piece-material-yield-purchase-result.dto';
-import { purchaseBuyQtyWithWaste } from '../../common/utils/purchase-waste.util';
+import {
+  DemandOrder,
+  NonSteelSourcePreview,
+  accumulatePieceBarsNeeded,
+  groupPieceRequiredByRevision,
+  missingWarehousePreviewMessage,
+  nonSteelBuyQty,
+  nonSteelUsableQty,
+  PreviewCellInput,
+  PreviewContext,
+  loadPreviewCells,
+  previewCellKey,
+  previewNewBuyQty,
+  toDemandOrder,
+} from './non-steel-demand.util';
 import { findOpenProposalForRecompute } from '../../common/utils/purchase-proposal-lock.util';
 import {
   PurchaseRecomputeEvent,
@@ -71,109 +85,31 @@ export class PieceMaterialYieldPurchaseService {
     if (orders.length === 0) {
       return [];
     }
+    const demandOrders = orders.map(toDemandOrder);
     const bomRevisionIds = [...new Set(orders.map((o) => o.bomRevisionId))];
 
-    const [bomPieces, yields] = await Promise.all([
-      // Không lọc needsHan - piece nào không có PieceMaterialYield sẽ tự bị bỏ qua bên dưới
-      // (`if (!yieldRows.length) continue`), không cần lọc trước ở đây.
-      this.prisma.bomPiece.findMany({
-        where: { bomRevisionId: { in: bomRevisionIds } },
-      }),
-      this.prisma.pieceMaterialYield.findMany({
-        where: { bomRevisionId: { in: bomRevisionIds } },
-        include: { material: { include: { warehouse: true } } },
-      }),
-    ]);
-    // 2026-10-03: 1 piece giờ có thể có NHIỀU dòng Tự tính (vd Pat vừa Tấm sắt la vừa Sắt phi) -
-    // gộp theo mảng thay vì 1 dòng duy nhất (trước đây @@unique(bomRevisionId,pieceId) đảm bảo tối
-    // đa 1 dòng, nay đã bỏ ràng buộc đó, @@unique thêm materialId).
-    const yieldsByRevisionPiece = new Map<string, typeof yields>();
-    for (const y of yields) {
-      const key = `${y.bomRevisionId}:${y.pieceId}`;
-      const arr = yieldsByRevisionPiece.get(key);
-      if (arr) arr.push(y);
-      else yieldsByRevisionPiece.set(key, [y]);
-    }
+    const { bomPieces, yields, yieldsByRevisionPiece } = await this.loadYieldData(bomRevisionIds);
 
-    // Gộp required theo (bản định mức, mảnh) across mọi order/SKU của PI (mỗi order tự tra bomPiece của đúng bomRevisionId nó
-    // ghim). L7 (danh sách lỗi 16/11, 18/11): trước đây gộp theo MẢNH rồi lấy định mức của bản định mức "gặp cuối" trong bomPieces -
-    // PI có 2 lệnh ghim 2 bản khác nhau cùng mảnh thì phần của lệnh kia quy sai số cây (bản cuối không khai định mức mảnh đó thì
-    // bỏ hẳn mảnh). Nay mỗi (bản, mảnh) tra định mức của CHÍNH bản đó.
-    const requiredByRevisionPiece = new Map<
-      string,
-      { revisionId: bigint; pieceKey: string; required: number }
-    >();
-    for (const order of orders) {
-      for (const bp of bomPieces) {
-        if (bp.bomRevisionId !== order.bomRevisionId) continue;
-        const pieceKey = bp.pieceId.toString();
-        const key = `${bp.bomRevisionId}:${pieceKey}`;
-        const cur = requiredByRevisionPiece.get(key) ?? {
-          revisionId: bp.bomRevisionId,
-          pieceKey,
-          required: 0,
-        };
-        cur.required += bp.qtyPerUnit * order.quantity;
-        requiredByRevisionPiece.set(key, cur);
-      }
-    }
-    if (requiredByRevisionPiece.size === 0) {
+    // Gộp required theo (bản định mức, mảnh) qua mọi order/SKU của PI rồi tính số cây / tấm cần: phần ĐỌC SỐ dùng chung với đường
+    // xem trước của màn duyệt lệnh (non-steel-demand.util.ts). L7 (danh sách lỗi 16/11, 18/11): mỗi (bản, mảnh) tra định mức của
+    // CHÍNH bản đó.
+    const groups = groupPieceRequiredByRevision(demandOrders, bomPieces);
+    if (groups.length === 0) {
       return [];
     }
 
-    const pieceIds = [...new Set([...requiredByRevisionPiece.values()].map((g) => g.pieceKey))].map(
-      (k) => BigInt(k),
-    );
+    const pieceIds = [...new Set(groups.map((g) => g.pieceKey))].map((k) => BigInt(k));
     const onHandPool = await this.productionBatchesService.getReadyPoolQty(pieceIds);
     // Mảnh đã có (pool theo MẢNH, không theo bản định mức) chia lần lượt cho từng nhóm (bản, mảnh) theo thứ tự id bản - không đếm
     // 1 mảnh có sẵn 2 lần khi mảnh đó có ở 2 bản.
-    const onHandLeft = new Map(
-      pieceIds.map((id) => [id.toString(), onHandPool.get(id.toString()) ?? 0]),
-    );
-    const groups = [...requiredByRevisionPiece.values()].sort((a, b) =>
-      a.revisionId < b.revisionId ? -1 : a.revisionId > b.revisionId ? 1 : 0,
-    );
-
     const results: PieceMaterialYieldPurchaseResultDto[] = [];
     // Gộp theo materialId - nhiều piece có thể dùng chung 1 material (dù hiện luôn 1-1
     // piece↔material, khác material có thể phục vụ nhiều piece khác nhau).
-    const barsNeededByMaterial = new Map<
-      string,
-      { bars: number; requiredPieces: number; onHandPieces: number; piecesPerBar: number }
-    >();
-    for (const { revisionId, pieceKey, required } of groups) {
-      const yieldRows = yieldsByRevisionPiece.get(`${revisionId}:${pieceKey}`);
-      if (!yieldRows?.length) continue; // Piece chưa khai định mức nguyên liệu - bỏ qua, không chặn PI.
-
-      const left = onHandLeft.get(pieceKey) ?? 0;
-      const onHand = Math.min(left, required);
-      onHandLeft.set(pieceKey, left - onHand);
-      const net = Math.max(0, required - onHand);
-      // net (piece/mảnh còn thiếu) áp dụng ĐẦY ĐỦ cho TỪNG dòng Tự tính của piece này - 1 piece có
-      // 2 material Tự tính (vd Pat vừa cần Tấm sắt la vừa cần Sắt phi) nghĩa là CẢ HAI đều cần đủ
-      // số lượng net đó, không chia đôi ra.
-      for (const yieldRow of yieldRows) {
-        // net (piece/mảnh còn thiếu) -> quy ra số miếng vật tư thành phẩm cần cắt (qtyPerPiece: số
-        // miếng lắp vào 1 mảnh, vd 1 "pat" gồm 3 miếng sắt lá - KHÔNG liên quan piecesPerBar, đó là
-        // tỷ lệ cắt để Mua hàng biết cần bao nhiêu cây/tấm). PHẢI nhân trước khi chia cho
-        // piecesPerBar - nhân sau khi chia (hoặc nhân vào `required`/`onHand` riêng rẽ trước khi trừ)
-        // làm lệch đơn vị giữa required (piece) và onHand (piece), ra kết quả sai.
-        const neededPieceMaterials = net * (yieldRow.qtyPerPiece ?? 1);
-        const bars = Math.ceil(neededPieceMaterials / yieldRow.piecesPerBar);
-
-        const materialKey = yieldRow.materialId.toString();
-        const acc = barsNeededByMaterial.get(materialKey) ?? {
-          bars: 0,
-          requiredPieces: 0,
-          onHandPieces: 0,
-          piecesPerBar: yieldRow.piecesPerBar,
-        };
-        acc.bars += bars;
-        acc.requiredPieces += required;
-        acc.onHandPieces += onHand;
-        barsNeededByMaterial.set(materialKey, acc);
-      }
-    }
+    const barsNeededByMaterial = accumulatePieceBarsNeeded(
+      groups,
+      yieldsByRevisionPiece,
+      onHandPool,
+    );
 
     if (barsNeededByMaterial.size === 0) {
       return results;
@@ -269,26 +205,22 @@ export class PieceMaterialYieldPurchaseService {
           materialId,
           actualStock,
         );
-        const consumeQty = Math.min(
-          Math.max(0, acc.bars - own.ownConsumedQty - own.inTransitQty),
-          available,
-        );
         // % hao hụt khi mua (Material.purchaseWastePercentage) - 2026-11-04 (V3-3) đệm trên TOÀN BỘ
-        // nhu cầu rồi mới trừ tồn khả dụng, cùng công thức ConsumableMaterialPurchaseService. Đơn vị ở đây
+        // nhu cầu rồi mới trừ tồn khả dụng (nonSteelBuyQty, dùng chung với xem trước). Đơn vị ở đây
         // MẶC ĐỊNH là cây/tấm NGUYÊN (Int) nên ceil lại sau khi nhân - không mua lẻ cây/tấm.
+        // 2026-10-10: ngoại lệ cho vật tư mua theo tấm LẺ (vd Tấm sắt la) - Admin ép giữ thập phân qua
+        // Material.purchaseRoundUp=false. Tri-state: null/true đều ceil, chỉ false mới giữ thập phân.
         const materialForWaste = yields.find((y) => y.materialId === materialId)!.material;
         const wastePct = materialForWaste.purchaseWastePercentage?.toNumber() ?? 0;
-        const buyQtyRaw = purchaseBuyQtyWithWaste(
-          acc.bars,
-          available + own.ownConsumedQty + own.inTransitQty,
+        const { consumeQty, buyQty } = nonSteelBuyQty({
+          required: acc.bars,
+          available,
+          ownConsumedQty: own.ownConsumedQty,
+          inTransitQty: own.inTransitQty,
           wastePct,
-        );
-        // 2026-10-10: ngoại lệ cho vật tư mua theo tấm LẺ (vd Tấm sắt la, xem docs/
-        // LICH_SU_TRAO_DOI_CLAUDE_den_10-10-2026.md 08/10 05:11) - Admin ép giữ thập phân qua
-        // Material.purchaseRoundUp=false. Tri-state: null/true đều ceil (mặc định gốc của luồng
-        // này), chỉ false mới giữ thập phân - ngược chiều với ConsumableMaterialPurchaseService.
-        const buyQty =
-          materialForWaste.purchaseRoundUp === false ? buyQtyRaw : Math.ceil(buyQtyRaw);
+          purchaseRoundUp: materialForWaste.purchaseRoundUp,
+          defaultRoundUp: true,
+        });
         computed.push({
           materialId,
           materialIdStr,
@@ -429,5 +361,118 @@ export class PieceMaterialYieldPurchaseService {
     }
 
     return results;
+  }
+
+  /** Định mức vật tư thành phẩm theo mảnh của các bản định mức (đường ghi và xem trước dùng chung). */
+  private async loadYieldData(bomRevisionIds: bigint[]) {
+    const [bomPieces, yields] = await Promise.all([
+      // Không lọc needsHan - piece nào không có PieceMaterialYield sẽ tự bị bỏ qua bên dưới
+      // (`if (!yieldRows.length) continue`), không cần lọc trước ở đây.
+      this.prisma.bomPiece.findMany({
+        where: { bomRevisionId: { in: bomRevisionIds } },
+      }),
+      this.prisma.pieceMaterialYield.findMany({
+        where: { bomRevisionId: { in: bomRevisionIds } },
+        include: { material: { include: { warehouse: true } } },
+      }),
+    ]);
+    // 2026-10-03: 1 piece giờ có thể có NHIỀU dòng Tự tính (vd Pat vừa Tấm sắt la vừa Sắt phi) -
+    // gộp theo mảng thay vì 1 dòng duy nhất (trước đây @@unique(bomRevisionId,pieceId) đảm bảo tối
+    // đa 1 dòng, nay đã bỏ ràng buộc đó, @@unique thêm materialId).
+    const yieldsByRevisionPiece = new Map<string, typeof yields>();
+    for (const y of yields) {
+      const key = `${y.bomRevisionId}:${y.pieceId}`;
+      const arr = yieldsByRevisionPiece.get(key);
+      if (arr) arr.push(y);
+      else yieldsByRevisionPiece.set(key, [y]);
+    }
+    return { bomPieces, yields, yieldsByRevisionPiece };
+  }
+
+  /**
+   * XEM TRƯỚC (việc 1 gói màn Sếp), CHỈ ĐỌC: dòng mua nguồn "vật tư thành phẩm theo mảnh" nếu `orders` (lệnh thật + lệnh ảo của dòng
+   * chờ duyệt) được tính. Dùng đúng groupPieceRequiredByRevision / accumulatePieceBarsNeeded / nonSteelBuyQty / planPurchaseRecompute
+   * của đường ghi, không khoá, không ghi. Nguồn ĐẦU TIÊN của đường ghi nên `ctx` chưa có giữ chỗ ảo. Vật tư chưa gắn kho -> cả
+   * nguồn thành lỗi.
+   */
+  async previewDemand(
+    piBigId: bigint,
+    orders: DemandOrder[],
+    ctx: PreviewContext,
+  ): Promise<NonSteelSourcePreview> {
+    const out: NonSteelSourcePreview = { lines: [], errors: [] };
+    if (orders.length === 0) return out;
+    const bomRevisionIds = [...new Set(orders.map((o) => o.bomRevisionId))];
+    const { bomPieces, yields, yieldsByRevisionPiece } = await this.loadYieldData(bomRevisionIds);
+    const groups = groupPieceRequiredByRevision(orders, bomPieces);
+    if (groups.length === 0) return out;
+    const pieceIds = [...new Set(groups.map((g) => g.pieceKey))].map((k) => BigInt(k));
+    const onHandPool = await this.productionBatchesService.getReadyPoolQty(pieceIds);
+    const barsNeededByMaterial = accumulatePieceBarsNeeded(
+      groups,
+      yieldsByRevisionPiece,
+      onHandPool,
+    );
+    if (barsNeededByMaterial.size === 0) return out;
+
+    const resolver = new WorkshopWarehouseResolver(this.prisma);
+    const cells: PreviewCellInput[] = [];
+    for (const materialIdStr of [...barsNeededByMaterial.keys()].sort()) {
+      const acc = barsNeededByMaterial.get(materialIdStr)!;
+      const yieldRow = yields.find((y) => y.materialId === BigInt(materialIdStr));
+      if (!yieldRow?.material.warehouse) {
+        out.errors.push({
+          source: 'VAT_TU_TP',
+          message: missingWarehousePreviewMessage(yieldRow?.material.code, 'VAT_TU_TP'),
+          orderIds: [...acc.orderIds],
+        });
+        continue;
+      }
+      cells.push({
+        warehouseId: (await resolver.resolveForPi(yieldRow.material.warehouse, piBigId)).id,
+        materialId: BigInt(materialIdStr),
+        spec: '',
+      });
+    }
+    if (out.errors.length > 0) return out;
+
+    const states = await loadPreviewCells(
+      { db: this.prisma, stockReservations: this.stockReservationsService },
+      ctx,
+      {
+        refType: StockReservationRefType.PIECE_MATERIAL_YIELD_PURCHASE,
+        productionInvoiceId: piBigId,
+        cells,
+        sumAllSpecs: true,
+        floorOnHand: true,
+      },
+    );
+    for (const cell of cells) {
+      const acc = barsNeededByMaterial.get(cell.materialId.toString())!;
+      const state = states.get(previewCellKey(cell))!;
+      const material = yields.find((y) => y.materialId === cell.materialId)!.material;
+      const { consumeQty, buyQty } = nonSteelBuyQty({
+        required: acc.bars,
+        available: state.available,
+        ownConsumedQty: state.ownConsumedQty,
+        inTransitQty: state.inTransitQty,
+        wastePct: material.purchaseWastePercentage?.toNumber() ?? 0,
+        purchaseRoundUp: material.purchaseRoundUp,
+        defaultRoundUp: true,
+      });
+      ctx.hold(cell.warehouseId, cell.materialId, '', consumeQty);
+      out.lines.push({
+        materialId: cell.materialId,
+        spec: null,
+        source: 'VAT_TU_TP',
+        warehouseId: cell.warehouseId,
+        needQty: acc.bars,
+        availableQty: nonSteelUsableQty(state),
+        buyQty: previewNewBuyQty(ctx, cell.materialId, undefined, buyQty),
+        orderIds: [...acc.orderIds],
+        note: null,
+      });
+    }
+    return out;
   }
 }

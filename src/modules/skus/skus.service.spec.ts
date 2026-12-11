@@ -49,7 +49,8 @@ describe('SkusService', () => {
   let notificationsService: { emit: jest.Mock; resolve: jest.Mock };
   let prisma: {
     salesOrder: { findUnique: jest.Mock };
-    mfgProduct: { findUnique: jest.Mock; update: jest.Mock };
+    mfgProduct: { findUnique: jest.Mock; findUniqueOrThrow: jest.Mock; update: jest.Mock };
+    bossRejection: { create: jest.Mock };
     systemConfig: { findUniqueOrThrow: jest.Mock };
     salesOrderItem: {
       findFirst: jest.Mock;
@@ -121,7 +122,22 @@ describe('SkusService', () => {
   beforeEach(() => {
     prisma = {
       salesOrder: { findUnique: jest.fn() },
-      mfgProduct: { findUnique: jest.fn(), update: jest.fn() },
+      mfgProduct: {
+        findUnique: jest.fn(),
+        // Việc 6: cổng số bộ / cont khi gửi Giám đốc đọc lại MfgProduct trong transaction - mặc định đã có load cont nhập tay 40.
+        findUniqueOrThrow: jest.fn().mockResolvedValue({
+          id: 2n,
+          boxLengthCm: null,
+          boxWidthCm: null,
+          boxHeightCm: null,
+          boxesPerSet: 1,
+          loadContManual: 40,
+          loadContFormula: null,
+          loadCont: 40,
+        }),
+        update: jest.fn(),
+      },
+      bossRejection: { create: jest.fn().mockResolvedValue({ id: 1n }) },
       systemConfig: {
         findUniqueOrThrow: jest
           .fn()
@@ -2289,7 +2305,7 @@ describe('SkusService', () => {
       );
       prisma.planForm.findUniqueOrThrow.mockResolvedValue(planForm({ status: 'IN_PROGRESS' }));
 
-      const result = await service.rejectByBoss('5');
+      const result = await service.rejectByBoss('5', undefined, 'user-boss');
 
       expect(result.status).toBe('IN_PROGRESS');
       expect(prisma.planForm.updateMany).toHaveBeenCalledWith({
@@ -2332,7 +2348,7 @@ describe('SkusService', () => {
         planForm({ status: 'IN_PROGRESS', bossRejectReason: 'Sai quy cách sơn' }),
       );
 
-      const result = await service.rejectByBoss('5', 'Sai quy cách sơn');
+      const result = await service.rejectByBoss('5', 'Sai quy cách sơn', 'user-boss');
 
       expect(result.bossRejectReason).toBe('Sai quy cách sơn');
       expect(prisma.planForm.updateMany).toHaveBeenCalledWith(
@@ -2340,6 +2356,34 @@ describe('SkusService', () => {
           data: expect.objectContaining({ bossRejectReason: 'Sai quy cách sơn' }) as unknown,
         }),
       );
+    });
+
+    it('việc 7: ghi lịch sử từ chối (kind SKU, lý do đã trim) cùng transaction', async () => {
+      prisma.planForm.findUnique.mockResolvedValue(planForm({ status: 'WAITING_BOSS_APPROVAL' }));
+      prisma.planForm.updateMany.mockResolvedValue({ count: 1 });
+      prisma.planForm.findUniqueOrThrow.mockResolvedValue(planForm({ status: 'IN_PROGRESS' }));
+
+      await service.rejectByBoss('5', '  Sai màu  ', 'user-boss');
+
+      expect(prisma.bossRejection.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            kind: 'SKU',
+            planFormId: 5n,
+            reason: 'Sai màu',
+            rejectedById: 'user-boss',
+          }) as unknown,
+        }),
+      );
+    });
+
+    it('việc 7: ghi lịch sử lỗi thì cả lần từ chối bị huỷ (lỗi nổi lên)', async () => {
+      prisma.planForm.findUnique.mockResolvedValue(planForm({ status: 'WAITING_BOSS_APPROVAL' }));
+      prisma.planForm.updateMany.mockResolvedValue({ count: 1 });
+      prisma.bossRejection.create.mockRejectedValue(new Error('db down'));
+
+      await expect(service.rejectByBoss('5', 'x', 'user-boss')).rejects.toThrow('db down');
+      expect(notificationsService.emit).not.toHaveBeenCalled();
     });
 
     it('L5 16/11: Sếp duyệt chạy cùng lúc đã đưa SKU khỏi chờ duyệt (count 0) -> 409, không xoá quyết định nhánh', async () => {
@@ -2410,7 +2454,7 @@ describe('SkusService', () => {
       prisma.planForm.findUnique.mockResolvedValue(planForm({ status: 'WAITING_BOSS_APPROVAL' }));
       prisma.planForm.findUniqueOrThrow.mockResolvedValue(planForm({ status: 'IN_PROGRESS' }));
 
-      await service.rejectByBoss('5', 'Sai quy cách sơn');
+      await service.rejectByBoss('5', 'Sai quy cách sơn', 'user-boss');
 
       expect(historyWrites()).toEqual([
         expect.objectContaining({
@@ -2424,7 +2468,9 @@ describe('SkusService', () => {
       prisma.planForm.findUniqueOrThrow.mockResolvedValue(planForm({ status: 'IN_PROGRESS' }));
       prisma.auditLog.create.mockRejectedValue(new Error('db down'));
 
-      await expect(service.rejectByBoss('5')).resolves.toMatchObject({ status: 'IN_PROGRESS' });
+      await expect(service.rejectByBoss('5', undefined, 'user-boss')).resolves.toMatchObject({
+        status: 'IN_PROGRESS',
+      });
     });
 
     it('getHistory: chỉ đọc SkuHistory của đúng SKU, cũ trước, kèm tên người thực hiện', async () => {
