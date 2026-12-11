@@ -69,6 +69,10 @@ export interface NotificationTypeDef<P> {
   /** Mặc định false: loại `actorId` (người gây ra sự kiện) khỏi người nhận - báo cho chính người
    *  vừa thao tác là thừa (nguyên tắc #2, mục 4 changelog 2026-09-25). */
   notifyActor?: boolean;
+  /** Loại tin "để biết" của Giám đốc (gói màn Sếp 10/12/2026): `emit()` KHÔNG gửi lẻ cho tài khoản BOSS không có mfgRole
+   *  (`findBossDigestRecipientIds`) mà ghi vào hàng chờ tin sáng (`enqueueBossDigestItem`); người nhận khác giữ nguyên. Tài
+   *  khoản BOSS có mfgRole vẫn nhận tin lẻ. Chỉ dùng cho loại không phải chờ duyệt, không phải CRITICAL. */
+  bossDigest?: boolean;
 }
 
 /** Báo vượt tồn đoạn của 1 đợt Hàn / Sơn (SEGMENT_OVERAGE_REPORTED). */
@@ -800,6 +804,30 @@ export interface PhoiWaitingDigestNotificationParams {
   recipientIds: string[];
 }
 
+/** Tin sáng Giám đốc không gửi được (báo Admin, 1 thông báo/ngày). */
+export interface BossDigestFailedNotificationParams {
+  /** Lý do ngắn, tiếng Việt. */
+  reason: string;
+}
+
+/** Không ghi được hàng chờ tin sáng khi phát 1 tin "để biết" (báo Admin, 1 thông báo/ngày). */
+export interface BossDigestQueueFailedNotificationParams {
+  /** Loại tin "để biết" bị lỗi ghi hàng chờ (mã loại thô, chỉ để Admin tra). */
+  failedType: string;
+  /** Lý do ngắn, tiếng Việt. */
+  reason: string;
+}
+
+/** Tin 7 giờ sáng của Giám đốc (gói màn Sếp, 10/12/2026). */
+export interface BossDigestNotificationParams {
+  /** Tóm tắt ngắn cho tiêu đề, vd "3 việc chờ duyệt, 1 lệnh trễ". */
+  summary: string;
+  /** Nội dung 4 phần (chờ duyệt / trễ hạn giao / vật tư tới hạn / để biết), nối bằng xuống dòng. */
+  lines: string;
+  /** Người nhận: kết quả `findBossDigestRecipientIds`. */
+  recipientIds: string[];
+}
+
 /** Tin sáng tổ Phôi không gửi được (báo Admin, 1 thông báo/ngày). */
 export interface PhoiDigestFailedNotificationParams {
   /** Lý do ngắn, tiếng Việt. */
@@ -1405,6 +1433,8 @@ const notificationTypeDefinitions = {
   PURCHASE_DEMAND_DROPPED: {
     category: 'ACTION_REQUIRED',
     severity: 'WARNING',
+    // Giám đốc nhận qua tin sáng (hàng chờ), người mua vẫn nhận tin lẻ + tự đóng như cũ.
+    bossDigest: true,
     entityType: 'PURCHASE_PROPOSAL',
     title: (p: PurchaseDemandDroppedParams) =>
       `${p.piCode}: ${matName(p)} chỉ còn cần ${p.neededQty}${unitSuffix(p)}, đã ký mua ${p.signedQty}`,
@@ -1818,6 +1848,8 @@ const notificationTypeDefinitions = {
   STAGE_HANDOVER_OVERRIDE: {
     category: 'RESULT',
     severity: 'WARNING',
+    // Giám đốc nhận qua tin sáng (hàng chờ); QLSX vẫn nhận tin lẻ.
+    bossDigest: true,
     entityType: 'PRODUCTION_INVOICE',
     title: (p: StageHandoverOverrideNotificationParams) =>
       // 05/12/2026 (E05): bỏ ngoặc lồng; `target` đã là tên hiển thị.
@@ -2202,6 +2234,8 @@ const notificationTypeDefinitions = {
   CUTTING_WASTE_DEFAULT_CHANGED: {
     category: 'INFO',
     severity: 'WARNING',
+    // Giám đốc nhận qua tin sáng (hàng chờ); QLSX vẫn nhận tin lẻ.
+    bossDigest: true,
     entityType: 'SYSTEM_CONFIG',
     title: (p: CuttingWasteDefaultChangedParams) =>
       `Ngưỡng hao hụt mặc định đổi: ${p.previous}% → ${p.next}%`,
@@ -2420,7 +2454,10 @@ const notificationTypeDefinitions = {
 
   // ─── Bảng mốc / tin sáng (2026-10-29, changelog 2026-09-25 mục 32.24) ─────────────────────────
   // 1 tin/ngày/người nhận sau 07:00 giờ VN (dedupeKey theo ngày + người nhận), tin hôm trước tự đóng khi có tin mới. Không có
-  // gì để báo thì không gửi. Sếp KHÔNG nhận tin sáng (quy ước 9.3) - chỉ nhận DELIVERY_AT_RISK và MATERIALS_DEADLINE_ALERT (CRITICAL).
+  // gì để báo thì không gửi. Tin sáng chung ở đây Sếp KHÔNG nhận (quy ước 9.3) - chỉ nhận DELIVERY_AT_RISK và MATERIALS_DEADLINE_ALERT
+  // (CRITICAL) + chờ duyệt gửi ngay; Giám đốc có tin sáng RIÊNG (MORNING_BOSS_DIGEST, 10/12/2026) do BossDigestService gửi, gom 5 loại
+  // "để biết" (cờ `bossDigest`: PURCHASE_DEMAND_DROPPED, STAGE_HANDOVER_OVERRIDE, CUTTING_WASTE_DEFAULT_CHANGED, PI_WORKSHOP_CHANGED,
+  // PLAN_FILE_APPLIED) - các loại đó không gửi lẻ cho Giám đốc nữa mà vào hàng chờ (xem NotificationsService.emit).
   /** Vật tư cần về (Phần A – Đợt 4: quá hạn / hạn chót hôm nay / trong hạn về) - mỗi NV mua 1 tin chỉ vật tư mình phụ trách, mỗi kho
    *  nhận 1 tin cho thủ kho kho đó. */
   MORNING_MATERIALS_DIGEST: {
@@ -2485,6 +2522,47 @@ const notificationTypeDefinitions = {
     link: () => ({ module: 'admin', page: 'system-status' }),
     recipients: () => ({ roles: [DEFAULT_ROLES.ADMIN] }),
   } satisfies NotificationTypeDef<PhoiDigestFailedNotificationParams>,
+
+  /** Gói màn Sếp (10/12/2026): tin 7 giờ sáng của Giám đốc - việc chờ duyệt, lệnh trễ / sắp trễ hạn giao, vật tư tới hạn chót và các tin
+   *  "để biết" đã gom. Người nhận = tài khoản BOSS không có mfgRole (`findBossDigestRecipientIds`). Mỗi người 1 tin / ngày
+   *  (dedupeKey `MORNING_BOSS_DIGEST:<ngày>:<userId>`), tin hôm trước tự đóng khi có tin mới. Không gom được gì thì không gửi. */
+  MORNING_BOSS_DIGEST: {
+    category: 'INFO',
+    severity: 'INFO',
+    entityType: 'MORNING_DIGEST',
+    title: (p: BossDigestNotificationParams) => `Tin sáng: ${p.summary}`,
+    message: (p: BossDigestNotificationParams) => p.lines,
+    link: () => ({ module: 'boss', page: 'xem-nhanh' }),
+    recipients: (p: BossDigestNotificationParams): RecipientCriteria => ({
+      userIds: p.recipientIds,
+    }),
+  } satisfies NotificationTypeDef<BossDigestNotificationParams>,
+
+  /** Tin sáng Giám đốc không dựng / gửi được - báo Admin, 1 thông báo/ngày, tự đóng khi tin gửi được (hoặc Admin bấm gửi lại thành
+   *  công). Máy tự thử lại sau 60 phút; Admin làm bù bằng nút "Gửi lại tin sáng" ở Tình trạng hệ thống. */
+  MORNING_BOSS_DIGEST_FAILED: {
+    category: 'ACTION_REQUIRED',
+    severity: 'WARNING',
+    entityType: 'MORNING_DIGEST',
+    title: () => 'Tin sáng Giám đốc chưa gửi được',
+    message: (p: BossDigestFailedNotificationParams) =>
+      `Tin sáng Giám đốc chưa gửi được: ${p.reason}. Máy tự thử lại sau 60 phút.`,
+    link: () => ({ module: 'admin', page: 'system-status' }),
+    recipients: () => ({ roles: [DEFAULT_ROLES.ADMIN] }),
+  } satisfies NotificationTypeDef<BossDigestFailedNotificationParams>,
+
+  /** Không ghi được hàng chờ tin sáng khi phát tin "để biết" - tin đó được gửi lẻ cho Giám đốc như cũ; báo Admin để sửa. 1 thông báo /
+   *  ngày (dedupeKey theo ngày). Mức cảnh báo (không phải "cần xử lý"): không có bước nghiệp vụ nào để đóng, Admin đọc rồi xem log. */
+  BOSS_DIGEST_QUEUE_FAILED: {
+    category: 'ALERT',
+    severity: 'WARNING',
+    entityType: 'MORNING_DIGEST',
+    title: () => 'Không ghi được hàng chờ tin sáng Giám đốc',
+    message: (p: BossDigestQueueFailedNotificationParams) =>
+      `Tin "${p.failedType}" không vào được hàng chờ tin sáng (${p.reason}); tin đó đã gửi lẻ cho Giám đốc. Xem log máy chủ.`,
+    link: () => ({ module: 'admin', page: 'system-status' }),
+    recipients: () => ({ roles: [DEFAULT_ROLES.ADMIN] }),
+  } satisfies NotificationTypeDef<BossDigestQueueFailedNotificationParams>,
 
   /** Tin sáng 7h "vật tư sắp thiếu" (03/12) cho Kế hoạch + Mua hàng, lấy từ màn "Thiếu vật tư cả xưởng". 1 tin/ngày toàn hệ thống. */
   MORNING_SHORTAGE_DIGEST: {
@@ -2597,6 +2675,8 @@ const notificationTypeDefinitions = {
   PI_WORKSHOP_CHANGED: {
     category: 'INFO',
     severity: 'WARNING',
+    // Giám đốc nhận qua tin sáng (hàng chờ); KHSX + QLSX vẫn nhận tin lẻ.
+    bossDigest: true,
     entityType: 'PRODUCTION_INVOICE',
     title: (p: PiWorkshopChangedNotificationParams) =>
       `${p.displayCode}: đổi xưởng ${p.fromWorkshop ?? '(chưa có)'} → ${p.toWorkshop}`,
@@ -2804,6 +2884,8 @@ const notificationTypeDefinitions = {
   PLAN_FILE_APPLIED: {
     category: 'INFO',
     severity: 'WARNING',
+    // Chỉ Giám đốc là người nhận: BOSS không mfgRole nhận qua tin sáng (hàng chờ), BOSS có mfgRole vẫn nhận tin lẻ.
+    bossDigest: true,
     entityType: 'PLAN_FILE',
     title: (p: PlanFileAppliedNotificationParams) =>
       `Áp file Kế hoạch SX: ${p.lenhCount} lệnh đổi mốc` +

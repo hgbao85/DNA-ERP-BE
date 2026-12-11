@@ -17,6 +17,7 @@ describe('NotificationsService.emit - đổi mã PI sang số LSX (E05)', () => 
     productionInvoice: { findUnique: jest.Mock };
     notification: { create: jest.Mock; findFirst: jest.Mock };
     notificationRecipient: { createMany: jest.Mock };
+    user: { findMany: jest.Mock };
   };
 
   beforeEach(() => {
@@ -27,6 +28,8 @@ describe('NotificationsService.emit - đổi mã PI sang số LSX (E05)', () => 
         findFirst: jest.fn().mockResolvedValue(null),
       },
       notificationRecipient: { createMany: jest.fn() },
+      // Gói màn Sếp (10/12): emit() tra người nhận tin sáng Giám đốc cho 5 loại "để biết" - không có Giám đốc thì không vào hàng chờ.
+      user: { findMany: jest.fn().mockResolvedValue([]) },
     };
     (loadLenhDisplayCodes as jest.Mock).mockResolvedValue(new Map([['7', 'LSX-0007']]));
     service = new NotificationsService(

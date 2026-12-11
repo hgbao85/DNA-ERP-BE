@@ -40,6 +40,8 @@ import { PieceSyncBoardModule } from './modules/piece-sync-board/piece-sync-boar
 // 03/12: thiếu vật tư cả xưởng theo ngày.
 import { MaterialsShortageModule } from './modules/materials-shortage/materials-shortage.module';
 import { DailyJobsModule } from './modules/daily-jobs/daily-jobs.module';
+// Gói màn Sếp (10/12/2026): Xem nhanh, lịch sử từ chối, tin 7 giờ sáng của Giám đốc.
+import { BossModule } from './modules/boss/boss.module';
 import { MaterialGroupsModule } from './modules/material-groups/material-groups.module';
 import { SuppliersModule } from './modules/suppliers/suppliers.module';
 import { DefectReasonsModule } from './modules/defect-reasons/defect-reasons.module';
@@ -155,6 +157,7 @@ import { RealtimeModule } from './realtime/realtime.module';
     PieceSyncBoardModule,
     MaterialsShortageModule,
     DailyJobsModule,
+    BossModule,
     MaterialGroupsModule,
     SuppliersModule,
     DefectReasonsModule,

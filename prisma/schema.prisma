@@ -130,6 +130,7 @@ model User {
   piRequestedItems                  ProductionInvoiceItem[]        @relation("PIItemRequestedBy")
   piQlsxItems                       ProductionInvoiceItem[]        @relation("PIItemQlsxBy")
   piDecidedItems                    ProductionInvoiceItem[]        @relation("PIItemDecidedBy")
+  bossRejections                    BossRejection[]                @relation("BossRejectionBy")
   piMerged                          ProductionInvoice[]            @relation("PIMergedBy")
   piCuttingRechecks                 ProductionInvoice[]            @relation("PiCuttingRechecked")
   cuttingProposalsRequested         CuttingProposal[]              @relation("CuttingProposalRequestedBy")
@@ -5720,4 +5721,62 @@ model BookingContainerLine {
   @@unique([containerId, bookingLineId])
   @@index([bookingLineId])
   @@map("booking_container_lines")
+}
+
+/// Gói màn Sếp (10/12/2026) - việc 7: lịch sử Giám đốc từ chối SKU mới / lệnh SX. Chỉ ghi thêm, không sửa / xoá; ghi TRONG transaction
+/// của lần từ chối (xem recordBossRejection). Không khoá ngoại tới PlanForm / ProductionInvoiceItem: lệnh bị xoá khi hết SKU nhưng lịch
+/// sử phải còn, nên mã lệnh và danh sách SKU được chụp lại ở `lenhDisplayCode` / `skusSnapshot`.
+model BossRejection {
+  id                       BigInt   @id @default(autoincrement())
+  /// 'SKU' (mã hàng mới) | 'LENH' (lệnh SX hoặc đợt gộp)
+  kind                     String
+  planFormId               BigInt?
+  mfgProductId             BigInt?
+  productionInvoiceItemIds BigInt[] @default([])
+  lenhDisplayCode          String?
+  /// [{ skuCode, skuName, quantity, poCode, customerName }]
+  skusSnapshot             Json
+  reason                   String?
+  rejectedAt               DateTime @default(now())
+  rejectedById             String
+
+  rejectedBy User @relation("BossRejectionBy", fields: [rejectedById], references: [id])
+
+  @@index([kind, rejectedAt(sort: Desc)])
+  @@map("boss_rejections")
+}
+
+/// Gói màn Sếp - việc 4: hàng chờ các tin "để biết" gom vào tin 7 giờ sáng của Giám đốc. Mục chưa gom có digestKey NULL; unique một phần
+/// (type, dedupeKey) WHERE digestKey IS NULL nằm trong SQL migration (Prisma không khai báo được).
+model BossDigestItem {
+  id         BigInt    @id @default(autoincrement())
+  type       String
+  dedupeKey  String
+  entityType String?
+  entityId   String?
+  title      String
+  message    String
+  data       Json?
+  actorId    String?
+  firstAt    DateTime  @default(now())
+  lastAt     DateTime  @default(now())
+  count      Int       @default(1)
+  /// Ngày VN (YYYY-MM-DD) của lượt gom đã lấy mục này; NULL = chưa gom.
+  digestKey  String?
+  digestedAt DateTime?
+  createdAt  DateTime  @default(now())
+
+  @@index([digestKey])
+  @@index([digestKey, createdAt])
+  @@map("boss_digest_items")
+}
+
+/// Mỗi ngày VN một dòng: lượt gom tin sáng Giám đốc đã chạy chưa (và có gửi không).
+model BossDigestRun {
+  dayKey    String   @id
+  ranAt     DateTime @default(now())
+  sent      Boolean  @default(false)
+  itemCount Int      @default(0)
+
+  @@map("boss_digest_runs")
 }

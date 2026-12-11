@@ -97,3 +97,48 @@ describe('ProductionInvoicesController (Phần A – Đợt 2)', () => {
     }
   });
 });
+
+/** Việc 1 gói màn Sếp: GET :id/approval-preview - kiểm id, vai và việc chuyển xuống service. */
+describe('ProductionInvoicesController.getApprovalPreview', () => {
+  const service = { getApprovalPreview: jest.fn().mockResolvedValue({ piId: '123' }) };
+  const controller = new ProductionInvoicesController(
+    service as unknown as ProductionInvoicesService,
+    {} as PieceMaterialYieldPurchaseService,
+  );
+  const boss = { id: 'u1', roles: [BUSINESS_ROLES.BOSS] } as never;
+  const admin = { id: 'u2', roles: [DEFAULT_ROLES.ADMIN] } as never;
+
+  beforeEach(() => service.getApprovalPreview.mockClear());
+
+  it('id số hợp lệ -> chuyển bigint xuống service (BOSS và ADMIN)', () => {
+    controller.getApprovalPreview('123', boss);
+    controller.getApprovalPreview('123', admin);
+    expect(service.getApprovalPreview).toHaveBeenCalledTimes(2);
+    expect(service.getApprovalPreview).toHaveBeenCalledWith(123n);
+  });
+
+  it.each(['abc', 'ddd', '', '12a', '-5', '99999999999999999999'])(
+    'id "%s" -> 400 "Mã lệnh không hợp lệ", không gọi service',
+    (id) => {
+      expect(() => controller.getApprovalPreview(id, boss)).toThrow('Mã lệnh không hợp lệ');
+      expect(service.getApprovalPreview).not.toHaveBeenCalled();
+    },
+  );
+
+  it('KHSX (và vai khác) -> 403 đúng câu, không gọi service', () => {
+    const khsx = { id: 'u3', roles: [BUSINESS_ROLES.PRODUCTION_PLANNER] } as never;
+    expect(() => controller.getApprovalPreview('123', khsx)).toThrow(
+      'Chỉ Giám đốc hoặc Admin xem được phần này',
+    );
+    expect(service.getApprovalPreview).not.toHaveBeenCalled();
+  });
+
+  it('metadata: cần VIEW lệnh sản xuất', () => {
+    expect(
+      new Reflector().get(
+        PERMISSIONS_KEY,
+        ProductionInvoicesController.prototype.getApprovalPreview,
+      ),
+    ).toEqual([{ module: PERMISSION_MODULES.PRODUCTION_INVOICE, action: PermissionAction.VIEW }]);
+  });
+});

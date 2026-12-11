@@ -34,6 +34,7 @@ import { PaginationQueryDto } from '../../common/dto/pagination-query.dto';
 import { AppClsStore } from '../../common/interfaces/cls-store.interface';
 import { computeContainerLoad } from '../../common/utils/container-load.util';
 import { ContainerLoadDto, toContainerLoadDto } from '../../common/dto/container-load.dto';
+import { recordBossRejection } from '../../common/utils/boss-rejection.util';
 import { nextProductionInvoiceCode } from '../../common/utils/production-invoice-code.util';
 import { parseBigIntId } from '../../common/utils/parse-bigint-id.util';
 import { paginate } from '../../common/utils/paginate.util';
@@ -983,6 +984,9 @@ export class SkusService {
         select: { manhForwardedAt: true, detailForwardedAt: true },
       });
       const both = fresh.manhForwardedAt != null && fresh.detailForwardedAt != null;
+      // Việc 6 (gói màn Sếp): đủ 2 nhánh = gửi Giám đốc -> bắt buộc có số bộ / cont. Ném trong transaction nên mốc nhánh
+      // vừa ghi cũng bị huỷ (SKU vẫn đang làm định mức). Nhánh xác nhận trước (chưa đủ 2 nhánh) không bị chặn.
+      if (both) await this.assertContainerLoadReady(tx, pf);
       return {
         justCompleted: both,
         updated: both
@@ -1008,6 +1012,55 @@ export class SkusService {
       await this.notifySku('SKU_SENT_TO_BOSS', pf.id, this.skuParams(updated), actorUserId);
     }
     return this.toResponseDtoWithQuota(updated);
+  }
+
+  /**
+   * Việc 6 (AC-6.1, 6.10-6.13): SKU phải có số bộ / cont >= 1 trước khi gửi Giám đốc. Đọc MfgProduct + thể tích cont hiện hành
+   * TRONG transaction, tính lại bằng computeContainerLoad; số tính lại >= 1 mà khác số lưu thì ghi lại (vd Admin nhập thể tích
+   * cont sau khi KHSX nhập kích thước). Không đạt thì 400 theo ca. Chỉ gọi từ advanceForwardedTrack (nơi duy nhất đặt
+   * WAITING_BOSS_APPROVAL); duyệt của Giám đốc và lệnh SX không gọi hàm này.
+   */
+  private async assertContainerLoadReady(tx: PrismaTx, pf: PlanFormWithRefs): Promise<void> {
+    const code = pf.mfgProduct.factoryCode;
+    const mp = await tx.mfgProduct.findUniqueOrThrow({ where: { id: pf.mfgProductId } });
+    // Nhập tay có giá trị (kể cả 0 do làm tròn 0,4) mà < 1: báo riêng, không rơi sang công thức.
+    if (mp.loadContManual != null && mp.loadContManual < 1) {
+      throw new BadRequestException(`SKU ${code}: Load cont nhập tay phải từ 1 trở lên.`);
+    }
+    const config = await tx.systemConfig.findUniqueOrThrow({ where: { id: 1 } });
+    const containerVolumeM3 = config.containerVolumeM3.toNumber();
+    const calc = computeContainerLoad(
+      {
+        boxLengthCm: mp.boxLengthCm?.toNumber() ?? null,
+        boxWidthCm: mp.boxWidthCm?.toNumber() ?? null,
+        boxHeightCm: mp.boxHeightCm?.toNumber() ?? null,
+        boxesPerSet: mp.boxesPerSet,
+        loadContManual: mp.loadContManual,
+      },
+      containerVolumeM3,
+    );
+    if (calc.loadCont == null || calc.loadCont < 1) {
+      const hasAllDims = calc.boxVolumeM3 != null;
+      if (!hasAllDims) {
+        throw new BadRequestException(
+          `SKU ${code} chưa có số bộ / cont. Nhập "Load cont nhập tay" hoặc đủ dài, rộng, cao thùng ở mục Thùng & load cont rồi bấm xác nhận lại.`,
+        );
+      }
+      if (!(containerVolumeM3 > 0)) {
+        throw new BadRequestException(
+          `SKU ${code} chưa tính được số bộ / cont vì phần mềm chưa có thể tích cont - nhờ Admin nhập thể tích cont ở Cấu hình hệ thống, hoặc nhập "Load cont nhập tay".`,
+        );
+      }
+      throw new BadRequestException(
+        `SKU ${code}: thùng × số thùng / bộ lớn hơn 1 cont nên số bộ / cont ra 0 - kiểm lại kích thước thùng hoặc nhập "Load cont nhập tay".`,
+      );
+    }
+    if (calc.loadCont !== mp.loadCont || calc.loadContFormula !== mp.loadContFormula) {
+      await tx.mfgProduct.update({
+        where: { id: mp.id },
+        data: { loadContFormula: calc.loadContFormula, loadCont: calc.loadCont },
+      });
+    }
   }
 
   // ─── Sếp (Boss) ─────────────────────────────────────────────────────────────
@@ -1105,6 +1158,29 @@ export class SkusService {
           `Phiếu kế hoạch ${pf.id} đã được xử lý bởi 1 yêu cầu khác trong lúc Sếp từ chối - không ghi đè`,
         );
       }
+      // Việc 7 (AC-7.7): lịch sử "Giám đốc đã từ chối" ghi CÙNG transaction - ghi lỗi thì cả lần từ chối bị huỷ.
+      const rejectedById = actorUserId ?? this.cls.get('userId');
+      if (!rejectedById) {
+        throw new InternalServerErrorException(
+          `Không xác định được người từ chối SKU ${pf.mfgProduct.factoryCode} - đăng nhập lại rồi thử lại`,
+        );
+      }
+      await recordBossRejection(tx, {
+        kind: 'SKU',
+        planFormId: pf.id,
+        mfgProductId: pf.mfgProductId,
+        skus: [
+          {
+            skuCode: pf.mfgProduct.factoryCode,
+            skuName: pf.mfgProduct.name,
+            quantity: null,
+            poCode: pf.salesOrder?.orderCode ?? null,
+            customerName: pf.customerName ?? pf.salesOrder?.customer?.name ?? null,
+          },
+        ],
+        reason,
+        rejectedById,
+      });
       // 05/12 (E01): KHÔNG xoá review (xoá làm số đỏ Spec +1 và số đỏ KHSX = 0). Chỉ đặt lại quyết định
       // về null (KHSX duyệt lại cả 2 nhánh); giữ enteredBy/enteredAt vì số liệu định mức không mất.
       await tx.planFormManhReview.updateMany({

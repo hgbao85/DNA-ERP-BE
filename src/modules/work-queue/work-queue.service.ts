@@ -111,6 +111,8 @@ export class WorkQueueService {
     }
     if (has(BUSINESS_ROLES.SPEC_ACCESSORY_PACKAGING_STAFF)) {
       set('specDetailQuota', this.countSpecDetailQuota());
+      // Gói màn Sếp (10/12/2026) việc 6: nhắc nhập bù số bộ / cont cho SKU đã duyệt còn trống mà đang có lệnh chưa xong.
+      set('specMissingLoadCont', this.countSpecMissingLoadCont());
     }
     if (has(BUSINESS_ROLES.PURCHASER)) {
       set('purchaserPending', this.countPurchaserPending(user.id));
@@ -301,6 +303,45 @@ export class WorkQueueService {
               { detailReviews: { none: { group: 'DAY_SON' } } },
               { detailReviews: { some: { group: 'DAY_SON', status: 'REJECTED' } } },
             ],
+          },
+        ],
+      },
+    });
+  }
+
+  /**
+   * Gói màn Sếp (10/12/2026) việc 6, chốt Q5 = a: SKU ĐÃ DUYỆT còn trống số bộ / cont (`loadCont` null hoặc < 1) mà đang có lệnh
+   * chưa xong / chưa huỷ (dòng lệnh chưa huỷ, lệnh chưa Hoàn tất / Huỷ, lệnh sản xuất của dòng chưa Xong / Huỷ / Kết thúc xưởng;
+   * dòng chưa duyệt chưa có lệnh sản xuất vẫn tính). Không đếm mọi SKU cũ trống - số đỏ không phình vì mã không còn chạy.
+   * Loại SKU `origin='PRODUCTION_CONFIRM'` như 2 khoá định mức kia. Không chặn lệnh, chỉ nhắc.
+   */
+  private async countSpecMissingLoadCont(): Promise<number> {
+    return this.prisma.planForm.count({
+      where: {
+        status: 'APPROVED',
+        AND: [
+          { OR: [{ origin: null }, { origin: { not: 'PRODUCTION_CONFIRM' } }] },
+          { OR: [{ mfgProduct: { loadCont: null } }, { mfgProduct: { loadCont: { lt: 1 } } }] },
+          {
+            mfgProduct: {
+              productionInvoiceItems: {
+                some: {
+                  cancelledAt: null,
+                  productionInvoice: { is: { status: { in: ['PLANNING', 'PRODUCING'] } } },
+                  OR: [
+                    { productionOrder: { is: null } },
+                    {
+                      productionOrder: {
+                        is: {
+                          status: { notIn: ['DONE', 'CANCELLED'] },
+                          floorStage: { not: 'FINISHED' },
+                        },
+                      },
+                    },
+                  ],
+                },
+              },
+            },
           },
         ],
       },

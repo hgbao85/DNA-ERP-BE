@@ -202,6 +202,47 @@ describe('WorkQueueService', () => {
     });
   });
 
+  it('Spec chi tiết - khoá specMissingLoadCont chỉ đếm SKU đã duyệt trống load cont mà có lệnh chưa xong / chưa huỷ', async () => {
+    prisma.planForm.count.mockResolvedValue(9);
+
+    const result = await service.getWorkQueue({
+      roles: ['SPEC_ACCESSORY_PACKAGING_STAFF'],
+      warehouseScope: null,
+    });
+
+    expect(result.counts.specMissingLoadCont).toBe(9);
+    const where = prisma.planForm.count.mock.calls
+      .map((c: unknown[]) => (c[0] as { where: Record<string, unknown> }).where)
+      .find((w) => w.status === 'APPROVED') as {
+      status: string;
+      AND: Record<string, unknown>[];
+    };
+    expect(where).toBeDefined();
+    expect(where.AND[1]).toEqual({
+      OR: [{ mfgProduct: { loadCont: null } }, { mfgProduct: { loadCont: { lt: 1 } } }],
+    });
+    const items = (
+      where.AND[2] as {
+        mfgProduct: {
+          productionInvoiceItems: { some: { cancelledAt: null; productionInvoice: unknown } };
+        };
+      }
+    ).mfgProduct.productionInvoiceItems.some;
+    expect(items.cancelledAt).toBeNull();
+    expect(items.productionInvoice).toEqual({
+      is: { status: { in: ['PLANNING', 'PRODUCING'] } },
+    });
+  });
+
+  it('khoá specMissingLoadCont không có cho vai khác (vd Spec sắt)', async () => {
+    const result = await service.getWorkQueue({
+      roles: ['SPEC_STEEL_STAFF'],
+      warehouseScope: null,
+    });
+
+    expect(result.counts.specMissingLoadCont).toBeUndefined();
+  });
+
   it('Spec chi tiết (SPEC_ACCESSORY_PACKAGING_STAFF) - cùng logic cho group DAY_SON', async () => {
     prisma.planForm.count.mockResolvedValue(1);
 

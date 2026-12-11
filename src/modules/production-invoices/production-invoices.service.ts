@@ -2,6 +2,7 @@ import {
   BadRequestException,
   ConflictException,
   ForbiddenException,
+  HttpException,
   Inject,
   Injectable,
   Logger,
@@ -11,6 +12,7 @@ import {
 import { ClsService } from 'nestjs-cls';
 import { WOVEN_TRANSFER_RECEIVED } from '../woven-stock/woven-stock.service';
 import {
+  BomRevisionStatus,
   CancelledGoodsKind,
   AuditAction,
   CuttingProposalStatus,
@@ -38,6 +40,7 @@ import { nextProductionInvoiceCode } from '../../common/utils/production-invoice
 import { assertPiHasActiveFloor, assertItemNotCancelled } from '../../common/utils/floor-gate.util';
 import { toMaterialChoiceRef } from '../../common/utils/material-choice-ref.util';
 import { lockBusinessKey } from '../../common/utils/advisory-lock.util';
+import { recordBossRejection } from '../../common/utils/boss-rejection.util';
 import { assertManualCkDgAllowed, isCkDgQrEnabled } from '../ck-dg-qr/ck-dg-qr.config';
 import {
   loadBatchReservations,
@@ -86,6 +89,24 @@ import { ConsumableMaterialPurchaseService } from './consumable-material-purchas
 import { MaterialYieldRecipePurchaseService } from './material-yield-recipe-purchase.service';
 import { PieceMaterialYieldPurchaseService } from './piece-material-yield-purchase.service';
 import { CreateProductionInvoiceDto } from './dto/create-production-invoice.dto';
+import type {
+  ApprovalPreviewErrorDto,
+  ApprovalPreviewResponse,
+  ApprovalPreviewRowDto,
+} from './dto/approval-preview-response.dto';
+import {
+  DemandOrder,
+  NON_STEEL_SOURCE_LABEL,
+  NonSteelPreviewError,
+  NonSteelPreviewLine,
+  NonSteelSource,
+  NonSteelSourcePreview,
+  PreviewContext,
+  loadMaterialIdsUsedByOrders,
+  loadPreviewExistingItems,
+  toDemandOrder,
+} from './non-steel-demand.util';
+import { NOT_CANCELLED_ORDER } from '../../common/utils/cancelled-order.util';
 import { UpdateItemsDeadlinesDto } from './dto/update-items-deadlines.dto';
 import { ClaimSoloDto } from './dto/claim-solo.dto';
 import { MergeProductionInvoiceDto } from './dto/merge-production-invoice.dto';
@@ -1669,6 +1690,387 @@ export class ProductionInvoicesService implements OnModuleInit {
     return result;
   }
 
+  /** Xem trước vật tư ngoài sắt của 1 lệnh: giữ kết quả 60 giây (AC-1.9). Khoá = lệnh + các dòng đang chờ + cờ đổi xưởng. */
+  private readonly approvalPreviewCache = new Map<
+    string,
+    { expiresAt: number; value: ApprovalPreviewResponse }
+  >();
+  private static readonly APPROVAL_PREVIEW_TTL_MS = 60_000;
+
+  /**
+   * Việc 1 gói màn Sếp (API-1): vật tư ngoài sắt phải mua THÊM nếu Giám đốc duyệt lệnh này. CHỈ ĐỌC, không khoá (không
+   * lockBusinessKey, không FOR UPDATE, không ghi giữ chỗ / dòng mua). Mỗi lệnh tính riêng (lệnh chờ không giữ chỗ, L7); lệnh khác
+   * đang chờ cùng dùng vật tư thì ghi ở `otherPendingLenhCodes`.
+   *
+   * Gọi 4 nguồn qua method CHỈ-ĐỌC của 3 service mua ngoài sắt (mỗi method gọi hàm đọc số dùng chung ở non-steel-demand.util.ts mà
+   * đường ghi cũng dùng): ConsumableMaterialPurchaseService.previewDemand (TIEU_HAO), PieceMaterialYieldPurchaseService.previewDemand +
+   * MaterialYieldRecipePurchaseService.previewOwnDemand (VAT_TU_TP), MaterialYieldRecipePurchaseService.previewSharedPool (TON_CHUNG).
+   * Nguồn nào lỗi (vd vật tư chưa gắn kho) thì thành `errors[]` của nguồn đó, các nguồn khác vẫn tính (AC-1.4).
+   */
+  async getApprovalPreview(piId: bigint): Promise<ApprovalPreviewResponse> {
+    const pi = await this.prisma.productionInvoice.findUnique({
+      where: { id: piId },
+      include: {
+        items: {
+          include: { mfgProduct: true, workshop: true },
+          orderBy: { id: 'asc' },
+        },
+      },
+    });
+    if (!pi) {
+      throw new NotFoundException('Không tìm thấy lệnh sản xuất');
+    }
+    const displayCode = lenhDisplayCode(pi, pi.items);
+    const waiting = pi.items.filter(
+      (it) => it.prodApprovalStatus === ProdApprovalStatus.WAITING_BOSS,
+    );
+    if (waiting.length === 0) {
+      throw new ConflictException(`Lệnh ${displayCode} không còn chờ Giám đốc duyệt`);
+    }
+    // Khoá cache: lệnh + từng dòng chờ (SL, SKU, dây / nệm, kho, xưởng) + cờ đổi xưởng - sửa dòng thì không dùng số cũ.
+    const cacheKey = `${piId}:${pi.cuttingRecheckRequired}:${waiting
+      .map((it) =>
+        [
+          it.id,
+          it.mfgProductId,
+          it.quantity,
+          it.wireMaterialId,
+          it.cushionMaterialId,
+          it.warehouseCode,
+          it.workshopId,
+        ].join('/'),
+      )
+      .join(',')}`;
+    const now = Date.now();
+    const cached = this.approvalPreviewCache.get(cacheKey);
+    if (cached && cached.expiresAt > now) return cached.value;
+    for (const [key, entry] of this.approvalPreviewCache) {
+      if (entry.expiresAt <= now) this.approvalPreviewCache.delete(key);
+    }
+
+    const errors: ApprovalPreviewErrorDto[] = [];
+    const skuCodeByItemId = new Map(
+      pi.items.map((it) => [it.id.toString(), it.mfgProduct.factoryCode]),
+    );
+    const skuCodeByOrderId = new Map<string, string>();
+
+    // Lệnh thật đã có của PI (các dòng đã duyệt trước đó) + lệnh ẢO của mỗi dòng chờ duyệt (id = −id dòng).
+    const realOrders = await this.prisma.productionOrder.findMany({
+      where: { productionInvoiceItem: { productionInvoiceId: pi.id }, ...NOT_CANCELLED_ORDER },
+      include: { productionInvoiceItem: { select: { id: true, warehouseCode: true } } },
+    });
+    for (const o of realOrders) {
+      skuCodeByOrderId.set(
+        o.id.toString(),
+        skuCodeByItemId.get(o.productionInvoiceItem.id.toString()) ?? '',
+      );
+    }
+    const revisionByItemId = await this.resolvePreviewRevisions(pi.id, waiting);
+    const virtualOrders: DemandOrder[] = [];
+    const itemByVirtualId = new Map<string, string>();
+    for (const it of waiting) {
+      const revisionId = revisionByItemId.get(it.id);
+      if (revisionId == null) {
+        errors.push({
+          skuCode: it.mfgProduct.factoryCode,
+          source: null,
+          message: `SKU ${it.mfgProduct.factoryCode} chưa có bản định mức đang dùng`,
+        });
+        continue;
+      }
+      const virtualId = -it.id;
+      skuCodeByOrderId.set(virtualId.toString(), it.mfgProduct.factoryCode);
+      itemByVirtualId.set(virtualId.toString(), it.id.toString());
+      virtualOrders.push({
+        id: virtualId,
+        bomRevisionId: revisionId,
+        quantity: it.quantity,
+        wireMaterialId: it.wireMaterialId ?? null,
+        cushionMaterialId: it.cushionMaterialId ?? null,
+        warehouseCode: it.warehouseCode ?? null,
+      });
+    }
+    const allOrders = [...realOrders.map((o) => toDemandOrder(o)), ...virtualOrders];
+
+    const skuCodesOf = (orderIds: readonly string[]): string[] =>
+      [
+        ...new Set(orderIds.map((id) => skuCodeByOrderId.get(id)).filter((c): c is string => !!c)),
+      ].sort();
+    const toErrorDto = (e: NonSteelPreviewError): ApprovalPreviewErrorDto => {
+      const codes = skuCodesOf(e.orderIds);
+      return {
+        skuCode: codes.length === 1 ? codes[0] : null,
+        source: e.source,
+        message: e.message,
+      };
+    };
+    const runSource = async (
+      source: NonSteelSource,
+      fn: () => Promise<NonSteelSourcePreview>,
+    ): Promise<NonSteelSourcePreview> => {
+      try {
+        return await fn();
+      } catch (error) {
+        this.logger.error(
+          `Xem trước vật tư ngoài sắt (${source}) lỗi cho lệnh ${displayCode}: ${(error as Error).message}`,
+        );
+        return {
+          lines: [],
+          errors: [
+            {
+              source,
+              message:
+                error instanceof HttpException
+                  ? error.message
+                  : `Chưa tính được ${NON_STEEL_SOURCE_LABEL[source]} của lệnh này - xem lại sau`,
+              orderIds: [],
+            },
+          ],
+        };
+      }
+    };
+
+    // Đúng thứ tự đường ghi (computeNonSteelPurchaseProposals): theo mảnh -> tiêu hao -> tồn chung -> công thức theo lệnh; nguồn sau
+    // thấy giữ chỗ ảo của nguồn trước qua `ctx`.
+    const results: NonSteelSourcePreview[] = [];
+    if (virtualOrders.length > 0) {
+      const existing = await loadPreviewExistingItems(this.prisma, pi.id).catch(
+        (error: unknown) => {
+          this.logger.error(
+            `Xem trước vật tư ngoài sắt: không đọc được dòng mua hiện có: ${(error as Error).message}`,
+          );
+          return [];
+        },
+      );
+      const ctx = new PreviewContext(existing);
+      results.push(
+        await runSource('VAT_TU_TP', () =>
+          this.pieceMaterialYieldPurchaseService.previewDemand(pi.id, allOrders, ctx),
+        ),
+        await runSource('TIEU_HAO', () =>
+          this.consumableMaterialPurchaseService.previewDemand(pi.id, allOrders, ctx),
+        ),
+        await runSource('TON_CHUNG', () =>
+          this.materialYieldRecipePurchaseService.previewSharedPool(pi.id, virtualOrders, ctx),
+        ),
+        await runSource('VAT_TU_TP', () =>
+          this.materialYieldRecipePurchaseService.previewOwnDemand(pi.id, allOrders, ctx),
+        ),
+      );
+    }
+    const lines: NonSteelPreviewLine[] = results.flatMap((r) => r.lines);
+    for (const r of results) for (const e of r.errors) errors.push(toErrorDto(e));
+
+    // AC-1.11: SKU không góp nhu cầu vào dòng nào của nguồn nào. Chỉ nói được khi mọi nguồn tính xong (nguồn lỗi thì chưa biết).
+    if (results.every((r) => r.errors.length === 0)) {
+      const contributed = new Set(lines.flatMap((l) => l.orderIds));
+      for (const it of waiting) {
+        const virtualId = (-it.id).toString();
+        if (itemByVirtualId.has(virtualId) && !contributed.has(virtualId)) {
+          errors.push({
+            skuCode: it.mfgProduct.factoryCode,
+            source: null,
+            message: `SKU ${it.mfgProduct.factoryCode} chưa có định mức vật tư ngoài sắt`,
+          });
+        }
+      }
+    }
+
+    const buyLines = lines.filter((l) => l.buyQty > 0);
+    const otherByMaterial =
+      buyLines.length > 0
+        ? await this.otherPendingLenhByMaterial(pi.id)
+        : new Map<string, string[]>();
+    const materialIds = [...new Set(buyLines.map((l) => l.materialId))];
+    const warehouseIds = [...new Set(buyLines.map((l) => l.warehouseId))];
+    const [materials, warehouses] = await Promise.all([
+      this.prisma.material.findMany({ where: { id: { in: materialIds } } }),
+      this.prisma.warehouse.findMany({
+        where: { id: { in: warehouseIds } },
+        select: { id: true, name: true },
+      }),
+    ]);
+    const materialById = new Map(materials.map((m) => [m.id.toString(), m]));
+    const warehouseNameById = new Map(warehouses.map((w) => [w.id.toString(), w.name]));
+    const round4 = (n: number) => Math.round(n * 1e4) / 1e4;
+    const rows: ApprovalPreviewRowDto[] = buyLines
+      .map((l) => {
+        const m = materialById.get(l.materialId.toString());
+        return {
+          materialId: l.materialId.toString(),
+          materialCode: m?.code ?? '(không rõ mã)',
+          materialName: m?.name ?? '',
+          spec: l.spec ?? m?.spec ?? null,
+          unit: m?.unit ?? '',
+          warehouseName: warehouseNameById.get(l.warehouseId.toString()) ?? '',
+          source: l.source,
+          needQty: round4(l.needQty),
+          availableQty: round4(l.availableQty),
+          buyQty: round4(l.buyQty),
+          estimate: true,
+          skuCodes: skuCodesOf(l.orderIds),
+          otherPendingLenhCodes: otherByMaterial.get(l.materialId.toString()) ?? [],
+          note: l.note,
+        };
+      })
+      .sort((a, b) => b.buyQty - a.buyQty);
+
+    const recheckWorkshopNote = pi.cuttingRecheckRequired
+      ? `Lệnh vừa đổi xưởng - vật tư tính theo ${waiting.find((it) => it.workshop)?.workshop?.name ?? pi.items.find((it) => it.workshop)?.workshop?.name ?? 'xưởng hiện tại'}`
+      : null;
+    const value: ApprovalPreviewResponse = {
+      piId: pi.id.toString(),
+      displayCode,
+      computedAt: new Date().toISOString(),
+      recheckWorkshopNote,
+      nonSteel: { rows, errors, allEnough: rows.length === 0 && errors.length === 0 },
+    };
+    this.approvalPreviewCache.set(cacheKey, {
+      expiresAt: now + ProductionInvoicesService.APPROVAL_PREVIEW_TTL_MS,
+      value,
+    });
+    return value;
+  }
+
+  /**
+   * Bản định mức mỗi dòng chờ duyệt SẼ ghim khi duyệt (như approveItem): bản của phương án cắt tính trước đang hiệu lực của lệnh
+   * (findPreSolvedForInvoice), không có thì bản ACTIVE của SKU. Dòng không ra bản nào thì không có trong kết quả.
+   */
+  private async resolvePreviewRevisions(
+    piId: bigint,
+    items: { id: bigint; mfgProductId: bigint }[],
+  ): Promise<Map<bigint, bigint>> {
+    const out = new Map<bigint, bigint>();
+    const preSolved = await this.cuttingProposalsService.findPreSolvedForInvoice(piId);
+    if (preSolved) {
+      const pinned = await this.prisma.cuttingProposalItem.findMany({
+        where: {
+          cuttingProposalId: preSolved.id,
+          productionInvoiceItemId: { in: items.map((i) => i.id) },
+        },
+        select: { productionInvoiceItemId: true, bomRevisionId: true },
+      });
+      for (const p of pinned) out.set(p.productionInvoiceItemId, p.bomRevisionId);
+    }
+    const rest = items.filter((i) => !out.has(i.id));
+    if (rest.length > 0) {
+      const active = await this.prisma.bomRevision.findMany({
+        where: {
+          mfgProductId: { in: [...new Set(rest.map((i) => i.mfgProductId))] },
+          status: BomRevisionStatus.ACTIVE,
+        },
+        select: { id: true, mfgProductId: true },
+        orderBy: { id: 'asc' },
+      });
+      const activeByProduct = new Map<string, bigint>();
+      for (const r of active) activeByProduct.set(r.mfgProductId.toString(), r.id);
+      for (const i of rest) {
+        const revisionId = activeByProduct.get(i.mfgProductId.toString());
+        if (revisionId != null) out.set(i.id, revisionId);
+      }
+    }
+    return out;
+  }
+
+  /** Vật tư (id) -> mã lệnh KHÁC đang chờ Giám đốc duyệt có dùng vật tư đó (cho `otherPendingLenhCodes`; lỗi thì bỏ qua, không chặn). */
+  private async otherPendingLenhByMaterial(piId: bigint): Promise<Map<string, string[]>> {
+    const out = new Map<string, string[]>();
+    try {
+      const others = await this.prisma.productionInvoiceItem.findMany({
+        where: {
+          prodApprovalStatus: ProdApprovalStatus.WAITING_BOSS,
+          productionInvoiceId: { not: null },
+          NOT: { productionInvoiceId: piId },
+        },
+        select: {
+          id: true,
+          productionInvoiceId: true,
+          mfgProductId: true,
+          quantity: true,
+          wireMaterialId: true,
+          cushionMaterialId: true,
+          warehouseCode: true,
+        },
+        orderBy: { id: 'asc' },
+      });
+      if (others.length === 0) return out;
+      const byPi = new Map<string, typeof others>();
+      for (const it of others) {
+        const key = it.productionInvoiceId!.toString();
+        byPi.set(key, [...(byPi.get(key) ?? []), it]);
+      }
+      const codes = await loadLenhDisplayCodes(
+        this.prisma,
+        [...byPi.keys()].map((k) => BigInt(k)),
+      );
+      // Bản định mức mỗi dòng: phương án tính trước mới nhất của từng lệnh (đọc 1 lượt cho mọi lệnh), không có thì bản ACTIVE.
+      const piIds = [...byPi.keys()].map((k) => BigInt(k));
+      const proposals = await this.prisma.cuttingProposal.findMany({
+        where: {
+          productionInvoiceId: { in: piIds },
+          items: { some: {} },
+          status: { in: [CuttingProposalStatus.DRAFT, CuttingProposalStatus.APPROVED] },
+        },
+        orderBy: { requestedAt: 'desc' },
+        select: {
+          productionInvoiceId: true,
+          items: { select: { productionInvoiceItemId: true, bomRevisionId: true } },
+        },
+      });
+      const pinned = new Map<bigint, bigint>();
+      const seenPi = new Set<string>();
+      for (const p of proposals) {
+        const key = p.productionInvoiceId?.toString();
+        if (!key || seenPi.has(key)) continue; // chỉ phương án mới nhất của mỗi lệnh
+        seenPi.add(key);
+        for (const it of p.items) pinned.set(it.productionInvoiceItemId, it.bomRevisionId);
+      }
+      const needActive = others.filter((it) => !pinned.has(it.id));
+      const activeByProduct = new Map<string, bigint>();
+      if (needActive.length > 0) {
+        const active = await this.prisma.bomRevision.findMany({
+          where: {
+            mfgProductId: { in: [...new Set(needActive.map((i) => i.mfgProductId))] },
+            status: BomRevisionStatus.ACTIVE,
+          },
+          select: { id: true, mfgProductId: true },
+          orderBy: { id: 'asc' },
+        });
+        for (const r of active) activeByProduct.set(r.mfgProductId.toString(), r.id);
+      }
+      const groups = new Map<string, DemandOrder[]>();
+      for (const [key, items] of byPi) {
+        const orders: DemandOrder[] = [];
+        for (const it of items) {
+          const revisionId = pinned.get(it.id) ?? activeByProduct.get(it.mfgProductId.toString());
+          if (revisionId == null) continue;
+          orders.push({
+            id: -it.id,
+            bomRevisionId: revisionId,
+            quantity: it.quantity,
+            wireMaterialId: it.wireMaterialId ?? null,
+            cushionMaterialId: it.cushionMaterialId ?? null,
+            warehouseCode: it.warehouseCode ?? null,
+          });
+        }
+        groups.set(key, orders);
+      }
+      const usedByPi = await loadMaterialIdsUsedByOrders(this.prisma, groups);
+      for (const [key, used] of usedByPi) {
+        const code = codes.get(key);
+        if (!code) continue;
+        for (const materialId of used) {
+          out.set(materialId, [...(out.get(materialId) ?? []), code]);
+        }
+      }
+    } catch (error) {
+      this.logger.error(
+        `Xem trước vật tư ngoài sắt: không dò được lệnh khác đang chờ duyệt: ${(error as Error).message}`,
+      );
+    }
+    return out;
+  }
+
   /** Phần A: danh sách lệnh đang bật cờ "cần kiểm lại phương án cắt", mới bật nhất trước. */
   async listCuttingRecheckPending(): Promise<CuttingRecheckPendingResponseDto[]> {
     const rows = await this.prisma.productionInvoice.findMany({
@@ -2998,6 +3400,17 @@ export class ProductionInvoicesService implements OnModuleInit {
           `SKU ${item.mfgProduct.factoryCode} đã được xử lý bởi 1 yêu cầu khác trong lúc Sếp từ chối - không ghi đè`,
         );
       }
+      // Việc 7 (gói màn Sếp): lịch sử "Giám đốc đã từ chối" ghi TRONG transaction - mã lệnh + SKU chụp từ dữ liệu đã đọc
+      // trước khi lệnh có thể bị xoá ngay bên dưới (hết SKU thì xoá PI). Ghi lỗi thì cả lần từ chối bị huỷ.
+      await recordBossRejection(tx, {
+        kind: 'LENH',
+        productionInvoiceItemIds: [item.id],
+        lenhDisplayCode: lenhDisplayCode(pi, pi.items),
+        skus: [this.toBossRejectionSku(item)],
+        reason,
+        rejectedById: actorUserId,
+        rejectedAt: data.decidedAt,
+      });
       const remaining = await tx.productionInvoiceItem.count({
         where: { productionInvoiceId: pi.id },
       });
@@ -3242,6 +3655,16 @@ export class ProductionInvoicesService implements OnModuleInit {
           `${pi.code} đã bị 1 yêu cầu khác xử lý (duyệt/từ chối) một phần trong lúc Sếp từ chối cả cụm - không ghi đè`,
         );
       }
+      // Việc 7 (gói màn Sếp): 1 dòng lịch sử cho cả đợt gộp, chụp mã lệnh ("LSX-A + LSX-B") + các SKU trước khi xoá PI.
+      await recordBossRejection(tx, {
+        kind: 'LENH',
+        productionInvoiceItemIds: itemIds,
+        lenhDisplayCode: lenhDisplayCode(pi, pi.items),
+        skus: pi.items.map((it) => this.toBossRejectionSku(it)),
+        reason,
+        rejectedById: actorUserId,
+        rejectedAt: decidedAt,
+      });
       await this.cuttingProposalsService.releaseForInvoice(tx, pi.id);
       await tx.productionInvoice.delete({ where: { id: pi.id } });
     });
@@ -3268,6 +3691,23 @@ export class ProductionInvoicesService implements OnModuleInit {
     this.publishRealtime('PRODUCTION_INVOICE', pi.id, 'REJECTED', actorUserId);
 
     return { movedItemIds: pi.items.map((i) => i.id.toString()) };
+  }
+
+  /** Ảnh chụp 1 SKU cho lịch sử Giám đốc từ chối (việc 7): mã, tên, số lượng, PO, khách. */
+  private toBossRejectionSku(item: PIItemWithRefs): {
+    skuCode: string;
+    skuName: string;
+    quantity: number | null;
+    poCode: string | null;
+    customerName: string | null;
+  } {
+    return {
+      skuCode: item.mfgProduct.factoryCode,
+      skuName: item.mfgProduct.name,
+      quantity: item.quantity ?? null,
+      poCode: item.salesOrder?.orderCode ?? null,
+      customerName: item.salesOrder?.customer?.name ?? null,
+    };
   }
 
   /**

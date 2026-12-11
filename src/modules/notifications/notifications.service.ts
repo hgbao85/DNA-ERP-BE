@@ -1,4 +1,5 @@
 import { BadRequestException, Inject, Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { randomUUID } from 'crypto';
 import { ClsService } from 'nestjs-cls';
 import {
   AuditAction,
@@ -18,6 +19,8 @@ import {
   IdempotencyKeyInUseException,
   lockIdempotencyKey,
 } from '../../common/utils/idempotency.util';
+import { findBossDigestRecipientIds } from '../../common/utils/boss-digest-recipients.util';
+import { vnDayKey } from '../../common/utils/floor-stats.util';
 import { loadLenhDisplayCodes } from '../../common/utils/lenh-code.util';
 import { PRISMA_SERVICE, PrismaServiceType, PrismaTx } from '../../prisma/prisma.service';
 import { AnnouncementResponseDto } from './dto/announcement-response.dto';
@@ -25,6 +28,7 @@ import { CreateNotificationDto } from './dto/create-notification.dto';
 import { ListNotificationsQueryDto } from './dto/list-notifications-query.dto';
 import { NotificationResponseDto } from './dto/notification-response.dto';
 import { UnreadCountResponseDto } from './dto/unread-count-response.dto';
+import { enqueueBossDigestItem } from './boss-digest-queue.util';
 import { isManualResolveType } from './notification-manual-resolve';
 import { NotificationLink, NotificationType, NOTIFICATION_TYPES } from './notification-types';
 import { RecipientResolverService } from './recipient-resolver.service';
@@ -214,6 +218,19 @@ export class NotificationsService {
     const link = def.link ? def.link(params) : null;
     const dedupeKey = options.dedupeKey ?? null;
 
+    // Gói màn Sếp (10/12/2026): loại "để biết" (cờ bossDigest) không gửi lẻ cho Giám đốc nhận tin sáng - ghi hàng chờ (SAU bước đổi
+    // mã PI -> LSX để mục mang số LSX). Người nhận khác giữ nguyên.
+    if ('bossDigest' in def && def.bossDigest === true) {
+      recipientIds = await this.divertToBossDigest(type, options, client, recipientIds, {
+        entityType: def.entityType,
+        title,
+        message,
+        params,
+        dedupeKey,
+      });
+      if (recipientIds.length === 0) return;
+    }
+
     if (dedupeKey) {
       const existing = await client.notification.findFirst({
         where: { type, dedupeKey, recipients: { some: { resolvedAt: null } } },
@@ -259,6 +276,62 @@ export class NotificationsService {
     // đây. Không có caller nào truyền tx hiện nay; nếu sau này có, caller phải tự phát sau commit.
     if (!options.tx) {
       this.publishCreated(notification, recipientIds, false);
+    }
+  }
+
+  /**
+   * Loại "để biết" (cờ `bossDigest`): bỏ khỏi `recipientIds` các userId thuộc tập người nhận tin sáng Giám đốc và ghi 1 mục
+   * hàng chờ (chỉ khi có ít nhất 1 người như vậy trong danh sách - tức là Giám đốc đáng lẽ nhận tin lẻ). Trả danh sách còn lại.
+   * - Có `options.tx`: ghi trong tx đó, lỗi ném ra (làm hỏng transaction của nơi gọi - không để mất mục).
+   * - Không `tx`: lỗi KHÔNG nuốt im - log, giữ nguyên người nhận (Giám đốc nhận tin lẻ như cũ: báo dư còn hơn mất) và báo Admin
+   *   BOSS_DIGEST_QUEUE_FAILED (1 tin / ngày VN). Lỗi tra người nhận tin sáng xử lý như lỗi ghi hàng chờ.
+   */
+  private async divertToBossDigest(
+    type: NotificationType,
+    options: EmitNotificationOptions,
+    client: PrismaServiceType | PrismaTx,
+    recipientIds: string[],
+    content: {
+      entityType: string;
+      title: string;
+      message: string;
+      params: Record<string, unknown>;
+      dedupeKey: string | null;
+    },
+  ): Promise<string[]> {
+    try {
+      const digestIds = new Set(await findBossDigestRecipientIds(client));
+      if (!recipientIds.some((id) => digestIds.has(id))) return recipientIds;
+      await enqueueBossDigestItem(client, {
+        type,
+        // Không có dedupeKey (vd STAGE_HANDOVER_OVERRIDE: mỗi lần mở chặn là 1 tin) thì mỗi lần 1 mục riêng, không gộp nhầm.
+        dedupeKey: content.dedupeKey ?? `${type}:${options.entityId ?? ''}:${randomUUID()}`,
+        entityType: options.entityId ? content.entityType : null,
+        entityId: options.entityId ?? null,
+        title: content.title,
+        message: content.message,
+        data: content.params,
+        actorId: options.actorId ?? null,
+        at: new Date(),
+      });
+      return recipientIds.filter((id) => !digestIds.has(id));
+    } catch (e) {
+      if (options.tx) throw e;
+      const reason = (e as Error).message;
+      this.logger.error(
+        `emit(${type}): ghi hàng chờ tin sáng Giám đốc lỗi - gửi lẻ như cũ: ${reason}`,
+      );
+      try {
+        await this.emit('BOSS_DIGEST_QUEUE_FAILED', {
+          params: { failedType: type, reason: 'lỗi ghi cơ sở dữ liệu' },
+          dedupeKey: `BOSS_DIGEST_QUEUE_FAILED:${vnDayKey(new Date())}`,
+        });
+      } catch (e2) {
+        this.logger.error(
+          `Không báo được Admin BOSS_DIGEST_QUEUE_FAILED: ${(e2 as Error).message}`,
+        );
+      }
+      return recipientIds;
     }
   }
 
