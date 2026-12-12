@@ -1,4 +1,4 @@
-import { BomOptionKind } from '../../generated/prisma/client';
+import { BomOptionKind, MaterialDetailKind } from '../../generated/prisma/client';
 import type { PrismaServiceType } from '../../prisma/prisma.service';
 
 /**
@@ -39,6 +39,24 @@ export function excludedMaterialIds(options: BomOptionRow[], choice: BomChoice):
     if (opt.materialId !== chosen) excluded.add(opt.materialId.toString());
   }
   return excluded;
+}
+
+/**
+ * Vải sofa (12/12/2026, Nhân: "màu vải sofa chọn theo từng dòng đơn, như vải nệm"): vải của hàng sofa khai ở dòng "Gỗ / vải / mút"
+ * (WOOD) của mảnh gỗ, mỗi màu 1 dòng. Vật tư phân loại Vải nệm (Material.detailKind CUSHION) trên dòng mảnh = vải sofa: tự thành
+ * lựa chọn CUSHION của bản định mức (SkusService.syncWoodFabricOptions), Sales chọn 1 màu / dòng đơn như vải nệm, và màu không chọn
+ * bị loại ở mua hàng / xuất phụ kiện qua đúng cơ chế excludedMaterialIds ở trên (dòng mảnh nào có vật tư nằm trong bom_option là
+ * "dòng chọn một"). Vải nệm là nhóm "Vật tư khác" nên trên dòng mảnh chỉ có thể nằm ở nhóm WOOD.
+ */
+export async function loadWoodFabricIds(
+  db: { pieceMaterialItem: PrismaServiceType['pieceMaterialItem'] },
+  bomRevisionId: bigint,
+): Promise<Set<string>> {
+  const rows = await db.pieceMaterialItem.findMany({
+    where: { bomRevisionId, material: { detailKind: MaterialDetailKind.CUSHION } },
+    select: { materialId: true },
+  });
+  return new Set(rows.map((r) => r.materialId.toString()));
 }
 
 /**

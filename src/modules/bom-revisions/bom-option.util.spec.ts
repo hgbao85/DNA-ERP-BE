@@ -1,5 +1,7 @@
 import { BomOptionKind } from '../../generated/prisma/client';
 import { BomOptionRow, excludedMaterialIds, loadBomOptionExclusions } from './bom-option.util';
+import { accessoryPlanForOrder } from '../accessory-issues/accessory-plan.util';
+import { accumulateConsumableRequired } from '../production-invoices/non-steel-demand.util';
 
 const WIRE = BomOptionKind.WIRE;
 const CUSHION = BomOptionKind.CUSHION;
@@ -100,5 +102,60 @@ describe('bom-option.util', () => {
       await expect(loadBomOptionExclusions(db, [])).resolves.toEqual(new Map());
       expect(findMany).not.toHaveBeenCalled();
     });
+  });
+});
+
+/**
+ * Vải sofa (12/12/2026): vải khai ở mảnh gỗ (mỗi màu 1 dòng "Gỗ / vải / mút") là tick CUSHION của bản định mức - dòng đơn chọn 1 màu,
+ * màu kia bị loại ở CẢ kế hoạch xuất phụ kiện lẫn nhu cầu mua (2 nơi dùng chung excludedMaterialIds).
+ */
+describe('vải sofa theo dòng đơn - đi qua excludedMaterialIds', () => {
+  const options = [option(20n, CUSHION, 71n), option(20n, CUSHION, 72n)];
+  const order = {
+    id: 5n,
+    bomRevisionId: 20n,
+    quantity: 3,
+    wireMaterialId: null,
+    cushionMaterialId: 72n,
+    warehouseCode: 'thanh-pham',
+  };
+  // Mảnh "Đệm ngồi" 2 mảnh / bộ: vải xám 71 hoặc vải be 72 (1,5 m / mảnh), mút 80 (1 tấm / mảnh, không phải lựa chọn).
+  const woodPieces = [{ bomRevisionId: 20n, pieceId: 9n, qtyPerUnit: 2 }];
+  const woodMaterials = [
+    { bomRevisionId: 20n, pieceId: 9n, materialId: 71n, qtyPerPiece: 1.5 },
+    { bomRevisionId: 20n, pieceId: 9n, materialId: 72n, qtyPerPiece: 1.5 },
+    { bomRevisionId: 20n, pieceId: 9n, materialId: 80n, qtyPerPiece: 1 },
+  ];
+
+  it('xuất phụ kiện theo lệnh chỉ có vải màu đã chọn + mút', () => {
+    const plan = accessoryPlanForOrder(
+      order,
+      excludedMaterialIds(options, order),
+      [],
+      woodPieces,
+      woodMaterials,
+    );
+    expect(plan.map((l) => [l.materialId, l.plannedQty])).toEqual([
+      [72n, 9],
+      [80n, 6],
+    ]);
+  });
+
+  it('nhu cầu mua chỉ cộng vải màu đã chọn', () => {
+    const dec = (n: number) => ({ toNumber: () => n });
+    const excluded = new Map([[order.id.toString(), excludedMaterialIds(options, order)]]);
+    const r = accumulateConsumableRequired(
+      [order] as never,
+      {
+        bomPieces: woodPieces,
+        pieceMaterialItems: woodMaterials.map((m) => ({ ...m, qtyPerPiece: dec(m.qtyPerPiece) })),
+        consumableBoms: [],
+        accessoryItems: [],
+      },
+      excluded,
+    );
+    expect(r.requiredByMaterial.has('71')).toBe(false);
+    expect(r.requiredByMaterial.get('72')).toBe(9);
+    expect(r.requiredByMaterial.get('80')).toBe(6);
   });
 });

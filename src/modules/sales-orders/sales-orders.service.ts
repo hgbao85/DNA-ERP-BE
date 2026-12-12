@@ -1030,7 +1030,11 @@ export class SalesOrdersService {
       };
       const problem =
         check('màu dây', optionsOf(productId, BomOptionKind.WIRE), it.wireMaterialId) ??
-        check('màu vải nệm', optionsOf(productId, BomOptionKind.CUSHION), it.cushionMaterialId);
+        check(
+          'màu vải nệm / vải sofa',
+          optionsOf(productId, BomOptionKind.CUSHION),
+          it.cushionMaterialId,
+        );
       if (problem) {
         const product = await this.prisma.mfgProduct.findUnique({
           where: { id: productId },

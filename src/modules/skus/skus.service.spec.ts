@@ -707,6 +707,16 @@ describe('SkusService', () => {
   });
 
   describe('updateManhQuota (materialLines Dây/Đinh/Tán rút/Nút nhựa trong mảnh)', () => {
+    /** Các lần hỏi ảnh của dòng mảnh lần lượt trả `responses`; lần hỏi vải sofa (where.material - loadWoodFabricIds) trả rỗng. */
+    const mockPhotoQueries = (...responses: unknown[][]) => {
+      let i = 0;
+      prisma.pieceMaterialItem.findMany.mockImplementation(
+        (args: { where?: { material?: unknown } }) =>
+          Promise.resolve(
+            args?.where?.material ? [] : responses[Math.min(i++, responses.length - 1)],
+          ),
+      );
+    };
     // 2026-10-24: mọi dòng Dây PHẢI là màu dây đã tick (không có "dây cố định"). Các test dưới đây dùng
     // vật tư Dây id 60, nên mặc định bản định mức đã tick đúng màu đó (wireOptions bỏ trống = giữ tick sẵn có).
     beforeEach(() => {
@@ -872,11 +882,10 @@ describe('SkusService', () => {
         { id: 60n, code: 'DAY-2LY', materialGroupId: SYSTEM_GROUP_IDS.WIRE },
       ]);
       // Lần 1: ảnh cũ của bản đang ghi; lần 2 (sau commit): ảnh đó không còn dòng định mức nào dùng.
-      prisma.pieceMaterialItem.findMany
-        .mockResolvedValueOnce([
-          { photoUrl: 'https://res.cloudinary.com/demo/image/upload/v1/old.jpg' },
-        ])
-        .mockResolvedValueOnce([]);
+      mockPhotoQueries(
+        [{ photoUrl: 'https://res.cloudinary.com/demo/image/upload/v1/old.jpg' }],
+        [],
+      );
       prisma.planForm.update.mockResolvedValue(planForm({ status: 'IN_PROGRESS' }));
 
       await service.updateManhQuota('5', {
@@ -912,9 +921,7 @@ describe('SkusService', () => {
         { id: 60n, code: 'DAY-2LY', materialGroupId: SYSTEM_GROUP_IDS.WIRE },
       ]);
       const oldUrl = 'https://res.cloudinary.com/demo/image/upload/v1/old.jpg';
-      prisma.pieceMaterialItem.findMany
-        .mockResolvedValueOnce([{ photoUrl: oldUrl }])
-        .mockResolvedValueOnce([{ photoUrl: oldUrl }]);
+      mockPhotoQueries([{ photoUrl: oldUrl }], [{ photoUrl: oldUrl }]);
       prisma.planForm.update.mockResolvedValue(planForm({ status: 'IN_PROGRESS' }));
 
       await service.updateManhQuota('5', {
@@ -951,7 +958,7 @@ describe('SkusService', () => {
         { id: 60n, code: 'DAY-2LY', materialGroupId: SYSTEM_GROUP_IDS.WIRE },
       ]);
       const sameUrl = 'https://res.cloudinary.com/demo/image/upload/v1/same.jpg';
-      prisma.pieceMaterialItem.findMany.mockResolvedValue([{ photoUrl: sameUrl }]);
+      mockPhotoQueries([{ photoUrl: sameUrl }]);
       prisma.planForm.update.mockResolvedValue(planForm({ status: 'IN_PROGRESS' }));
 
       await service.updateManhQuota('5', {
@@ -1560,6 +1567,145 @@ describe('SkusService', () => {
       });
 
       expect(prisma.bomOption.createMany).toHaveBeenCalled();
+    });
+
+    describe('vải sofa ở mảnh gỗ (12/12/2026) - tự đồng bộ thành tick CUSHION', () => {
+      const woodPiece = (materialIds: string[]) => ({
+        name: 'Manh tua',
+        qtyPerUnit: 1,
+        needsGo: true,
+        segments: [],
+        materialLines: materialIds.map((materialId) => ({
+          group: 'WOOD' as const,
+          materialId,
+          qtyPerPiece: 2,
+        })),
+      });
+      /** Lần hỏi vải sofa đầu (trước ghi đè) trả `prev`, lần sau trả `next`. */
+      const arrangeWoodFabric = (prev: bigint[], next: bigint[]) => {
+        let n = 0;
+        prisma.pieceMaterialItem.findMany.mockImplementation(
+          (args: { where?: { material?: unknown } }) =>
+            Promise.resolve(
+              args?.where?.material
+                ? (n++ === 0 ? prev : next).map((materialId) => ({ materialId }))
+                : [],
+            ),
+        );
+      };
+
+      beforeEach(() => {
+        arrangeManh();
+        prisma.material.findMany.mockResolvedValue([
+          {
+            id: 71n,
+            code: 'VAI-XAM',
+            materialGroupId: SYSTEM_GROUP_IDS.OTHER,
+            detailKind: 'CUSHION',
+          },
+          {
+            id: 72n,
+            code: 'VAI-BE',
+            materialGroupId: SYSTEM_GROUP_IDS.OTHER,
+            detailKind: 'CUSHION',
+          },
+        ]);
+      });
+
+      it('màu vải mới khai ở mảnh gỗ tự thêm vào tick CUSHION (Sales chọn theo dòng đơn)', async () => {
+        arrangeWoodFabric([], [71n, 72n]);
+
+        await service.updateManhQuota('5', {
+          pieces: [woodPiece(['71', '72'])],
+          enteredBy: 'NV Dinh muc',
+        });
+
+        expect(prisma.bomOption.createMany).toHaveBeenCalledWith({
+          data: [
+            { bomRevisionId: 10n, kind: 'CUSHION', materialId: 71n },
+            { bomRevisionId: 10n, kind: 'CUSHION', materialId: 72n },
+          ],
+        });
+        expect(prisma.bomOption.deleteMany).not.toHaveBeenCalled();
+      });
+
+      it('màu đã tick thì không thêm lại; bỏ 1 màu khỏi mảnh gỗ thì gỡ tick màu đó', async () => {
+        arrangeWoodFabric([71n, 72n], [71n]);
+        prisma.bomOption.findMany.mockResolvedValue([{ materialId: 71n }, { materialId: 72n }]);
+
+        await service.updateManhQuota('5', {
+          pieces: [woodPiece(['71'])],
+          enteredBy: 'NV Dinh muc',
+        });
+
+        expect(prisma.bomOption.createMany).not.toHaveBeenCalled();
+        expect(prisma.bomOption.deleteMany).toHaveBeenCalledWith({
+          where: { bomRevisionId: 10n, kind: 'CUSHION', materialId: { in: [72n] } },
+        });
+      });
+
+      it('không gỡ tick màu vải còn là dòng nệm ở Phụ kiện (do định mức chi tiết quản)', async () => {
+        arrangeWoodFabric([71n, 72n], [71n]);
+        prisma.bomOption.findMany.mockResolvedValue([{ materialId: 71n }, { materialId: 72n }]);
+        prisma.bomAccessoryItem.findMany.mockResolvedValue([{ materialId: 72n }]);
+
+        await service.updateManhQuota('5', {
+          pieces: [woodPiece(['71'])],
+          enteredBy: 'NV Dinh muc',
+        });
+
+        expect(prisma.bomOption.deleteMany).not.toHaveBeenCalled();
+      });
+
+      it('chặn bỏ màu vải sofa đang nằm trên dòng đơn chưa giao xong (409, nêu mã đơn)', async () => {
+        arrangeWoodFabric([71n, 72n], [71n]);
+        prisma.bomOption.findMany.mockResolvedValue([{ materialId: 71n }, { materialId: 72n }]);
+        prisma.salesOrderItem.findMany.mockResolvedValue([
+          {
+            shippedQty: 0,
+            totalQty: 20,
+            salesOrder: { orderCode: 'KH-0099' },
+            cushionMaterial: { code: 'VAI-BE' },
+          },
+        ]);
+
+        await expect(
+          service.updateManhQuota('5', { pieces: [woodPiece(['71'])], enteredBy: 'NV Dinh muc' }),
+        ).rejects.toThrow(/VAI-BE \(đơn KH-0099\)/);
+        expect(prisma.bomOption.deleteMany).not.toHaveBeenCalled();
+      });
+
+      it('định mức chi tiết lưu danh sách vải nệm KHÔNG gỡ mất vải sofa của mảnh gỗ', async () => {
+        arrangeDetail();
+        arrangeWoodFabric([71n], [71n]);
+        prisma.material.findMany.mockResolvedValue([
+          {
+            id: 90n,
+            code: 'NEM-A',
+            materialGroupId: SYSTEM_GROUP_IDS.OTHER,
+            detailKind: 'CUSHION',
+          },
+          {
+            id: 71n,
+            code: 'VAI-XAM',
+            materialGroupId: SYSTEM_GROUP_IDS.OTHER,
+            detailKind: 'CUSHION',
+          },
+        ]);
+
+        await service.updateDetailQuota('5', {
+          detailLines: [],
+          cushionOptions: ['90'],
+          enteredBy: 'NV PK',
+        });
+
+        expect(prisma.bomOption.createMany).toHaveBeenCalledWith({
+          data: [
+            { bomRevisionId: 10n, kind: 'CUSHION', materialId: 90n },
+            { bomRevisionId: 10n, kind: 'CUSHION', materialId: 71n },
+          ],
+        });
+      });
     });
 
     function arrangeDetail() {
@@ -2570,7 +2716,50 @@ describe('SkusService', () => {
         vatTuPhuKien: [],
         baoBiDongGoi: [],
         cushionOptions: [],
+        woodFabricOptions: [],
       });
+    });
+
+    it('vải sofa (12/12/2026): tick CUSHION của vải khai ở mảnh gỗ tách sang woodFabricOptions, vải nệm ở Phụ kiện giữ ở cushionOptions', async () => {
+      prisma.planForm.findUnique.mockResolvedValue(planForm({ origin: 'PRODUCTION_CONFIRM' }));
+      prisma.bomRevision.findMany
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([{ id: 99n, mfgProductId: 2n, status: 'ACTIVE' }]);
+      const mat = (id: bigint, code: string) => ({
+        id,
+        code,
+        name: code,
+        unit: 'm',
+        detailKind: 'CUSHION',
+        materialGroupId: SYSTEM_GROUP_IDS.OTHER,
+        imageUrl: null,
+      });
+      prisma.pieceMaterialItem.findMany.mockResolvedValue([
+        { bomRevisionId: 99n, pieceId: 1n, materialId: 71n, material: mat(71n, 'VAI-XAM') },
+      ]);
+      prisma.bomAccessoryItem.findMany.mockResolvedValue([
+        {
+          bomRevisionId: 99n,
+          materialId: 72n,
+          kind: 'ACCESSORY',
+          qtyPerUnit: { toNumber: () => 1 },
+          spec: null,
+          material: mat(72n, 'NEM-BE'),
+        },
+      ]);
+      prisma.bomOption.findMany.mockResolvedValue([
+        { bomRevisionId: 99n, kind: 'CUSHION', materialId: 71n, material: mat(71n, 'VAI-XAM') },
+        { bomRevisionId: 99n, kind: 'CUSHION', materialId: 72n, material: mat(72n, 'NEM-BE') },
+      ]);
+
+      const result = await service.findOne('5');
+      const dq = result.detailQuota as {
+        cushionOptions: { materialCode: string }[];
+        woodFabricOptions: { materialCode: string }[];
+      };
+
+      expect(dq.cushionOptions.map((o) => o.materialCode)).toEqual(['NEM-BE']);
+      expect(dq.woodFabricOptions.map((o) => o.materialCode)).toEqual(['VAI-XAM']);
     });
   });
 

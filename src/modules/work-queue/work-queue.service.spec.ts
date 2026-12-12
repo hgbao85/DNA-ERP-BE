@@ -383,6 +383,25 @@ describe('WorkQueueService', () => {
     expect(result.counts.kcsSon).toBe(1);
     // Không còn đếm thẳng các bảng AWAITING_QC.
     expect(prisma.cutBundle.count).not.toHaveBeenCalled();
+    // Lô Phôi / Hàn / Sơn đi qua kcs-pending; bảng lô chỉ còn được đếm thẳng cho tab Gỗ (lô tổ gỗ AWAITING_QC).
+    expect(prisma.productionBatch.count).toHaveBeenCalledTimes(1);
+    expect(prisma.productionBatch.count).toHaveBeenCalledWith({
+      where: { stage: 'GO', status: 'AWAITING_QC' },
+    });
+  });
+
+  it('KCS - tab Gỗ: số đỏ = số lô tổ gỗ chờ chấm (12/12/2026)', async () => {
+    prisma.productionBatch.count.mockResolvedValue(3);
+
+    const result = await service.getWorkQueue({ roles: ['KCS_STAFF'], warehouseScope: null });
+
+    expect(result.counts.kcsGo).toBe(3);
+  });
+
+  it('không phải KCS thì không có khoá kcsGo', async () => {
+    const result = await service.getWorkQueue({ roles: ['SALES_STAFF'], warehouseScope: null });
+
+    expect(result.counts).not.toHaveProperty('kcsGo');
     expect(prisma.productionBatch.count).not.toHaveBeenCalled();
   });
 
