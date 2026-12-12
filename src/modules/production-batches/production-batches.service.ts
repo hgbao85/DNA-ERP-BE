@@ -2103,12 +2103,15 @@ export class ProductionBatchesService {
    * lại logic thẳng để tránh rủi ro sửa nhầm đường thật đang chạy. Mỗi order có thể có
    * bomRevisionId khác nhau (khác mfgProduct/khác revision tại thời điểm duyệt) nên bomPieces/
    * rawMaterialOnHand phải nhóm theo revision, không nhóm thẳng theo order.
+   *
+   * Nhận thêm stage GO (12/12/2026, ô "Tổ gỗ" Bảng mốc): mảnh BomPiece.needsGo + lô GO thủ kho Gỗ báo - chỉ để XEM. Báo lô GO
+   * vẫn đi riêng GoBatchesService.report(), create()/getBatchPlan() vẫn chỉ nhận PHOI/HAN/SON.
    */
   async getBatchPlanBatch(
     productionOrderIds: string[],
     stage: MfgStage,
   ): Promise<Record<string, ProductionBatchPlanResponseDto>> {
-    this.assertConsumableStage(stage);
+    if (stage !== MfgStage.GO) this.assertConsumableStage(stage);
     const result: Record<string, ProductionBatchPlanResponseDto> = {};
     if (productionOrderIds.length === 0) return result;
 
@@ -2597,6 +2600,8 @@ export class ProductionBatchesService {
    *  nếu có PieceMaterialYield (vd "pat" cắt từ tấm sắt lá, cần Hàn sau khi cắt - khác chân nhôm
    *  needsHan=false không cần Hàn). Quyết định nghiệp vụ 2026-08-22. */
   private stageNeedsFilter(stage: Exclude<MfgStage, 'PHOI'>): Prisma.BomPieceWhereInput {
+    // GO: chỉ getBatchPlanBatch() (xem) tới được đây - mảnh gỗ do tổ gỗ làm.
+    if (stage === MfgStage.GO) return { needsGo: true };
     return stage === MfgStage.HAN ? { needsHan: true } : { needsSon: true };
   }
 

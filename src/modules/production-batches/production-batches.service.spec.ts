@@ -2099,6 +2099,23 @@ describe('ProductionBatchesService', () => {
       expect(result['1'].items[0].qtyPerUnit).toBe(bomPieceRow.qtyPerUnit);
     });
 
+    it('stage GO (12/12/2026, ô Tổ gỗ Bảng mốc): đọc mảnh needsGo + lô GO; getBatchPlan đơn vẫn chặn GO', async () => {
+      prisma.productionBatch.findMany.mockResolvedValue([
+        { productionOrderId: 1n, pieceId: 40n, status: 'AWAITING_QC', reportedQty: 3 },
+        { productionOrderId: 1n, pieceId: 40n, status: 'QC_DONE', reportedQty: 4 },
+      ]);
+      const result = await service.getBatchPlanBatch(['1'], MfgStage.GO);
+
+      expect(prisma.bomPiece.findMany).toHaveBeenCalledWith({
+        where: { bomRevisionId: { in: [order.bomRevisionId] }, needsGo: true },
+        include: { piece: true },
+      });
+      const calls = prisma.productionBatch.findMany.mock.calls as [{ where: object }][];
+      expect(calls[0][0].where).toMatchObject({ stage: MfgStage.GO });
+      expect(result['1'].items[0]).toMatchObject({ awaitingQcQty: 3, passedQty: 4 });
+      await expect(service.getBatchPlan('1', MfgStage.GO)).rejects.toThrow(BadRequestException);
+    });
+
     it('getBatchPlan trả qtyPerUnit và có trong JSON sau serialize (lỗi B, 17/11/2026)', async () => {
       const result = await service.getBatchPlan('1', MfgStage.HAN);
 

@@ -132,7 +132,7 @@ describe('MilestoneBoardService', () => {
         Promise.resolve({
           '10': {
             items:
-              stage === 'PHOI'
+              stage === 'PHOI' || stage === 'GO'
                 ? []
                 : [{ plannedQty: 50, passedQty: 20, awaitingQcQty: 5, openQty: 5 }],
             materialYieldItems: [],
@@ -214,12 +214,15 @@ describe('MilestoneBoardService', () => {
   });
 
   // Phần A – Đợt 3
-  it('nhãn Nhập đan + Lắp ráp + Chuyền kiểm nối tiếp nhau (11 mốc)', async () => {
+  it('nhãn Nhập đan + Tổ gỗ + Lắp ráp + Chuyền kiểm nối tiếp nhau (12 mốc)', async () => {
     const { rows } = await service.getBoard(NOW);
-    expect(rows[0].milestones).toHaveLength(11);
+    expect(rows[0].milestones).toHaveLength(12);
     const keys = rows[0].milestones.map((m) => m.key);
-    // Hàng gỗ/sofa (11/12/2026): ô Lắp ráp giữa Nhập đan và Chuyền kiểm.
-    expect(keys.indexOf('LAP_RAP')).toBe(keys.indexOf('DAN') + 1);
+    // Hàng gỗ/sofa: Tổ gỗ (12/12/2026) rồi Lắp ráp (11/12/2026) giữa Nhập đan và Chuyền kiểm; Khung CK vẫn ngay sau Sơn.
+    expect(keys.indexOf('KHUNG')).toBe(keys.indexOf('SON') + 1);
+    expect(keys.indexOf('TO_GO')).toBe(keys.indexOf('DAN') + 1);
+    expect(keys.indexOf('LAP_RAP')).toBe(keys.indexOf('TO_GO') + 1);
+    expect(cell(rows, 'TO_GO').label).toBe('Tổ gỗ');
     expect(keys.indexOf('CHUYEN_KIEM')).toBe(keys.indexOf('LAP_RAP') + 1);
     expect(cell(rows, 'DAN').label).toBe('Nhập đan');
     expect(cell(rows, 'CHUYEN_KIEM').label).toBe('Chuyền kiểm');
@@ -241,6 +244,69 @@ describe('MilestoneBoardService', () => {
     ({ rows } = await service.getBoard(NOW));
     expect(cell(rows, 'LAP_RAP')).toMatchObject({ done: 3, deadline: '2026-11-03' });
     expect(cell(rows, 'LAP_RAP').reason).toMatch(/^Đã lắp 3\//);
+  });
+
+  it('Tổ gỗ: SKU sắt = Không cần; SKU gỗ đếm đạt + chờ KCS theo mảnh (chặn trần), hạn = Bắt đầu lắp ráp; Khung CK không gồm gỗ', async () => {
+    let { rows } = await service.getBoard(NOW);
+    expect(batches.getBatchPlanBatch).toHaveBeenCalledWith(['10'], 'GO');
+    expect(cell(rows, 'TO_GO')).toMatchObject({ status: 'NA', need: 0, reason: null });
+
+    prisma.productionInvoiceItem.findMany.mockResolvedValue([
+      item(1n, {
+        stages: [
+          { stageType: 'ASSEMBLY_START', deadline: d('2026-10-30') },
+          { stageType: 'ASSEMBLY_DONE', deadline: d('2026-11-03') },
+        ],
+      }),
+    ]);
+    batches.getBatchPlanBatch.mockImplementation((_ids: string[], stage: string) =>
+      Promise.resolve({
+        '10': {
+          items:
+            stage === 'GO'
+              ? [
+                  // Mặt bàn: 50 cần, đạt 30 + chờ KCS 10 = 40. Chân gỗ: 100 cần, báo lố 120 -> chặn 100.
+                  { plannedQty: 50, passedQty: 30, awaitingQcQty: 10, openQty: 0 },
+                  { plannedQty: 100, passedQty: 90, awaitingQcQty: 30, openQty: 0 },
+                ]
+              : [],
+          materialYieldItems: [],
+        },
+      }),
+    );
+    ({ rows } = await service.getBoard(NOW));
+    expect(cell(rows, 'TO_GO')).toMatchObject({
+      need: 150,
+      done: 140,
+      percent: 93,
+      deadline: '2026-10-30',
+      status: 'DUE_SOON',
+      daysLeft: 1,
+      reason: 'Đã làm 93% (140/150 mảnh gỗ)',
+    });
+    // Khung CK chỉ gộp Phôi/Hàn/Sơn: cần = 400 đoạn Phôi (Hàn/Sơn rỗng), 150 mảnh gỗ không cộng vào.
+    expect(cell(rows, 'KHUNG').need).toBe(400);
+
+    // Chưa lưu ngày Bắt đầu lắp ráp -> Chưa đặt hạn (không mượn hạn Lắp ráp xong).
+    prisma.productionInvoiceItem.findMany.mockResolvedValue([
+      item(1n, { stages: [{ stageType: 'ASSEMBLY_DONE', deadline: d('2026-11-03') }] }),
+    ]);
+    ({ rows } = await service.getBoard(NOW));
+    expect(cell(rows, 'TO_GO')).toMatchObject({ status: 'NO_DEADLINE', deadline: null });
+  });
+
+  it('nguồn lô GO lỗi -> chỉ ô Tổ gỗ "Chưa biết"', async () => {
+    const real = batches.getBatchPlanBatch.getMockImplementation() as (
+      ids: string[],
+      stage: string,
+    ) => Promise<unknown>;
+    batches.getBatchPlanBatch.mockImplementation((ids: string[], stage: string) =>
+      stage === 'GO' ? Promise.reject(new Error('timeout')) : real(ids, stage),
+    );
+    const { rows, failedSources } = await service.getBoard(NOW);
+    expect(failedSources).toEqual(['production-batch-plan(GO)']);
+    expect(cell(rows, 'TO_GO').status).toBe('UNKNOWN');
+    expect(cell(rows, 'HAN').status).toBe('DUE_SOON');
   });
 
   it('Chuyền kiểm: tiến độ theo mảnh, đã kiểm chặn trần từng mảnh; chấm theo hạn TRANSFER_CHECK', async () => {

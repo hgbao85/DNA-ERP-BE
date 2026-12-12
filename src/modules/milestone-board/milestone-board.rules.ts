@@ -10,6 +10,7 @@ export type MilestoneKey =
   | 'SON'
   | 'KHUNG'
   | 'DAN'
+  | 'TO_GO'
   | 'LAP_RAP'
   | 'CHUYEN_KIEM'
   | 'MUA_VT_CON_LAI'
@@ -24,6 +25,9 @@ export const MILESTONES: { key: MilestoneKey; label: string }[] = [
   { key: 'SON', label: 'Sơn' },
   { key: 'KHUNG', label: 'Khung CK' },
   { key: 'DAN', label: 'Nhập đan' },
+  // Hàng gỗ/sofa (12/12/2026): tổ gỗ làm mảnh gỗ (lô GO, KCS chấm). Đứng ngay trước Lắp ráp vì đủ mảnh gỗ mới lắp được - không
+  // xen giữa Phôi/Hàn/Sơn và "Khung CK" (Khung CK là khung sắt = gộp 3 tổ đó, không gồm tổ gỗ). SKU không có mảnh gỗ = "Không cần".
+  { key: 'TO_GO', label: 'Tổ gỗ' },
   // Hàng gỗ/sofa (11/12/2026): lắp ráp xong mới sang chuyền kiểm. SKU không có mảnh gỗ = "Không cần".
   { key: 'LAP_RAP', label: 'Lắp ráp' },
   // Phần A – Đợt 3 (YC10): thêm ô Chuyền kiểm ngay sau Nhập đan.
