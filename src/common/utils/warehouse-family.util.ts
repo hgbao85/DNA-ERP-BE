@@ -4,7 +4,8 @@
  * kho phụ do Admin tạo thêm dạng '{gia-đình}-{n}' (xem warehouses.service.ts, trước 2026-09-03
  * chỉ 'thanh-pham' được thiết kế đa-instance - nay mở rộng cho cả 3).
  */
-export const WAREHOUSE_FAMILIES = ['phoi-son-han', 'vat-tu-tp', 'thanh-pham'] as const;
+// 'go' (12/12/2026): kho Gỗ Phú An 'go-pa' - giữ mảnh gỗ tổ gỗ làm xong đã qua KCS, chuyển thẳng sang kho Thành phẩm.
+export const WAREHOUSE_FAMILIES = ['phoi-son-han', 'vat-tu-tp', 'thanh-pham', 'go'] as const;
 export type WarehouseFamily = (typeof WAREHOUSE_FAMILIES)[number];
 
 /** code khớp đúng 1 gia đình nếu bằng chính tên gia đình, hoặc có prefix '{gia-đình}-'. */

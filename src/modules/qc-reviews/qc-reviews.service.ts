@@ -15,6 +15,7 @@ import {
   ProductionBatchStatus,
   StepBundleStatus,
   SteelIssueStatus,
+  WarehouseKind,
 } from '../../generated/prisma/client';
 import { Paginated } from '../../common/dto/paginated-response.dto';
 import { BUSINESS_ROLES, DEFAULT_ROLES } from '../../common/constants/roles.constant';
@@ -44,6 +45,7 @@ import { isStatsEntryEnabled } from '../floor/floor-actor';
 import { loadDefaultWorkshopId, queueWorkshopIdOfPi } from '../floor/floor-queue-workshop.util';
 import { PaintTransferReminderService } from '../warehouse-transfers/paint-transfer-reminder.service';
 import { RealtimeService } from '../../realtime/realtime.service';
+import { WorkshopWarehouseResolver } from '../stock/workshop-warehouse.util';
 import { CreateQcReviewDto } from './dto/create-qc-review.dto';
 import { CreateSteelIssueQcReviewDto } from './dto/create-steel-issue-qc-review.dto';
 import { ListQcReviewsQueryDto } from './dto/list-qc-reviews-query.dto';
@@ -81,6 +83,8 @@ interface QcResultOptions {
   passedItemKeys?: string[];
   passedQty?: number;
   shortQty?: number;
+  /** Tổ gỗ (12/12/2026): mã kho Gỗ - thủ kho Gỗ nhận thêm tin (báo lại phần lỗi, chuyển mảnh đạt). */
+  warehouseCodes?: string[];
 }
 
 const QC_REVIEW_INCLUDE = {
@@ -231,6 +235,7 @@ export class QcReviewsService {
             ...(todo ? { todo } : {}),
             ...(stats ?? {}),
             ...ws,
+            ...(opts?.warehouseCodes?.length ? { warehouseCodes: opts.warehouseCodes } : {}),
           },
         });
       } else {
@@ -249,6 +254,7 @@ export class QcReviewsService {
             ...(opts?.passedQty != null ? { passedQty: opts.passedQty } : {}),
             ...(passedToday > 0 ? { passedToday } : {}),
             ...(opts?.note ? { note: opts.note } : {}),
+            ...(opts?.warehouseCodes?.length ? { warehouseCodes: opts.warehouseCodes } : {}),
           },
         });
       }
@@ -432,6 +438,28 @@ export class QcReviewsService {
     };
   }
 
+  /** Tổ gỗ (12/12/2026): mã kho Gỗ nhận tin + câu việc cần làm khi có lỗi. Lỗi tra kho chỉ ghi log (tin vẫn tới QLSX). */
+  private async goNoticeExtra(
+    failedQty: number,
+  ): Promise<{ todo?: string; warehouseCodes?: string[] }> {
+    const todo =
+      failedQty > 0
+        ? `Tổ gỗ làm bù ${failedQty} mảnh rồi thủ kho Gỗ báo lại ở "Tổ gỗ báo mảnh"; KCS chấm lô mới.`
+        : undefined;
+    try {
+      const w = await new WorkshopWarehouseResolver(this.prisma).kindWarehouseOf(
+        WarehouseKind.GO,
+        null,
+      );
+      return { ...(todo ? { todo } : {}), ...(w ? { warehouseCodes: [w.code] } : {}) };
+    } catch (error) {
+      this.logger.error(
+        `Failed to resolve GO warehouse for QC notice: ${(error as Error).message}`,
+      );
+      return todo ? { todo } : {};
+    }
+  }
+
   /**
    * Xưởng nơi sơn của lô Sơn (lệnh Phước An sơn ở Phú An) để tin KCS đi đúng QLSX. Tra riêng theo productionOrderId vì
    * include của ProductionBatch không có id lệnh. Lỗi chỉ ghi log, trả undefined (tin lọc theo mã lệnh như cũ).
@@ -560,6 +588,9 @@ export class QcReviewsService {
         return BUSINESS_ROLES.PHOI_STAFF;
       case MfgStage.HAN:
         return BUSINESS_ROLES.HAN_STAFF;
+      // Tổ gỗ không có tài khoản tổ - tin tới QLSX (vai này) + thủ kho Gỗ (QcResultOptions.warehouseCodes).
+      case MfgStage.GO:
+        return BUSINESS_ROLES.PRODUCTION_MANAGER;
       case MfgStage.SON:
       default:
         return BUSINESS_ROLES.SON_STAFF;
@@ -1250,15 +1281,29 @@ export class QcReviewsService {
       batch.stage === MfgStage.SON
         ? await this.paintWorkshopIdOfOrder(batch.productionOrderId)
         : undefined;
+    // Tổ gỗ: tin kết quả tới thủ kho Gỗ (người báo lại phần lỗi / chuyển mảnh đạt), câu việc riêng thay câu "quét mã QR".
+    const goExtra = batch.stage === MfgStage.GO ? await this.goNoticeExtra(dto.failedQty) : {};
     await this.notifyQcResult(
       batch.productionOrder?.productionInvoiceItem?.productionInvoice?.code ?? `#${batch.id}`,
       dto.failedQty,
       this.mfgStageToSenderRole(batch.stage),
       {
-        ...this.withShortText(dto.failedQty, shortQty, 'mảnh'),
+        ...this.withShortText(
+          dto.failedQty,
+          shortQty,
+          'mảnh',
+          goExtra.todo ? { todo: goExtra.todo } : undefined,
+        ),
         ...(sonWorkshopId ? { workshopId: sonWorkshopId } : {}),
+        ...(goExtra.warehouseCodes ? { warehouseCodes: goExtra.warehouseCodes } : {}),
         stageLabel:
-          batch.stage === MfgStage.HAN ? 'Hàn' : batch.stage === MfgStage.SON ? 'Sơn' : 'Phôi',
+          batch.stage === MfgStage.HAN
+            ? 'Hàn'
+            : batch.stage === MfgStage.SON
+              ? 'Sơn'
+              : batch.stage === MfgStage.GO
+                ? 'Gỗ'
+                : 'Phôi',
         itemLabel: batch.piece?.name,
         stageKey: batch.stage,
         itemKey: `piece${batch.pieceId}`,

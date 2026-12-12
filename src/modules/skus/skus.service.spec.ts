@@ -494,6 +494,28 @@ describe('SkusService', () => {
     });
   });
 
+  describe('mảnh gỗ (needsGo, 11/12/2026)', () => {
+    const check = (pieces: unknown[]) =>
+      (
+        service as unknown as { assertWoodPiecesHaveNoSteel: (p: unknown[]) => void }
+      ).assertWoodPiecesHaveNoSteel(pieces);
+
+    it('chặn mảnh gỗ có khai đoạn sắt', () => {
+      expect(() =>
+        check([{ name: 'Mặt bàn gỗ', needsGo: true, segments: [{ materialId: '1' }] }]),
+      ).toThrow(/Mặt bàn gỗ/);
+    });
+
+    it('cho mảnh gỗ không sắt và mảnh sắt thường cùng SKU', () => {
+      expect(() =>
+        check([
+          { name: 'Mặt bàn gỗ', needsGo: true, segments: [] },
+          { name: 'Khung chân', segments: [{ materialId: '1' }] },
+        ]),
+      ).not.toThrow();
+    });
+  });
+
   describe('updateManhQuota (segments Sắt)', () => {
     it('resolves-or-creates Piece + SegmentSpec and writes BomPiece/PieceBom on a lazily-created DRAFT revision', async () => {
       prisma.planForm.findUnique.mockResolvedValue(planForm({ status: 'IN_PROGRESS' }));
@@ -537,6 +559,7 @@ describe('SkusService', () => {
             isWoven: false,
             needsHan: true,
             needsSon: true,
+            needsGo: false,
           },
         ],
       });

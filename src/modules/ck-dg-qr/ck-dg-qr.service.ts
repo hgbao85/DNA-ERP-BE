@@ -50,6 +50,11 @@ import {
   validateKcsGrade,
 } from './ck-dg-caps.util';
 import { CK_DG_QR_DISABLED_MESSAGE, isCkDgQrEnabled } from './ck-dg-qr.config';
+import {
+  assemblyReadyCap,
+  capReadyByAssembly,
+  loadAssembledSetsByItem,
+} from '../../common/utils/assembly-progress.util';
 import type {
   CancelPackingReportDto,
   GradeTransferCheckBatchDto,
@@ -242,6 +247,7 @@ export class CkDgQrService {
           productionOrderId: item.order.id,
           pieceId,
           isWoven: bomPiece.isWoven,
+          bomRevisionId: item.order.bomRevisionId,
         });
         const available = transferCheckAvailable(readyQty, usage);
         const qty = dto.passedQty + dto.defectQty;
@@ -721,6 +727,11 @@ export class CkDgQrService {
           _sum: { kcsScrapQty: true },
         }),
       ]);
+    // Hàng gỗ/sofa (12/12/2026): chặn "Hiện có" theo số bộ lắp xong.
+    const hasWood = bomPieces.some((bp) => bp.needsGo);
+    const assembledSets = hasWood
+      ? ((await loadAssembledSetsByItem(this.prisma, [itemId])).get(itemId.toString()) ?? 0)
+      : 0;
     const map = <T extends { pieceId: bigint }>(rows: T[], f: (r: T) => number) =>
       new Map(rows.map((r) => [r.pieceId.toString(), f(r)]));
     const received = map(receipts, (r) => r._sum.qty ?? 0);
@@ -735,7 +746,10 @@ export class CkDgQrService {
     const scrapBy = map(scrapped, (r) => r._sum.kcsScrapQty ?? 0);
     return bomPieces.map((bp) => {
       const k = bp.pieceId.toString();
-      const readyQty = (bp.isWoven ? received : transferred).get(k) ?? 0;
+      const readyQty = capReadyByAssembly(
+        (bp.isWoven ? received : transferred).get(k) ?? 0,
+        assemblyReadyCap(hasWood, assembledSets, bp.qtyPerUnit),
+      );
       const usage = {
         checkedQty: checkedBy.get(k) ?? 0,
         pendingQty: pendingBy.get(k) ?? 0,

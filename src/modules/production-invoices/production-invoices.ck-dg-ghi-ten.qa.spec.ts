@@ -92,6 +92,12 @@ describe('ProductionInvoicesService - CK / ĐG ghi tên (QA 09/12/2026)', () => 
       bomPiece: {
         findUnique: jest.fn().mockResolvedValue(bomPiece),
         findMany: jest.fn().mockResolvedValue([bomPiece]),
+        findFirst: jest.fn().mockResolvedValue(null),
+      },
+      // Hàng gỗ/sofa (12/12/2026): không có lắp ráp.
+      assemblyRecord: {
+        aggregate: jest.fn().mockResolvedValue({ _sum: { setsAssembled: null } }),
+        groupBy: jest.fn().mockResolvedValue([]),
       },
       weavingReceipt: {
         aggregate: jest.fn().mockResolvedValue({ _sum: { qty: 100 } }),

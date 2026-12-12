@@ -655,6 +655,7 @@ export class StockLedgerService {
     const materialIssueIds = idsOf(StockLedgerRefType.MATERIAL_ISSUE);
     const batchIds = idsOf(StockLedgerRefType.SEGMENT_CONSUME);
     const packagingIssueIds = idsOf(StockLedgerRefType.PACKAGING_ISSUE);
+    const accessoryIssueIds = idsOf(StockLedgerRefType.ACCESSORY_ISSUE);
     const materialYieldIssueIds = idsOf(StockLedgerRefType.MATERIAL_YIELD_CONSUME);
     const weavingIssueMaterialIds = idsOf(StockLedgerRefType.WEAVING_ISSUE_MATERIAL);
     const steelIssueIds = idsOf(StockLedgerRefType.STEEL_ISSUE);
@@ -671,6 +672,7 @@ export class StockLedgerService {
       materialIssues,
       batches,
       packagingIssues,
+      accessoryIssues,
       materialYieldIssues,
       weavingIssueMaterials,
       steelIssues,
@@ -690,6 +692,12 @@ export class StockLedgerService {
       packagingIssueIds.length
         ? this.prisma.packagingIssue.findMany({
             where: { id: { in: packagingIssueIds.map((id) => parseBigIntId(id)) } },
+            select: { id: true, ...productionOrderSalesOrderSelect },
+          })
+        : Promise.resolve([]),
+      accessoryIssueIds.length
+        ? this.prisma.accessoryIssue.findMany({
+            where: { id: { in: accessoryIssueIds.map((id) => parseBigIntId(id)) } },
             select: { id: true, ...productionOrderSalesOrderSelect },
           })
         : Promise.resolve([]),
@@ -745,6 +753,13 @@ export class StockLedgerService {
         p.productionOrder?.productionInvoiceItem?.salesOrder?.orderCode,
       );
     }
+    for (const a of accessoryIssues) {
+      putIfPresent(
+        StockLedgerRefType.ACCESSORY_ISSUE,
+        a.id,
+        a.productionOrder?.productionInvoiceItem?.salesOrder?.orderCode,
+      );
+    }
     for (const y of materialYieldIssues) {
       putIfPresent(
         StockLedgerRefType.MATERIAL_YIELD_CONSUME,
@@ -785,6 +800,7 @@ export class StockLedgerService {
     const materialIssueIds = idsOf(StockLedgerRefType.MATERIAL_ISSUE);
     const batchIds = idsOf(StockLedgerRefType.SEGMENT_CONSUME);
     const packagingIssueIds = idsOf(StockLedgerRefType.PACKAGING_ISSUE);
+    const accessoryIssueIds = idsOf(StockLedgerRefType.ACCESSORY_ISSUE);
     const materialYieldIssueIds = idsOf(StockLedgerRefType.MATERIAL_YIELD_CONSUME);
     const weavingIssueMaterialIds = idsOf(StockLedgerRefType.WEAVING_ISSUE_MATERIAL);
     const steelIssueIds = idsOf(StockLedgerRefType.STEEL_ISSUE);
@@ -803,6 +819,7 @@ export class StockLedgerService {
       materialIssues,
       batches,
       packagingIssues,
+      accessoryIssues,
       materialYieldIssues,
       weavingIssueMaterials,
       steelIssues,
@@ -823,6 +840,12 @@ export class StockLedgerService {
       packagingIssueIds.length
         ? this.prisma.packagingIssue.findMany({
             where: { id: { in: packagingIssueIds.map((id) => parseBigIntId(id)) } },
+            select: { id: true, ...productionOrderPiSelect },
+          })
+        : Promise.resolve([]),
+      accessoryIssueIds.length
+        ? this.prisma.accessoryIssue.findMany({
+            where: { id: { in: accessoryIssueIds.map((id) => parseBigIntId(id)) } },
             select: { id: true, ...productionOrderPiSelect },
           })
         : Promise.resolve([]),
@@ -879,6 +902,13 @@ export class StockLedgerService {
         StockLedgerRefType.PACKAGING_ISSUE,
         p.id,
         p.productionOrder?.productionInvoiceItem?.productionInvoice?.code,
+      );
+    }
+    for (const a of accessoryIssues) {
+      putIfPresent(
+        StockLedgerRefType.ACCESSORY_ISSUE,
+        a.id,
+        a.productionOrder?.productionInvoiceItem?.productionInvoice?.code,
       );
     }
     for (const y of materialYieldIssues) {

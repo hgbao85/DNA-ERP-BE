@@ -44,6 +44,7 @@ export type RealtimeEntity =
   | 'QC_REVIEW'
   | 'MATERIAL_ISSUE'
   | 'PACKAGING_ISSUE'
+  | 'ACCESSORY_ISSUE'
   | 'MATERIAL_YIELD_ISSUE'
   | 'WEAVING_ISSUE'
   | 'STOCK'
@@ -101,6 +102,11 @@ export const REALTIME_ENTITY_ROUTES: Record<RealtimeEntity, RealtimeEntityRoute>
   PACKAGING_ISSUE: {
     modules: [PERMISSION_MODULES.PACKAGING_ISSUE, PERMISSION_MODULES.STOCK],
     topics: ['packaging-issues', 'stock'],
+  },
+  // Phụ kiện theo lệnh (12/12/2026) - dùng chung quyền xem với xuất đóng gói (cùng thủ kho, cùng màn).
+  ACCESSORY_ISSUE: {
+    modules: [PERMISSION_MODULES.PACKAGING_ISSUE, PERMISSION_MODULES.STOCK],
+    topics: ['accessory-issues', 'stock'],
   },
   MATERIAL_YIELD_ISSUE: {
     modules: [PERMISSION_MODULES.MATERIAL_YIELD_ISSUE, PERMISSION_MODULES.STOCK],

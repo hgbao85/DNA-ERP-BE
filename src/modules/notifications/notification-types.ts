@@ -593,7 +593,7 @@ export interface QcSubmittedNotificationParams {
    *  CutBundle/bin-packing, khác hẳn `CUT_BUNDLE_TO_KCS` vốn luôn gắn 1 tab `kcs-phoi` cố định vì
    *  chỉ có đúng 1 nguồn - xem `ProductionBatchesService.assertMfgRoleMatchesStage()`). Bỏ trống
    *  cho `CUT_BUNDLE_TO_KCS` (không cần rẽ nhánh, luôn `kcs-phoi`). */
-  stage?: 'PHOI' | 'HAN' | 'SON';
+  stage?: 'PHOI' | 'HAN' | 'SON' | 'GO';
 }
 
 export interface QcResultNotificationParams {
@@ -618,6 +618,8 @@ export interface QcResultNotificationParams {
    *  "công nhân quét mã QR báo bù". `statsUserIds` = tài khoản thống kê (User.statsStages chứa tổ đó, đúng xưởng) nhận thêm tin. */
   statsEntry?: boolean;
   statsUserIds?: string[];
+  /** Tổ gỗ (12/12/2026, TUỲ CHỌN): mã kho của thủ kho nhận thêm tin (lô GO - thủ kho Gỗ là người báo lại / chuyển mảnh). */
+  warehouseCodes?: string[];
 }
 
 /** KCS chấm đạt (P1, 18/11/2026). `note` (vd câu "KCS ghi thiếu N ... so với số báo") thay câu mặc định "Không có lỗi.". */
@@ -632,6 +634,8 @@ export interface QcPassedNotificationParams {
   failedQty?: number;
   shortQty?: number;
   passedToday?: number;
+  /** Tổ gỗ (12/12/2026, TUỲ CHỌN): xem QcResultNotificationParams.warehouseCodes. */
+  warehouseCodes?: string[];
 }
 
 /** Phase 3b, nhóm 7.5-ii "Xuất vật tư tiêu hao / vật tư thành phẩm / bao bì" (xem changelog
@@ -1818,7 +1822,14 @@ const notificationTypeDefinitions = {
     message: () => 'Chờ KCS chấm.',
     link: (p: QcSubmittedNotificationParams) => ({
       module: 'production',
-      page: p.stage === 'SON' ? 'kcs-son' : p.stage === 'HAN' ? 'kcs-han' : 'kcs-phoi',
+      page:
+        p.stage === 'SON'
+          ? 'kcs-son'
+          : p.stage === 'HAN'
+            ? 'kcs-han'
+            : p.stage === 'GO'
+              ? 'kcs-go'
+              : 'kcs-phoi',
     }),
     recipients: () => ({ roles: [BUSINESS_ROLES.KCS_STAFF] }),
   } satisfies NotificationTypeDef<QcSubmittedNotificationParams>,
@@ -1974,6 +1985,10 @@ const notificationTypeDefinitions = {
       roles: [p.senderRole, BUSINESS_ROLES.PRODUCTION_MANAGER],
       // Gói 2: xưởng bật thống kê nhập thì tài khoản thống kê của tổ (đúng xưởng) nhận thêm tin để nhập bù.
       ...(p.statsUserIds?.length ? { userIds: p.statsUserIds } : {}),
+      // Tổ gỗ: thủ kho Gỗ (đúng kho) nhận tin để báo lại phần lỗi.
+      ...(p.warehouseCodes?.length
+        ? { warehouseIds: p.warehouseCodes, warehouseFamilies: false }
+        : {}),
     }),
   } satisfies NotificationTypeDef<QcResultNotificationParams>,
 
@@ -2000,7 +2015,13 @@ const notificationTypeDefinitions = {
       (p.note ??
         ((p.shortQty ?? 0) > 0 ? `KCS ghi thiếu ${p.shortQty} so với số báo.` : 'Không có lỗi.')) +
       ((p.passedToday ?? 0) > 1 ? ` Hôm nay ${p.passedToday} đợt đạt.` : ''),
-    recipients: () => ({ roles: [BUSINESS_ROLES.PRODUCTION_MANAGER] }),
+    // Tổ gỗ: thủ kho Gỗ (đúng kho) nhận thêm để lập phiếu chuyển mảnh đạt sang kho Thành phẩm.
+    recipients: (p: QcPassedNotificationParams) => ({
+      roles: [BUSINESS_ROLES.PRODUCTION_MANAGER],
+      ...(p.warehouseCodes?.length
+        ? { warehouseIds: p.warehouseCodes, warehouseFamilies: false }
+        : {}),
+    }),
   } satisfies NotificationTypeDef<QcPassedNotificationParams>,
 
   // ─── Phase 3b, nhóm 7.5-ii "Xuất vật tư tiêu hao / vật tư thành phẩm / bao bì" (2026-09-28,

@@ -38,6 +38,11 @@ import {
   PreparedPackagingIssue,
 } from '../packaging-issues/packaging-issues.service';
 import {
+  AccessoryIssueRow,
+  AccessoryIssuesService,
+  PreparedAccessoryIssue,
+} from '../accessory-issues/accessory-issues.service';
+import {
   MaterialYieldIssueRow,
   MaterialYieldIssuesService,
   PreparedMaterialYieldIssue,
@@ -112,6 +117,7 @@ type PreparedLine =
   | { lineId: bigint; kind: 'WEAVING_PIECE'; prepared: PreparedWeavingPiece }
   | { lineId: bigint; kind: 'WEAVING_MATERIAL'; prepared: PreparedWeavingMaterial }
   | { lineId: bigint; kind: 'PACKAGING'; prepared: PreparedPackagingIssue }
+  | { lineId: bigint; kind: 'ACCESSORY'; prepared: PreparedAccessoryIssue }
   | { lineId: bigint; kind: 'MATERIAL_YIELD'; prepared: PreparedMaterialYieldIssue }
   | { lineId: bigint; kind: 'MATERIAL_YIELD_RECIPE'; prepared: PreparedMaterialYieldRecipeIssue }
   | { lineId: bigint; kind: 'SEGMENT_HANDOVER'; prepared: PreparedSegmentHandover }
@@ -130,6 +136,8 @@ interface CheckedLine {
   weavingPiece?: PreparedWeavingPiece;
   /** Dòng đóng gói / vật tư kèm đan - kiểm tồn khả dụng ngay lúc lập phiếu (RPK.2). */
   packaging?: PreparedPackagingIssue;
+  /** Phụ kiện theo lệnh (12/12/2026) - kiểm tồn khả dụng ngay lúc lập phiếu như đóng gói. */
+  accessory?: PreparedAccessoryIssue;
   weavingMaterial?: PreparedWeavingMaterial;
   /** Giao nhận giữa tổ - kiểm trần trong transaction tạo phiếu. */
   segmentHandover?: PreparedSegmentHandover;
@@ -179,6 +187,8 @@ export class IssueSlipsService {
     @Optional() private readonly stageHandover?: StageHandoverService,
     // Pallet Sơn (24/11/2026) - dòng xuất đan quét pallet. @Optional: tắt công tắc thì không gắn pallet nào.
     @Optional() private readonly pallets?: PalletsService,
+    // Phụ kiện theo lệnh (12/12/2026) - dòng ACCESSORY. @Optional để test cũ dựng service không có vẫn chạy.
+    @Optional() private readonly accessory?: AccessoryIssuesService,
   ) {}
 
   async create(dto: CreateIssueSlipDto, userId: string, scope: string | null) {
@@ -216,6 +226,7 @@ export class IssueSlipsService {
           // RPK.2: đóng gói + vật tư kèm đan kiểm tồn cả lúc lập (trước đây chỉ lúc xác nhận - lập
           // được phiếu khi kho = 0).
           if (c.packaging) await this.packaging.assertStockForSlip(tx, c.packaging);
+          if (c.accessory) await this.accessoryOrThrow().assertStockForSlip(tx, c.accessory);
           if (c.weavingMaterial) {
             await this.weaving.assertMaterialCapInTx(tx, c.weavingMaterial, null);
             await this.weaving.assertMaterialStockForSlip(tx, c.weavingMaterial);
@@ -684,6 +695,7 @@ export class IssueSlipsService {
         const consumables: MaterialIssueRow[] = [];
         const weavingPieces: WeavingIssueRow[] = [];
         const packagings: PackagingIssueRow[] = [];
+        const accessories: AccessoryIssueRow[] = [];
         const yields: MaterialYieldIssueRow[] = [];
         const recipeIssues: MaterialYieldRecipeIssueRow[] = [];
         for (const p of order) {
@@ -710,6 +722,15 @@ export class IssueSlipsService {
               data: { packagingIssueId: issue.id },
             });
             packagings.push(issue);
+            continue;
+          }
+          if (p.kind === 'ACCESSORY') {
+            const issue = await this.accessoryOrThrow().createInTx(tx, p.prepared, userId, key);
+            await tx.issueSlipLine.update({
+              where: { id: p.lineId },
+              data: { accessoryIssueId: issue.id },
+            });
+            accessories.push(issue);
             continue;
           }
           if (p.kind === 'MATERIAL_YIELD') {
@@ -787,7 +808,15 @@ export class IssueSlipsService {
             confirmKey: idempotencyKey,
           },
         });
-        return { steel, consumables, weavingPieces, packagings, yields, recipeIssues };
+        return {
+          steel,
+          consumables,
+          weavingPieces,
+          packagings,
+          accessories,
+          yields,
+          recipeIssues,
+        };
       },
       { timeout: 60_000 },
     );
@@ -797,6 +826,7 @@ export class IssueSlipsService {
     for (const issue of done.consumables) await this.materialIssues.afterCreate(issue, userId);
     for (const issue of done.weavingPieces) await this.weaving.afterPieceIssue(issue, userId);
     for (const issue of done.packagings) await this.packaging.afterCreate(issue, userId);
+    for (const issue of done.accessories) this.accessory?.afterCreate(issue, userId);
     for (const issue of done.yields) await this.materialYield.afterCreate(issue, userId);
     for (const issue of done.recipeIssues)
       await this.materialYieldRecipe.afterCreate(issue, userId);
@@ -1015,6 +1045,25 @@ export class IssueSlipsService {
         packaging: prepared,
       };
     }
+    if (line.kind === IssueSlipLineKind.ACCESSORY) {
+      if (!line.productionOrderId) {
+        throw new BadRequestException('Dòng phụ kiện cần SKU (lệnh sản xuất)');
+      }
+      const prepared = await this.accessoryOrThrow().prepareIssue(
+        line.productionOrderId,
+        { materialId: line.materialId, issuedQty: line.qty, note: line.note?.trim() || undefined },
+        scope,
+      );
+      return {
+        dto: line,
+        materialId: prepared.materialBigId,
+        pieceId: null,
+        warehouseId: prepared.sourceWarehouse.id,
+        productionInvoiceId: null,
+        productionOrderId: prepared.order.id,
+        accessory: prepared,
+      };
+    }
     if (line.kind === IssueSlipLineKind.MATERIAL_YIELD) {
       if (!line.productionOrderId) {
         throw new BadRequestException('Dòng vật tư TP cần SKU (lệnh sản xuất)');
@@ -1165,6 +1214,14 @@ export class IssueSlipsService {
         scope,
       );
       return { lineId: line.id, kind: 'PACKAGING', prepared };
+    }
+    if (line.kind === IssueSlipLineKind.ACCESSORY) {
+      const prepared = await this.accessoryOrThrow().prepareIssue(
+        line.productionOrderId!.toString(),
+        { materialId: materialId.toString(), issuedQty: qty, note: line.note ?? undefined },
+        scope,
+      );
+      return { lineId: line.id, kind: 'ACCESSORY', prepared };
     }
     if (line.kind === IssueSlipLineKind.MATERIAL_YIELD) {
       const prepared = await this.materialYield.prepareIssue(
@@ -1365,6 +1422,7 @@ export class IssueSlipsService {
       case 'WEAVING_MATERIAL':
         return p.prepared.warehouseId;
       case 'PACKAGING':
+      case 'ACCESSORY':
         return p.prepared.sourceWarehouse.id;
       default:
         return p.prepared.warehouse.id;
@@ -1430,7 +1488,7 @@ export class IssueSlipsService {
     if (p.kind === 'STEEL') return `m:${pad(p.prepared.materialId)}`;
     if (p.kind === 'CONSUMABLE') return `m:${pad(p.prepared.materialBigId)}`;
     if (p.kind === 'WEAVING_MATERIAL') return `m:${pad(p.prepared.materialId)}`;
-    if (p.kind === 'PACKAGING' || p.kind === 'MATERIAL_YIELD') {
+    if (p.kind === 'PACKAGING' || p.kind === 'ACCESSORY' || p.kind === 'MATERIAL_YIELD') {
       return `m:${pad(p.prepared.materialBigId)}`;
     }
     if (p.kind === 'MATERIAL_YIELD_RECIPE') return `m:${pad(p.prepared.inputMaterial.id)}`;
@@ -1443,6 +1501,13 @@ export class IssueSlipsService {
     if (!this.pallets) throw new BadRequestException(PALLET_SON_DISABLED_MESSAGE);
     this.pallets.assertEnabled();
     return this.pallets;
+  }
+
+  /** Phụ kiện theo lệnh - luôn có trong app (AccessoryIssuesModule); test cũ dựng service không có thì báo rõ. */
+  private accessoryOrThrow(): AccessoryIssuesService {
+    if (!this.accessory)
+      throw new BadRequestException('Chưa nạp chức năng xuất phụ kiện theo lệnh');
+    return this.accessory;
   }
 
   private handover(): StageHandoverService {

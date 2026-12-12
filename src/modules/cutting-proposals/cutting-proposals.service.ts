@@ -6736,7 +6736,10 @@ export class CuttingProposalsService implements OnApplicationBootstrap {
     pieceBoms: Prisma.PieceBomGetPayload<{ include: { piece: true; segmentSpec: true } }>[],
     bomPieces: { pieceId: bigint; qtyPerUnit: number }[],
   ): BuiltBomRows {
-    if (pieceBoms.length === 0) {
+    // Hàng gỗ/sofa (11/12/2026): mảnh không có đoạn sắt nào (mặt bàn gỗ, nệm...) là hợp lệ - SKU
+    // không cắt sắt ra 0 dòng, đi tiếp emptySolverResponse(). Chỉ chặn khi bản định mức không có
+    // MẢNH nào (định mức trống thật).
+    if (pieceBoms.length === 0 && bomPieces.length === 0) {
       throw new NotFoundException(
         `Bản định mức ${bomRevisionId} không có dòng định mức mảnh nào để tính đề xuất`,
       );

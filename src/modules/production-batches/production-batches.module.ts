@@ -4,6 +4,8 @@ import { MaterialYieldIssuesModule } from '../material-yield-issues/material-yie
 import { StockModule } from '../stock/stock.module';
 import { NotificationsModule } from '../notifications/notifications.module';
 import { SegmentStockModule } from '../segment-stock/segment-stock.module';
+import { GoBatchesController } from './go-batches.controller';
+import { GoBatchesService } from './go-batches.service';
 import { ProductionBatchesController } from './production-batches.controller';
 import { ProductionBatchesService } from './production-batches.service';
 import { SegmentLegacyConversionController } from './segment-legacy-conversion.controller';
@@ -20,9 +22,14 @@ import { SegmentLegacyConversionService } from './segment-legacy-conversion.serv
     // Giao nhận giữa tổ (24/11/2026): cổng báo Hàn / Sơn theo hàng đã nhận.
     StageHandoverModule,
   ],
-  controllers: [ProductionBatchesController, SegmentLegacyConversionController],
+  // Tổ gỗ (12/12/2026): thủ kho Gỗ báo mảnh gỗ làm xong (GoBatchesController).
+  controllers: [
+    ProductionBatchesController,
+    SegmentLegacyConversionController,
+    GoBatchesController,
+  ],
   // Chuyển đổi tồn đoạn cũ (13/11/2026) - cần phía trừ (service này) + phía cộng (SegmentStockModule).
-  providers: [ProductionBatchesService, SegmentLegacyConversionService],
+  providers: [ProductionBatchesService, SegmentLegacyConversionService, GoBatchesService],
   exports: [ProductionBatchesService],
 })
 export class ProductionBatchesModule {}

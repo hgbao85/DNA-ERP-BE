@@ -3,6 +3,8 @@ import { CancelledGoodsService } from './order-cancellation/cancelled-goods.serv
 import { SegmentStockModule } from '../segment-stock/segment-stock.module';
 import { WarehouseTransfersModule } from '../warehouse-transfers/warehouse-transfers.module';
 import { Module } from '@nestjs/common';
+import { AssemblyRecordsController } from './assembly/assembly-records.controller';
+import { AssemblyRecordsService } from './assembly/assembly-records.service';
 import { CuttingProposalsModule } from '../cutting-proposals/cutting-proposals.module';
 import { MaterialYieldRecipesModule } from '../material-yield-recipes/material-yield-recipes.module';
 import { ProductionBatchesModule } from '../production-batches/production-batches.module';
@@ -49,10 +51,12 @@ import { OrderCancellationService } from './order-cancellation/order-cancellatio
     PlanFileController, // File Kế hoạch SX của KHSX (09/12/2026)
     // Huỷ lệnh theo SKU - đợt 1 (23/11/2026)
     OrderCancellationController,
+    AssemblyRecordsController, // Hàng gỗ/sofa (11/12/2026)
   ],
   providers: [
     CancelledGoodsService, // Huỷ lệnh đợt 2 - Q5/Q6
     ProductionInvoicesService,
+    AssemblyRecordsService, // Hàng gỗ/sofa (11/12/2026)
     PieceMaterialYieldPurchaseService,
     ConsumableMaterialPurchaseService,
     MaterialYieldRecipePurchaseService,

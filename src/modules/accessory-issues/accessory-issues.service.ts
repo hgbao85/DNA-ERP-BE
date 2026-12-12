@@ -1,0 +1,598 @@
+import {
+  BadRequestException,
+  ConflictException,
+  ForbiddenException,
+  Inject,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
+import { AccessoryItemKind, Prisma, StockLedgerRefType } from '../../generated/prisma/client';
+import { MATERIAL_GROUP_SYSTEM_KEYS } from '../../common/constants/material-group-system-keys.constant';
+import { lockBusinessKey } from '../../common/utils/advisory-lock.util';
+import {
+  assertItemPiHasActiveFloor,
+  assertItemPiHasActiveFloorLocked,
+} from '../../common/utils/floor-gate.util';
+import { parseBigIntId } from '../../common/utils/parse-bigint-id.util';
+import { NOT_CANCELLED_ORDER } from '../../common/utils/cancelled-order.util';
+import { excludedMaterialIds, loadBomOptionExclusions } from '../bom-revisions/bom-option.util';
+import { packagingSourceWarehouseCode } from '../packaging-issues/packaging-issues.service';
+import {
+  loadSkuPriorityHoldback,
+  SiblingOrder,
+  skuHoldbackMessage,
+} from '../stock/sku-priority.util';
+import { PRISMA_SERVICE, PrismaServiceType, PrismaTx } from '../../prisma/prisma.service';
+import { RealtimeService } from '../../realtime/realtime.service';
+import { StockLedgerService } from '../stock/stock-ledger.service';
+import { StockReservationsService } from '../stock/stock-reservations.service';
+import { AccessoryIssuePlanItemResponseDto } from './dto/accessory-issue-plan-item-response.dto';
+import {
+  accessoryPlanForOrder,
+  AccessoryPlanLine,
+  round4,
+  WoodMaterialRow,
+  WoodPieceRow,
+  AccessoryPlanItemRow,
+} from './accessory-plan.util';
+
+const ACCESSORY_ISSUE_INCLUDE = {
+  productionOrder: {
+    include: {
+      productionInvoiceItem: {
+        select: {
+          salesOrder: { select: { orderCode: true } },
+          warehouseCode: true,
+          productionInvoiceId: true,
+          productionInvoice: { select: { code: true } },
+        },
+      },
+    },
+  },
+  material: true,
+} satisfies Prisma.AccessoryIssueInclude;
+
+export type AccessoryIssueRow = Prisma.AccessoryIssueGetPayload<{
+  include: typeof ACCESSORY_ISSUE_INCLUDE;
+}>;
+
+/** Phụ kiện xuất ra là DÙNG HẾT cho sản xuất (ốc vít bắt vào hàng, gỗ / vải / mút vào tổ gỗ) - ghi sang kho ảo Sản xuất. */
+const PRODUCTION_WAREHOUSE_CODE = 'PRODUCTION';
+
+/** Trường lệnh SX cần để tính định mức + kiểm. */
+interface AccessoryOrder {
+  id: bigint;
+  bomRevisionId: bigint;
+  quantity: number;
+  productionInvoiceItemId: bigint;
+  wireMaterialId: bigint | null;
+  cushionMaterialId: bigint | null;
+}
+
+export interface PreparedAccessoryIssue {
+  order: AccessoryOrder;
+  materialBigId: bigint;
+  sourceWarehouse: { id: bigint; code: string };
+  issuedQty: number;
+  note?: string;
+}
+
+/** Nguồn định mức của nhiều bản định mức, nạp 1 lần. */
+interface PlanSources {
+  accessoryItems: AccessoryPlanItemRow[];
+  woodPieces: WoodPieceRow[];
+  woodMaterials: WoodMaterialRow[];
+}
+
+/**
+ * Phụ kiện theo lệnh (12/12/2026, anh Nhân: "phụ kiện của hàng sắt (ốc vít, bulon…) cũng lập phiếu xuất theo lệnh"; hàng
+ * gỗ / sofa thủ kho Phụ kiện xuất gỗ / vải / mút theo lệnh). Cùng khuôn PackagingIssuesService - chỉ ghi qua phiếu XK (dòng
+ * ACCESSORY, IssueSlipsService: prepareIssue lúc lập + assertStockForSlip; createInTx lúc xác nhận có ảnh ký).
+ *
+ * Khác đóng gói: KHÔNG có trần "số bộ đã qua Chuyền kiểm" (phụ kiện cấp trước cho chuyền / tổ gỗ); đích ghi sổ là kho ảo
+ * Sản xuất (dùng hết). Định mức xem accessory-plan.util.ts. Trần: đã xuất ≤ định mức, tồn khả dụng (trừ giữ chỗ lệnh khác),
+ * chừa phần SKU cần sớm hơn trong cùng lệnh gộp (YC11).
+ */
+@Injectable()
+export class AccessoryIssuesService {
+  constructor(
+    @Inject(PRISMA_SERVICE) private readonly prisma: PrismaServiceType,
+    private readonly stockLedgerService: StockLedgerService,
+    private readonly stockReservationsService: StockReservationsService,
+    private readonly realtime: RealtimeService,
+  ) {}
+
+  /** Kiểm ngoài transaction (lệnh, QLSX đã "Bắt đầu", vật tư thuộc định mức, kho của vật tư, phạm vi thủ kho). */
+  async prepareIssue(
+    productionOrderId: string,
+    dto: { materialId: string; issuedQty: number; note?: string },
+    warehouseScope: string | null,
+  ): Promise<PreparedAccessoryIssue> {
+    const order = await this.findOrderOrThrow(productionOrderId);
+    await assertItemPiHasActiveFloor(this.prisma, order.productionInvoiceItemId, 'xuất phụ kiện');
+    const materialBigId = parseBigIntId(dto.materialId);
+    // Báo sớm lúc lập phiếu nếu vật tư không thuộc định mức phụ kiện của lệnh (trần số lượng kiểm lại lúc xác nhận).
+    await this.plannedQtyOrThrow(this.prisma, order, materialBigId);
+    const piItem = await this.prisma.productionInvoiceItem.findUniqueOrThrow({
+      where: { id: order.productionInvoiceItemId },
+      select: { warehouseCode: true },
+    });
+    const sourceWarehouse = await this.resolveSourceWarehouse(
+      this.prisma,
+      materialBigId,
+      piItem.warehouseCode,
+    );
+    if (warehouseScope && warehouseScope !== sourceWarehouse.code) {
+      throw new ForbiddenException(
+        `Bạn bị giới hạn ở kho '${warehouseScope}', không được xuất phụ kiện từ kho '${sourceWarehouse.code}'`,
+      );
+    }
+    return { order, materialBigId, sourceWarehouse, issuedQty: dto.issuedQty, note: dto.note };
+  }
+
+  /** Tồn khả dụng lúc LẬP phiếu (RPK.2) - cùng cách tính createInTx() nhưng không khoá. */
+  async assertStockForSlip(tx: PrismaTx, p: PreparedAccessoryIssue): Promise<void> {
+    const onHand = await this.readOnHand(tx, p.sourceWarehouse.id, p.materialBigId, false);
+    const availableQty = await this.stockReservationsService.getAvailableQty(
+      tx,
+      p.sourceWarehouse.id,
+      p.materialBigId,
+      onHand,
+      undefined,
+      await this.piIdOf(tx, p.order),
+    );
+    if (p.issuedQty > availableQty) {
+      throw new ConflictException(
+        `Tồn kho khả dụng (${availableQty}) không đủ xuất ${p.issuedQty} cho vật tư ${await this.materialLabel(tx, p.materialBigId)} - kiểm tra lại tồn kho thực tế trước khi lập phiếu`,
+      );
+    }
+  }
+
+  /** Ghi 1 lần xuất TRONG transaction của người gọi (xác nhận phiếu XK): khoá, định mức, tồn khả dụng, YC11, bút toán. */
+  async createInTx(
+    tx: PrismaTx,
+    p: PreparedAccessoryIssue,
+    issuedById: string,
+    idempotencyKey?: string,
+  ): Promise<AccessoryIssueRow> {
+    const { order, materialBigId, sourceWarehouse, issuedQty } = p;
+    if (idempotencyKey) {
+      const existing = await tx.accessoryIssue.findUnique({
+        where: { idempotencyKey },
+        include: ACCESSORY_ISSUE_INCLUDE,
+      });
+      if (existing) return existing;
+    }
+    // Lần xuất đầu tiên của (lệnh, vật tư) chưa có dòng nào để FOR UPDATE - khoá advisory như đóng gói.
+    await lockBusinessKey(tx, `accessory-issue:${order.id}:${materialBigId}`);
+    await assertItemPiHasActiveFloorLocked(tx, order.productionInvoiceItemId, 'xuất phụ kiện');
+
+    const plannedQty = await this.plannedQtyOrThrow(tx, order, materialBigId);
+    const issuedSoFar = round4(await this.sumIssued(tx, order.id, materialBigId));
+    const remaining = round4(plannedQty - issuedSoFar);
+    if (issuedQty > remaining) {
+      throw new BadRequestException(
+        `Số lượng xuất (${issuedQty}) vượt quá số còn có thể xuất cho vật tư ${await this.materialLabel(tx, materialBigId)} ` +
+          `(định mức ${plannedQty}, đã xuất ${issuedSoFar}, còn ${Math.max(0, remaining)})`,
+      );
+    }
+
+    // Tồn vật lý ô độ dài 0 / quy cách rỗng (cùng ô ghi sổ), khoá FOR UPDATE chặn 2 lệnh cùng lấy 1 vật tư.
+    const onHand = await this.readOnHand(tx, sourceWarehouse.id, materialBigId, true);
+    const piId = await this.piIdOf(tx, order);
+    const availableQty = await this.stockReservationsService.getAvailableQty(
+      tx,
+      sourceWarehouse.id,
+      materialBigId,
+      onHand,
+      undefined,
+      piId,
+    );
+    if (issuedQty > availableQty) {
+      throw new ConflictException(
+        `Tồn kho khả dụng (${availableQty}) không đủ xuất ${issuedQty} cho vật tư ${await this.materialLabel(tx, materialBigId)} - kiểm tra lại tồn kho thực tế trước khi xuất`,
+      );
+    }
+    // YC11: chừa phần SKU cần sớm hơn trong cùng lệnh gộp còn cần - xem sku-priority.util.ts.
+    const holdback = await loadSkuPriorityHoldback(tx, {
+      orderId: order.id,
+      productionInvoiceItemId: order.productionInvoiceItemId,
+      productionInvoiceId: piId,
+      materialId: materialBigId,
+      remainingOf: (sib) => this.remainingForSibling(tx, sib, materialBigId),
+    });
+    if (holdback.qty > 0 && issuedQty > availableQty - holdback.qty) {
+      throw new ConflictException(
+        skuHoldbackMessage(
+          holdback,
+          availableQty,
+          issuedQty,
+          holdback.materialCode ?? materialBigId.toString(),
+        ),
+      );
+    }
+
+    const issue = await tx.accessoryIssue.create({
+      data: {
+        productionOrderId: order.id,
+        materialId: materialBigId,
+        issuedQty,
+        issuedById,
+        idempotencyKey,
+        note: p.note,
+      },
+      include: ACCESSORY_ISSUE_INCLUDE,
+    });
+    const production = await tx.warehouse.findUniqueOrThrow({
+      where: { code: PRODUCTION_WAREHOUSE_CODE },
+    });
+    // Bút toán trong CÙNG transaction đã khoá stock_quant (cùng lý do PackagingIssuesService.createInTx).
+    await this.stockLedgerService.postEntry(
+      {
+        fromWarehouseId: sourceWarehouse.id,
+        toWarehouseId: production.id,
+        materialId: materialBigId,
+        qty: issuedQty,
+        refType: StockLedgerRefType.ACCESSORY_ISSUE,
+        refId: issue.id.toString(),
+        createdById: issuedById,
+        idempotencyKey: `accessory-issue:${issue.id}`,
+      },
+      tx,
+    );
+    // Best-effort "trả nợ" giữ chỗ đã tạo lúc tính đề xuất mua (cùng idiom đóng gói / vật tư tiêu hao).
+    await this.stockReservationsService.drainPoolBestEffort(tx, {
+      productionInvoiceId: piId,
+      materialId: materialBigId,
+      qty: issuedQty,
+      warehouseId: sourceWarehouse.id,
+    });
+    return issue;
+  }
+
+  /** Sau commit: realtime (màn "Xuất theo đơn hàng" tải lại kế hoạch). */
+  afterCreate(created: AccessoryIssueRow, issuedById: string): void {
+    this.realtime.publishEntityChanged({
+      entity: 'ACCESSORY_ISSUE',
+      entityId: created.id,
+      action: 'CREATED',
+      actorId: issuedById,
+    });
+  }
+
+  /** "Cần xuất bao nhiêu phụ kiện" theo (lệnh SX, vật tư), gộp nhiều lệnh 1 lần - cùng mẫu PackagingIssuesService.getBulkPlan(). */
+  async getBulkPlan(productionOrderIds: string[]): Promise<AccessoryIssuePlanItemResponseDto[]> {
+    if (productionOrderIds.length === 0) {
+      throw new BadRequestException('Phải truyền ít nhất 1 productionOrderId');
+    }
+    const orderBigIds = productionOrderIds.map((id) => parseBigIntId(id));
+    // Huỷ lệnh theo SKU: SKU đã huỷ không còn "cần xuất".
+    const orders = await this.prisma.productionOrder.findMany({
+      where: { id: { in: orderBigIds }, ...NOT_CANCELLED_ORDER },
+      include: {
+        mfgProduct: true,
+        productionInvoiceItem: {
+          select: {
+            salesOrder: { select: { orderCode: true } },
+            warehouseCode: true,
+            productionInvoiceId: true,
+          },
+        },
+      },
+    });
+    if (orders.length === 0) return [];
+
+    const bomRevisionIds = [...new Set(orders.map((o) => o.bomRevisionId))];
+    const [sources, issues, exclusions] = await Promise.all([
+      this.loadPlanSources(this.prisma, bomRevisionIds),
+      this.prisma.accessoryIssue.groupBy({
+        by: ['productionOrderId', 'materialId'],
+        where: { productionOrderId: { in: orders.map((o) => o.id) } },
+        _sum: { issuedQty: true },
+      }),
+      loadBomOptionExclusions(this.prisma, orders),
+    ]);
+    const issuedByKey = new Map<string, number>();
+    for (const i of issues) {
+      issuedByKey.set(`${i.productionOrderId}:${i.materialId}`, i._sum.issuedQty?.toNumber() ?? 0);
+    }
+
+    const planByOrder = new Map<string, AccessoryPlanLine[]>();
+    const materialIds = new Set<string>();
+    for (const order of orders) {
+      const lines = accessoryPlanForOrder(
+        order,
+        exclusions.get(order.id.toString()) ?? new Set(),
+        sources.accessoryItems,
+        sources.woodPieces,
+        sources.woodMaterials,
+      );
+      planByOrder.set(order.id.toString(), lines);
+      for (const l of lines) materialIds.add(l.materialId.toString());
+    }
+    if (materialIds.size === 0) return [];
+
+    const materials = await this.prisma.material.findMany({
+      where: { id: { in: [...materialIds].map((id) => BigInt(id)) } },
+      select: {
+        id: true,
+        code: true,
+        name: true,
+        unit: true,
+        warehouse: { select: { id: true, code: true } },
+      },
+    });
+    const materialById = new Map(materials.map((m) => [m.id.toString(), m]));
+
+    // Kho xuất thật của từng dòng (vật tư họ thành phẩm -> kho thành phẩm của lệnh, như đóng gói).
+    const sourceCodeOf = (
+      m: (typeof materials)[number],
+      piWarehouseCode: string | null,
+    ): string | null =>
+      m.warehouse ? packagingSourceWarehouseCode(m.warehouse.code, piWarehouseCode) : null;
+    const sourceCodes = new Set<string>();
+    for (const order of orders) {
+      for (const l of planByOrder.get(order.id.toString()) ?? []) {
+        const m = materialById.get(l.materialId.toString());
+        const code = m ? sourceCodeOf(m, order.productionInvoiceItem.warehouseCode) : null;
+        if (code) sourceCodes.add(code);
+      }
+    }
+    const warehouses = sourceCodes.size
+      ? await this.prisma.warehouse.findMany({
+          where: { code: { in: [...sourceCodes] } },
+          select: { id: true, code: true },
+        })
+      : [];
+    const warehouseIdByCode = new Map(warehouses.map((w) => [w.code, w.id]));
+    const quants = warehouses.length
+      ? await this.prisma.stockQuant.findMany({
+          where: {
+            warehouseId: { in: warehouses.map((w) => w.id) },
+            materialId: { in: materials.map((m) => m.id) },
+            stockLengthMm: 0,
+            spec: '',
+          },
+          select: { warehouseId: true, materialId: true, qty: true },
+        })
+      : [];
+    const onHandByKey = new Map(
+      quants.map((q) => [`${q.warehouseId}:${q.materialId}`, q.qty.toNumber()]),
+    );
+    // Tồn khả dụng theo (kho, vật tư, lệnh) - nhớ lại để không hỏi lặp cho cùng bộ khoá.
+    const availableCache = new Map<string, Promise<number>>();
+    const availableOf = (warehouseId: bigint, materialId: bigint, piId: bigint | null) => {
+      const key = `${warehouseId}:${materialId}:${piId ?? ''}`;
+      let hit = availableCache.get(key);
+      if (!hit) {
+        hit = this.stockReservationsService.getAvailableQty(
+          undefined,
+          warehouseId,
+          materialId,
+          onHandByKey.get(`${warehouseId}:${materialId}`) ?? 0,
+          undefined,
+          piId ?? undefined,
+        );
+        availableCache.set(key, hit);
+      }
+      return hit;
+    };
+
+    const result: AccessoryIssuePlanItemResponseDto[] = [];
+    for (const order of orders) {
+      for (const line of planByOrder.get(order.id.toString()) ?? []) {
+        const m = materialById.get(line.materialId.toString());
+        if (!m) continue;
+        const sourceCode = sourceCodeOf(m, order.productionInvoiceItem.warehouseCode);
+        const sourceId = sourceCode ? warehouseIdByCode.get(sourceCode) : undefined;
+        const issuedQty = round4(issuedByKey.get(`${order.id}:${line.materialId}`) ?? 0);
+        result.push(
+          new AccessoryIssuePlanItemResponseDto({
+            productionOrderId: order.id.toString(),
+            poNumber: order.poNumber,
+            salesOrderCode: order.productionInvoiceItem.salesOrder?.orderCode ?? null,
+            productName: order.mfgProduct.name,
+            materialId: m.id.toString(),
+            materialCode: m.code,
+            materialName: m.name,
+            materialUnit: m.unit,
+            materialWarehouseCode: sourceCode,
+            fromWoodPiece: line.fromWoodPiece,
+            requiredQty: line.plannedQty,
+            issuedQty,
+            remainingToIssue: Math.max(0, round4(line.plannedQty - issuedQty)),
+            availableQty:
+              sourceId != null
+                ? round4(
+                    await availableOf(
+                      sourceId,
+                      m.id,
+                      order.productionInvoiceItem.productionInvoiceId,
+                    ),
+                  )
+                : null,
+          }),
+        );
+      }
+    }
+    return result;
+  }
+
+  // ─── nội bộ ──────────────────────────────────────────────────────────────────────────────
+
+  /** Nạp định mức phụ kiện + mảnh gỗ của các bản định mức. */
+  private async loadPlanSources(
+    db: PrismaServiceType | PrismaTx,
+    bomRevisionIds: bigint[],
+  ): Promise<PlanSources> {
+    const [accessoryItems, woodPieces, woodMaterials] = await Promise.all([
+      db.bomAccessoryItem.findMany({
+        where: { bomRevisionId: { in: bomRevisionIds }, kind: AccessoryItemKind.ACCESSORY },
+        select: { bomRevisionId: true, materialId: true, qtyPerUnit: true },
+      }),
+      db.bomPiece.findMany({
+        where: { bomRevisionId: { in: bomRevisionIds }, needsGo: true },
+        select: { bomRevisionId: true, pieceId: true, qtyPerUnit: true },
+      }),
+      // Gỗ / vải / mút khai ở mảnh gỗ = vật tư nhóm OTHER (SkusService: nhóm định mức 'WOOD').
+      db.pieceMaterialItem.findMany({
+        where: {
+          bomRevisionId: { in: bomRevisionIds },
+          material: { materialGroup: { systemKey: MATERIAL_GROUP_SYSTEM_KEYS.OTHER } },
+        },
+        select: { bomRevisionId: true, pieceId: true, materialId: true, qtyPerPiece: true },
+      }),
+    ]);
+    return {
+      accessoryItems: accessoryItems.map((a) => ({ ...a, qtyPerUnit: a.qtyPerUnit.toNumber() })),
+      woodPieces,
+      woodMaterials: woodMaterials.map((w) => ({ ...w, qtyPerPiece: w.qtyPerPiece.toNumber() })),
+    };
+  }
+
+  /** Định mức của 1 vật tư cho 1 lệnh - 404 nếu vật tư không thuộc phụ kiện / mảnh gỗ của lệnh (hoặc là lựa chọn lệnh không chọn). */
+  private async plannedQtyOrThrow(
+    db: PrismaServiceType | PrismaTx,
+    order: SiblingOrder,
+    materialId: bigint,
+  ): Promise<number> {
+    const planned = await this.plannedQty(db, order, materialId);
+    if (planned == null) {
+      throw new NotFoundException(
+        `Vật tư ${await this.materialLabel(db, materialId)} không thuộc định mức phụ kiện / mảnh gỗ của lệnh sản xuất này`,
+      );
+    }
+    return planned;
+  }
+
+  private async plannedQty(
+    db: PrismaServiceType | PrismaTx,
+    order: SiblingOrder,
+    materialId: bigint,
+  ): Promise<number | null> {
+    const [sources, options] = await Promise.all([
+      this.loadPlanSources(db, [order.bomRevisionId]),
+      db.bomOption.findMany({
+        where: { bomRevisionId: order.bomRevisionId },
+        select: { bomRevisionId: true, kind: true, materialId: true },
+      }),
+    ]);
+    const line = accessoryPlanForOrder(
+      order,
+      excludedMaterialIds(options, order),
+      sources.accessoryItems,
+      sources.woodPieces,
+      sources.woodMaterials,
+    ).find((l) => l.materialId === materialId);
+    return line ? line.plannedQty : null;
+  }
+
+  /** Phần SKU khác trong cùng PI còn cần vật tư này - định mức − đã xuất (YC11). */
+  private async remainingForSibling(
+    tx: PrismaTx,
+    sib: SiblingOrder,
+    materialId: bigint,
+  ): Promise<number> {
+    const [planned, issued] = await Promise.all([
+      this.plannedQty(tx, sib, materialId),
+      this.sumIssued(tx, sib.id, materialId),
+    ]);
+    return (planned ?? 0) - issued;
+  }
+
+  private async sumIssued(
+    tx: PrismaServiceType | PrismaTx,
+    productionOrderId: bigint,
+    materialId: bigint,
+  ): Promise<number> {
+    const result = await tx.accessoryIssue.aggregate({
+      where: { productionOrderId, materialId },
+      _sum: { issuedQty: true },
+    });
+    return result._sum.issuedQty?.toNumber() ?? 0;
+  }
+
+  private async readOnHand(
+    tx: PrismaTx,
+    warehouseId: bigint,
+    materialId: bigint,
+    lock: boolean,
+  ): Promise<number> {
+    const [stockRow] = lock
+      ? await tx.$queryRaw<{ qty: Prisma.Decimal }[]>`
+          SELECT "qty" FROM "stock_quant"
+          WHERE "warehouseId" = ${warehouseId} AND "materialId" = ${materialId}
+            AND "stockLengthMm" = 0 AND "spec" = ''
+          FOR UPDATE
+        `
+      : await tx.$queryRaw<{ qty: Prisma.Decimal }[]>`
+          SELECT "qty" FROM "stock_quant"
+          WHERE "warehouseId" = ${warehouseId} AND "materialId" = ${materialId}
+            AND "stockLengthMm" = 0 AND "spec" = ''
+        `;
+    return stockRow?.qty.toNumber() ?? 0;
+  }
+
+  private async piIdOf(tx: PrismaTx, order: AccessoryOrder): Promise<bigint> {
+    const piItem = await tx.productionInvoiceItem.findUniqueOrThrow({
+      where: { id: order.productionInvoiceItemId },
+      select: { productionInvoiceId: true },
+    });
+    return piItem.productionInvoiceId!;
+  }
+
+  private async materialLabel(
+    db: PrismaServiceType | PrismaTx,
+    materialId: bigint,
+  ): Promise<string> {
+    const m = await db.material.findUnique({ where: { id: materialId }, select: { code: true } });
+    return m?.code ?? materialId.toString();
+  }
+
+  /** Kho thật để xuất - cùng cách đóng gói (packagingSourceWarehouseCode): vật tư khai ở họ kho thành phẩm thì lấy kho
+   *  thành phẩm QLSX chọn cho lệnh, còn lại lấy Material.warehouseId. */
+  private async resolveSourceWarehouse(
+    client: PrismaServiceType | PrismaTx,
+    materialId: bigint,
+    piWarehouseCode: string | null,
+  ): Promise<{ id: bigint; code: string }> {
+    const material = await client.material.findUnique({
+      where: { id: materialId },
+      select: { code: true, warehouse: { select: { id: true, code: true } } },
+    });
+    if (!material) throw new NotFoundException(`Không tìm thấy vật tư ${materialId}`);
+    if (!material.warehouse) {
+      throw new BadRequestException(
+        `Vật tư ${material.code} chưa được cấu hình Kho - vào Admin > Vật tư để gán Kho trước khi xuất`,
+      );
+    }
+    const code = packagingSourceWarehouseCode(material.warehouse.code, piWarehouseCode);
+    if (code === material.warehouse.code) return material.warehouse;
+    const real = await client.warehouse.findUnique({
+      where: { code },
+      select: { id: true, code: true },
+    });
+    if (!real) {
+      throw new BadRequestException(
+        `Kho thành phẩm "${code}" (QLSX đã chọn cho lệnh) không còn tồn tại - báo Admin kiểm tra lại`,
+      );
+    }
+    return real;
+  }
+
+  private async findOrderOrThrow(id: string): Promise<AccessoryOrder> {
+    const order = await this.prisma.productionOrder.findUnique({
+      where: { id: parseBigIntId(id) },
+      select: {
+        id: true,
+        bomRevisionId: true,
+        quantity: true,
+        productionInvoiceItemId: true,
+        wireMaterialId: true,
+        cushionMaterialId: true,
+      },
+    });
+    if (!order) throw new NotFoundException(`Không tìm thấy lệnh xưởng ${id}`);
+    return order;
+  }
+}

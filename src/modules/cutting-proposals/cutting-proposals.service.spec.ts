@@ -2592,10 +2592,23 @@ describe('CuttingProposalsService', () => {
       expect(bomRows[0].qty_per_set).toBe(0);
     });
 
-    it('throws NotFoundException when the bom revision has no piece_bom rows at all', async () => {
+    it('throws NotFoundException when the bom revision has no pieces at all (empty BOM)', async () => {
       prisma.pieceBom.findMany.mockResolvedValue([]);
+      prisma.bomPiece.findMany.mockResolvedValue([]);
 
       await expect(invokeBuildBomRows(5n)).rejects.toThrow(NotFoundException);
+    });
+
+    it('returns 0 rows (no throw) for a wood/sofa SKU: pieces exist but none has steel segments', async () => {
+      prisma.pieceBom.findMany.mockResolvedValue([]);
+      prisma.bomPiece.findMany.mockResolvedValue([
+        { pieceId: 10n, qtyPerUnit: 1, bomRevisionId: 5n },
+      ]);
+
+      const { bomRows, segmentSpecLookup } = await invokeBuildBomRows(5n);
+
+      expect(bomRows).toEqual([]);
+      expect(segmentSpecLookup.size).toBe(0);
     });
   });
 

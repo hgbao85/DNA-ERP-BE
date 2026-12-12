@@ -574,7 +574,7 @@ export class WarehouseTransfersService {
       fromWarehouse.workshopId !== toWarehouse.workshopId;
     if (!toPaint && !isValidTransferRoute(fromWarehouse.code, toWarehouse.code)) {
       throw new BadRequestException(
-        `Không được chuyển mảnh từ "${fromWarehouse.name}" sang "${toWarehouse.name}" - mảnh không đan chuyển từ kho Phôi/Hàn/Sơn sang kho Thành phẩm của lệnh (mảnh cần đan lập phiếu xuất đan)`,
+        `Không được chuyển mảnh từ "${fromWarehouse.name}" sang "${toWarehouse.name}" - mảnh không đan chuyển từ kho Phôi/Hàn/Sơn (mảnh gỗ: kho Gỗ) sang kho Thành phẩm của lệnh (mảnh cần đan lập phiếu xuất đan)`,
       );
     }
 
@@ -779,7 +779,7 @@ export class WarehouseTransfersService {
         where: {
           productionOrderId: { in: orderBigIds },
           status: ProductionBatchStatus.QC_DONE,
-          stage: { in: [MfgStage.PHOI, MfgStage.HAN, MfgStage.SON] },
+          stage: { in: [MfgStage.PHOI, MfgStage.HAN, MfgStage.SON, MfgStage.GO] },
         },
         select: { productionOrderId: true, pieceId: true, stage: true, reportedQty: true },
       }),
@@ -861,6 +861,8 @@ export class WarehouseTransfersService {
         // needsHan=false, needsSon=true là tổ hợp không hợp lệ về nghiệp vụ (Sơn phải sau Hàn) -
         // bỏ qua, xem bảng mục 7.1.
         if (!bp.needsHan && bp.needsSon) continue;
+        // Mảnh gỗ (needsGo): tổ gỗ làm, KCS đạt vào kho Gỗ (lô GO, 12/12/2026) - chỉ có chặng ra kho Thành phẩm.
+        if (bp.needsGo && leg === 'TO_PAINT') continue;
         // Chặng Hàn -> Sơn chỉ có ý nghĩa với mảnh cần CẢ hàn lẫn sơn.
         if (leg === 'TO_PAINT' && !(bp.needsHan && bp.needsSon)) continue;
         // Mảnh cần đan không chuyển kho - xuất đan thẳng từ kho giữ mảnh bằng phiếu XK (nghiệp vụ 09/11/2026).
@@ -868,8 +870,9 @@ export class WarehouseTransfersService {
 
         // needsHan=false ("vật tư thành phẩm") → PHOI (Phôi tự báo cắt xong, không qua Hàn/Sơn).
         // needsHan=true → SON nếu needsSon, không thì HAN. Xem comment đầu hàm.
-        const finalStage =
-          leg === 'TO_PAINT'
+        const finalStage = bp.needsGo
+          ? MfgStage.GO
+          : leg === 'TO_PAINT'
             ? MfgStage.HAN
             : !bp.needsHan
               ? MfgStage.PHOI
@@ -898,7 +901,7 @@ export class WarehouseTransfersService {
             pieceId: bp.pieceId.toString(),
             pieceCode: bp.piece.code,
             pieceName: bp.piece.name,
-            label: bp.needsHan ? 'MANH' : 'VAT_TU_THANH_PHAM',
+            label: bp.needsHan || bp.needsGo ? 'MANH' : 'VAT_TU_THANH_PHAM',
             readyQty,
             transferredQty,
             suggestedQty,

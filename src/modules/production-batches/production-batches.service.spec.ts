@@ -2000,7 +2000,7 @@ describe('ProductionBatchesService', () => {
       await service.getBatchPlan('1', MfgStage.PHOI);
 
       expect(prisma.bomPiece.findMany).toHaveBeenCalledWith({
-        where: { bomRevisionId: order.bomRevisionId, needsHan: false },
+        where: { bomRevisionId: order.bomRevisionId, needsHan: false, needsGo: false },
         include: { piece: true },
       });
     });
@@ -3540,6 +3540,42 @@ describe('ProductionBatchesService', () => {
         [khoHanPHA.id, 15],
         [khoPhoiPA.id, 4],
       ]);
+    });
+
+    it('mảnh gỗ (needsGo, 12/12/2026): chỉ lô tổ gỗ (GO) đạt mới ghi, vào kho Gỗ; lô Phôi / Hàn / Sơn không ghi', async () => {
+      const khoGo = { id: 296n, code: 'go-pa', kind: 'GO', workshopId: PA };
+      setup(false, false, PA);
+      prisma.bomPiece.findUnique.mockResolvedValue({
+        needsHan: false,
+        needsSon: false,
+        needsGo: true,
+      });
+      prisma.warehouse.findFirst.mockImplementation(({ where }: { where: { kind: string } }) =>
+        Promise.resolve(where.kind === 'GO' ? khoGo : null),
+      );
+      await run(MfgStage.PHOI);
+      await run(MfgStage.HAN);
+      await run(MfgStage.SON);
+      expect(stockLedgerService.postEntry).not.toHaveBeenCalled();
+      await run(MfgStage.GO, 7);
+      expect(postedTo()).toEqual([[khoGo.id, 7]]);
+      const [entry] = stockLedgerService.postEntry.mock.calls[0] as [Record<string, unknown>];
+      expect(entry).toMatchObject({
+        refType: StockLedgerRefType.FRAME_OUTPUT,
+        idempotencyKey: 'piece-output:800',
+      });
+    });
+
+    it('mảnh gỗ mà chưa có kho Gỗ: bỏ qua, không ghi, không ném lỗi', async () => {
+      setup(false, false, PA);
+      prisma.bomPiece.findUnique.mockResolvedValue({
+        needsHan: false,
+        needsSon: false,
+        needsGo: true,
+      });
+      prisma.warehouse.findFirst.mockResolvedValue(null);
+      await run(MfgStage.GO, 7);
+      expect(stockLedgerService.postEntry).not.toHaveBeenCalled();
     });
 
     it('số đạt = 0 -> không ghi', async () => {

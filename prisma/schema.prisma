@@ -139,6 +139,7 @@ model User {
   /// CK / ĐG ghi tên (09/12/2026): lần chuyền kiểm / đóng gói mà tài khoản này là NGƯỜI LÀM (thủ kho TP nhập thay).
   transferCheckResultsWorked        TransferCheckResult[]          @relation("TransferCheckWorker")
   packagingRecordsWorked            PackagingRecord[]              @relation("PackagingRecordWorker")
+  assemblyRecordsReported           AssemblyRecord[]               @relation("AssemblyRecordReportedBy")
   warehousesStatsEntryChanged       Warehouse[]                    @relation("WarehouseStatsEntryChangedBy")
   transferCheckBatchesReported      TransferCheckBatch[]           @relation("TransferCheckBatchReportedBy")
   transferCheckBatchesReviewed      TransferCheckBatch[]           @relation("TransferCheckBatchReviewedBy")
@@ -186,6 +187,7 @@ model User {
   materialYieldIssuesReceived       MaterialYieldIssue[]           @relation("MaterialYieldIssueReceivedBy")
   officeSupplyLedgerEntries         OfficeSupplyLedgerEntry[]
   packagingIssuesIssued             PackagingIssue[]               @relation("PackagingIssueIssuedBy")
+  accessoryIssuesIssued             AccessoryIssue[]               @relation("AccessoryIssueIssuedBy")
   productionBatchesReported         ProductionBatch[]              @relation("ProductionBatchReportedBy")
   pieceStepBatchesReported          PieceStepBatch[]               @relation("PieceStepBatchReportedBy")
   pieceStepBundlesSubmitted         PieceStepBundle[]              @relation("PieceStepBundleSubmittedBy")
@@ -554,6 +556,9 @@ enum MfgStage {
   CHUYEN_KIEM
   /// Đóng gói (24/11/2026) - cùng phạm vi dùng như CHUYEN_KIEM.
   DONG_GOI
+  /// Tổ gỗ (12/12/2026): mảnh gỗ (BomPiece.needsGo) - thủ kho Gỗ báo số tổ gỗ làm xong (ProductionBatch stage GO, gửi KCS ngay),
+  /// KCS chấm đạt thì ghi mảnh vào kho Gỗ (WarehouseKind.GO), thủ kho Gỗ lập phiếu chuyển sang kho Thành phẩm.
+  GO
 }
 
 enum BomRevisionStatus {
@@ -693,6 +698,7 @@ model Material {
   stepBatches                     StepBatch[]
   stepBundles                     StepBundle[]
   packagingIssues                 PackagingIssue[]
+  accessoryIssues                 AccessoryIssue[]
   inspectionKhoResultItems        InspectionKhoResultItem[]
   weavingIssueMaterials           WeavingIssueMaterial[]
   materialYieldRecipesAsOutput    MaterialYieldRecipe[]          @relation("MaterialYieldRecipeOutput")
@@ -905,6 +911,8 @@ enum WarehouseKind {
   SON
   PHU_KIEN
   THANH_PHAM
+  /// Kho Gỗ Phú An (12/12/2026) - giữ mảnh gỗ tổ gỗ làm xong đã qua KCS, chờ chuyển sang kho Thành phẩm.
+  GO
 }
 
 /// Khách hàng dùng chung nội địa lẫn xuất khẩu (hợp nhất với mfg_export_customers cũ).
@@ -1154,6 +1162,9 @@ model BomPiece {
   /// sắt riêng lẻ, xem PieceBom cũ trước khi dời field này lên đây).
   needsHan      Boolean @default(false)
   needsSon      Boolean @default(false)
+  /// Hàng gỗ/sofa (11/12/2026): mảnh do TỔ GỖ làm (mặt bàn gỗ, chân gỗ, nệm...) - không cắt sắt, không qua Phôi/Hàn/Sơn.
+  /// true thì needsHan/needsSon phải false (chặn ở SkusService). Snapshot theo revision như needsHan.
+  needsGo       Boolean @default(false)
 
   bomRevision BomRevision @relation(fields: [bomRevisionId], references: [id])
   piece       Piece       @relation(fields: [pieceId], references: [id])
@@ -1977,6 +1988,7 @@ model ProductionInvoiceItem {
   transferCheckResults    TransferCheckResult[]
   transferCheckKcsDefects TransferCheckKcsDefect[]
   packagingRecords        PackagingRecord[]
+  assemblyRecords         AssemblyRecord[]
   transferCheckBatches    TransferCheckBatch[]
   packingReports          PackingReport[]
   cuttingProposalItems    CuttingProposalItem[]
@@ -2077,6 +2089,10 @@ enum ProdItemStageType {
   PHOI_START
   /// M4 - ngày bắt đầu Đóng gói. Đóng gói xong = PACKAGING.
   PACKAGING_START
+  /// Hàng gỗ/sofa (11/12/2026): ngày bắt đầu lắp ráp.
+  ASSEMBLY_START
+  /// Hàng gỗ/sofa (11/12/2026): ngày phải lắp ráp xong (lắp xong mới sang chuyền kiểm).
+  ASSEMBLY_DONE
 }
 
 model ProductionInvoiceItemStage {
@@ -2214,6 +2230,29 @@ model PackagingRecord {
   @@index([productionInvoiceItemId])
   @@index([workerId, packedAt])
   @@map("packaging_records")
+}
+
+/// Hàng gỗ/sofa (11/12/2026): thủ kho báo số BỘ lắp ráp xong mỗi ngày theo SKU (dòng lệnh). Mỗi lần báo 1 dòng MỚI (cộng
+/// dồn khi đọc, như PackagingRecord). Báo nhầm thì huỷ dòng (cancelledAt) - không sửa số.
+model AssemblyRecord {
+  id                      BigInt    @id @default(autoincrement())
+  productionInvoiceItemId BigInt
+  setsAssembled           Int
+  note                    String?
+  reportedById            String
+  /// Ngày lắp ráp (thủ kho có thể báo bù hôm trước) - mặc định lúc báo.
+  assembledAt             DateTime  @default(now())
+  createdAt               DateTime  @default(now())
+  cancelledAt             DateTime?
+  cancelledById           String?
+  cancelReason            String?
+
+  productionInvoiceItem ProductionInvoiceItem @relation(fields: [productionInvoiceItemId], references: [id])
+  reportedBy            User                  @relation("AssemblyRecordReportedBy", fields: [reportedById], references: [id])
+
+  @@index([productionInvoiceItemId])
+  @@index([assembledAt])
+  @@map("assembly_records")
 }
 
 enum TransferCheckBatchStatus {
@@ -2401,6 +2440,7 @@ model ProductionOrder {
   materialIssues              MaterialIssue[]
   materialYieldIssues         MaterialYieldIssue[]
   packagingIssues             PackagingIssue[]
+  accessoryIssues             AccessoryIssue[]
   productionBatches           ProductionBatch[]
   cutBundles                  CutBundle[]
   stepBatches                 StepBatch[]
@@ -3325,6 +3365,9 @@ enum StockLedgerRefType {
   ADJUST
   OPENING_BALANCE
   PACKAGING_ISSUE
+  /// Xuất phụ kiện theo lệnh (AccessoryIssue, 12/12/2026) - ốc vít, bulon... của hàng sắt và gỗ / vải / mút của mảnh gỗ.
+  /// refId = AccessoryIssue.id. Nguồn kho của vật tư -> đích kho ảo PRODUCTION (dùng hết).
+  ACCESSORY_ISSUE
   /// Trừ tồn nguyên liệu (vd thanh nhôm) theo PieceMaterialYield khi Phôi báo cắt vật tư thành
   /// phẩm (ProductionBatch stage=PHOI) - tách khỏi SEGMENT_CONSUME vốn mang nghĩa "đoạn sắt".
   MATERIAL_YIELD_CONSUME
@@ -4799,6 +4842,29 @@ model PackagingIssue {
   @@map("packaging_issues")
 }
 
+/// Xuất phụ kiện theo lệnh (12/12/2026, anh Nhân chốt: "phụ kiện của hàng sắt (ốc vít, bulon…) cũng lập phiếu xuất theo
+/// lệnh"; hàng gỗ / sofa thủ kho Phụ kiện xuất gỗ / vải / mút theo lệnh). Mirror PackagingIssue nhưng định mức gồm
+/// BomAccessoryItem kind=ACCESSORY (theo bộ) + PieceMaterialItem của mảnh gỗ (BomPiece.needsGo, vật tư nhóm OTHER) - xem
+/// AccessoryIssuesService. Chỉ ghi qua phiếu XK (IssueSlipLine kind ACCESSORY) lúc xác nhận xuất; không có gate Chuyền kiểm.
+model AccessoryIssue {
+  id                BigInt   @id @default(autoincrement())
+  productionOrderId BigInt
+  materialId        BigInt
+  issuedQty         Decimal  @db.Decimal(14, 4)
+  /// Khoá của dòng phiếu XK (`issue-slip:{slip}:line:{line}`) - gửi lại trả bản ghi cũ.
+  idempotencyKey    String?  @unique
+  issuedAt          DateTime @default(now())
+  issuedById        String
+  note              String?
+
+  productionOrder ProductionOrder @relation(fields: [productionOrderId], references: [id])
+  material        Material        @relation(fields: [materialId], references: [id])
+  issuedBy        User            @relation("AccessoryIssueIssuedBy", fields: [issuedById], references: [id])
+
+  @@index([productionOrderId, materialId])
+  @@map("accessory_issues")
+}
+
 // =====================================================================
 // Phase 9d — Sản lượng theo công đoạn Hàn/Sơn (M2, 2026-08-11, xem roadmap docs/
 // dna-erp-roadmap.html mục 08) - thay san-luong.service.ts mock. Mở nhánh productionBatchId
@@ -5250,6 +5316,8 @@ enum IssueSlipLineKind {
   WEAVING_MATERIAL
   /// Vật tư đóng gói theo SKU (PackagingIssue) - 09/11/2026.
   PACKAGING
+  /// Phụ kiện theo SKU (AccessoryIssue) - ốc vít, bulon, gỗ / vải / mút mảnh gỗ - 12/12/2026.
+  ACCESSORY
   /// Vật tư TP cho Phôi theo SKU (MaterialYieldIssue, vd sắt la cắt pat) - 09/11/2026.
   MATERIAL_YIELD
   /// Vật tư TP cho Phôi theo công thức của lệnh (MaterialYieldRecipeIssue, vd thanh nhôm -> chân nhôm) - 09/11/2026.
@@ -5328,6 +5396,7 @@ model IssueSlipLine {
   segmentSpecId              BigInt?
   segmentSteps               String            @default("")
   packagingIssueId           BigInt?           @unique
+  accessoryIssueId           BigInt?           @unique
   materialYieldIssueId       BigInt?           @unique
   materialYieldRecipeIssueId BigInt?           @unique
 

@@ -361,3 +361,58 @@ describe('CkDgQrService', () => {
     });
   });
 });
+
+/** Hàng gỗ/sofa (12/12/2026, Nhân câu 6a): màn quét tem chuyền kiểm hiện "Hiện có" đã chặn theo số bộ lắp xong. */
+describe('CkDgQrService.transferCheckDetail - hàng gỗ', () => {
+  const groupBy = (rows: unknown[]) => jest.fn().mockResolvedValue(rows);
+  const mk = (needsGo: boolean, sets: number) =>
+    build({
+      productionOrder: {
+        findUnique: jest.fn().mockResolvedValue({ id: 129n, quantity: 2, bomRevisionId: 110n }),
+      },
+      bomPiece: {
+        findMany: jest.fn().mockResolvedValue([
+          {
+            pieceId: 340n,
+            qtyPerUnit: 1,
+            isWoven: false,
+            needsGo,
+            piece: { name: 'Mặt bàn gỗ', code: 'MB' },
+          },
+          {
+            pieceId: 341n,
+            qtyPerUnit: 4,
+            isWoven: false,
+            needsGo,
+            piece: { name: 'Chân gỗ', code: 'CH' },
+          },
+        ]),
+      },
+      weavingReceipt: { groupBy: groupBy([]) },
+      cancelledGoodsTransfer: { groupBy: groupBy([]) },
+      warehouseTransferPieceItem: {
+        groupBy: groupBy([
+          { pieceId: 340n, _sum: { quantity: 2 } },
+          { pieceId: 341n, _sum: { quantity: 8 } },
+        ]),
+      },
+      transferCheckResult: { groupBy: groupBy([]) },
+      transferCheckBatch: { groupBy: groupBy([]) },
+      assemblyRecord: {
+        groupBy: groupBy([{ productionInvoiceItemId: 204n, _sum: { setsAssembled: sets } }]),
+      },
+    }).service;
+
+  it('đã lắp 1 bộ: mặt bàn còn kiểm 1 (về kho 2), chân còn 4 (về kho 8)', async () => {
+    const rows = await mk(true, 1).transferCheckDetail(204n);
+    expect(rows.map((r) => [r.pieceName, r.readyQty, r.availableQty])).toEqual([
+      ['Mặt bàn gỗ', 1, 1],
+      ['Chân gỗ', 4, 4],
+    ]);
+  });
+
+  it('SKU không có mảnh gỗ: không chặn theo lắp ráp', async () => {
+    const rows = await mk(false, 0).transferCheckDetail(204n);
+    expect(rows.map((r) => r.readyQty)).toEqual([2, 8]);
+  });
+});
