@@ -103,7 +103,7 @@ interface PurchaseLine extends MissingMaterial {
 const fmt = (n: number) => Number(n.toFixed(2)).toLocaleString('vi-VN');
 
 /**
- * "Bảng mốc" (2026-10-29, changelog 2026-09-25 mục 32.24): mỗi dòng SKU đang chạy (đã Sếp duyệt, lệnh chưa Kết thúc) × 10 mốc,
+ * "Bảng mốc" (2026-10-29, changelog 2026-09-25 mục 32.24): mỗi dòng SKU đang chạy (đã Sếp duyệt, lệnh chưa Kết thúc) × các mốc MILESTONES,
  * tính trạng thái so với hạn ĐÃ LƯU. Tiến độ lấy từ ĐÚNG các hàm batch mà màn "Tổng hợp lệnh SX" (FE ThongKePagePlan) đang
  * dùng và theo đúng luật "xong" ở đó (Hàn/Sơn = đạt + chờ KCS + chưa gửi; mua hàng = mọi dòng đã về đủ...) để 2 nơi không
  * nói 2 điều khác nhau. Chỉ đọc.
@@ -178,6 +178,7 @@ export class MilestoneBoardService {
       vtTpByOrder,
       hanByOrder,
       sonByOrder,
+      goByOrder,
       weavingByOrder,
       packagingByItem,
       transferCheckByItem,
@@ -199,6 +200,11 @@ export class MilestoneBoardService {
       safe(
         'production-batch-plan(SON)',
         this.productionBatches.getBatchPlanBatch(orderIds, MfgStage.SON),
+      ),
+      // Tổ gỗ (12/12/2026): mảnh gỗ BomPiece.needsGo + lô GO thủ kho Gỗ báo.
+      safe(
+        'production-batch-plan(GO)',
+        this.productionBatches.getBatchPlanBatch(orderIds, MfgStage.GO),
       ),
       safe('weaving-issue-plan', this.weavingIssues.getIssuePlanBatch(orderIds)),
       safe('packaging', this.productionInvoices.getPackagingBatch(itemIds)),
@@ -330,7 +336,9 @@ export class MilestoneBoardService {
       });
       const han = pieceProgress(hanByOrder ? hanByOrder[orderId] : undefined);
       const son = pieceProgress(sonByOrder ? sonByOrder[orderId] : undefined);
-      // Trạng thái Khung theo cộng dồn 3 tổ (xong khi cả 3 xong); % = trung bình % các tổ có việc như màn "Theo lệnh"
+      // Tổ gỗ: cùng luật "đã báo" (đạt + chờ KCS) theo mảnh gỗ; SKU không có mảnh gỗ -> cần 0 -> "Không cần".
+      const toGo = pieceProgress(goByOrder ? goByOrder[orderId] : undefined);
+      // Trạng thái Khung (khung SẮT) theo cộng dồn 3 tổ (xong khi cả 3 xong) - KHÔNG gồm tổ gỗ; % = trung bình % các tổ có việc như màn "Theo lệnh"
       // (người dùng chốt Q1, 32.27) để 2 màn cùng 1 con số.
       const khung = combineProgress([phoi, han, son]);
       const khungParts = [
@@ -429,6 +437,9 @@ export class MilestoneBoardService {
           stageDay(ProdItemStageType.WEAVING),
           dan.known && dan.need > 0 ? `Đã nhận về ${fmt(dan.done)}/${fmt(dan.need)} mảnh` : null,
         ),
+        // Không có mốc "Tổ gỗ xong" riêng: mảnh gỗ phải đủ trước khi bắt đầu lắp ráp nên lấy hạn ASSEMBLY_START ("Bắt đầu lắp
+        // ráp"); chưa lưu ngày đó -> "Chưa đặt hạn" (không mượn hạn khác).
+        cell('TO_GO', toGo, stageDay(ProdItemStageType.ASSEMBLY_START), pctReason(toGo, 'mảnh gỗ')),
         cell(
           'LAP_RAP',
           lapRap,
