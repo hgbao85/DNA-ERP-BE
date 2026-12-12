@@ -22,7 +22,7 @@ interface Db {
     step?: string;
   }[];
   stepBundles: { pi: bigint }[];
-  batches: { stage: 'PHOI' | 'HAN' | 'SON'; status: string; pi: bigint }[];
+  batches: { stage: 'PHOI' | 'HAN' | 'SON' | 'GO'; status: string; pi: bigint }[];
   pieceStepBatches: { order: bigint; piece: bigint; step: string; pi: bigint }[];
   pieceStepBundles: { pi: bigint }[];
   yieldBatches: { pi: bigint; recipe: bigint; step: string }[];
@@ -92,6 +92,12 @@ function makePrisma(d: Db) {
       ),
     },
     productionBatch: {
+      // Tab Gỗ (12/12/2026): đếm thẳng lô GO AWAITING_QC (countKcsGoPending).
+      count: jest.fn(({ where }: { where: { stage: string; status: string } }) =>
+        Promise.resolve(
+          d.batches.filter((b) => b.stage === where.stage && b.status === where.status).length,
+        ),
+      ),
       findMany: jest.fn(
         ({ where }: { where: { stage: { in: string[] }; status: { in: string[] } } }) =>
           Promise.resolve(
@@ -312,9 +318,25 @@ describe('UB9 AC10 - KCS chưa gắn xưởng thấy mọi xưởng; số đỏ 
       expect(r.counts).not.toHaveProperty('kcsPhoi');
       expect(r.counts).not.toHaveProperty('kcsHan');
       expect(r.counts).not.toHaveProperty('kcsSon');
+      expect(r.counts).not.toHaveProperty('kcsGo');
     }
     expect(prisma.cutBundle.findMany).not.toHaveBeenCalled();
     expect(prisma.productionBatch.findMany).not.toHaveBeenCalled();
+    expect(prisma.productionBatch.count).not.toHaveBeenCalled();
+  });
+
+  it('tab Gỗ (12/12/2026): lô tổ gỗ chờ chấm tính vào kcsGo, KHÔNG lẫn vào Phôi / Hàn / Sơn; chấm xong thì giảm', async () => {
+    const d = full();
+    d.batches.push(
+      { stage: 'GO', status: 'AWAITING_QC', pi: 45n },
+      { stage: 'GO', status: 'AWAITING_QC', pi: 46n },
+      { stage: 'GO', status: 'QC_DONE', pi: 45n },
+    );
+
+    expect((await counts(d)).counts).toMatchObject({ kcsPhoi: 7, kcsHan: 2, kcsSon: 1, kcsGo: 2 });
+
+    d.batches.find((b) => b.stage === 'GO' && b.status === 'AWAITING_QC')!.status = 'QC_DONE';
+    expect((await counts(d)).counts.kcsGo).toBe(1);
   });
 });
 

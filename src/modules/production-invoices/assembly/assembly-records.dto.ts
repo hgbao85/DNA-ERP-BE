@@ -48,5 +48,20 @@ export interface AssemblyItemDto {
   /** Số bộ của lệnh (trần lắp ráp). 0 khi chưa có lệnh xưởng. */
   orderQty: number;
   assembledSets: number;
+  /**
+   * Số bộ ĐỦ MẢNH ở kho thành phẩm (12/12/2026) = min theo mảnh của floor(mảnh đã về / số mảnh mỗi bộ). null = không chặn
+   * (chưa có lệnh xưởng / định mức không có mảnh).
+   */
+  setsReadyByPieces: number | null;
+  /** Tên mảnh giới hạn số bộ đủ mảnh (null khi không chặn). */
+  limitingPieceName: string | null;
+  /** Còn báo lắp được tối đa bao nhiêu bộ = min(số bộ của lệnh, số bộ đủ mảnh) − đã lắp, không âm. */
+  maxAssemblable: number;
   records: AssemblyRecordDto[];
 }
+
+/** Màn danh sách: chỉ số tổng (không lịch sử, không tính trần mảnh). */
+export type AssemblySummaryDto = Pick<
+  AssemblyItemDto,
+  'itemId' | 'hasWood' | 'orderQty' | 'assembledSets'
+>;

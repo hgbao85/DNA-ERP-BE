@@ -20,10 +20,12 @@ import {
 import { vnDayKey, vnDayStart } from '../../../common/utils/floor-stats.util';
 import { parseBigIntId } from '../../../common/utils/parse-bigint-id.util';
 import { personName } from '../../floor/floor-entry-worker.util';
+import { loadAssemblyPieceCapForOrder } from './assembly-piece-cap.util';
 import { assertFinishedGoodsKeeper, FgKeeperActor, isFinishedGoodsKeeper } from '../fg-keeper.util';
 import {
   AssemblyItemDto,
   AssemblyRecordDto,
+  AssemblySummaryDto,
   CancelAssemblyDto,
   RecordAssemblyDto,
 } from './assembly-records.dto';
@@ -33,7 +35,7 @@ const DAY_MS = 86_400_000;
 /**
  * Hàng gỗ/sofa (11/12/2026, Nhân trả lời câu 2a ngày 11/12): THỦ KHO báo số bộ lắp ráp xong mỗi ngày; lắp xong mới sang chuyền
  * kiểm. Ghi theo dòng lệnh (ProductionInvoiceItem), trần = số bộ của lệnh xưởng. Chỉ SKU có mảnh gỗ (BomPiece.needsGo) mới báo.
- * Chưa chặn theo số mảnh gỗ đã qua KCS - chờ Nhân trả lời cách mảnh gỗ đi tiếp sau KCS.
+ * 12/12/2026: thêm trần số bộ đủ mảnh đã về kho thành phẩm (assembly-piece-cap.util) - mảnh gỗ KCS đạt vào kho Gỗ rồi chuyển sang.
  */
 @Injectable()
 export class AssemblyRecordsService {
@@ -53,13 +55,28 @@ export class AssemblyRecordsService {
         item.productionOrder ? [item.productionOrder.bomRevisionId] : [],
       ),
     ]);
+    const order = item.productionOrder;
+    const hasWood = !!order && progress.woodRevisionIds.has(String(order.bomRevisionId));
+    const orderQty = order?.quantity ?? 0;
+    const assembledSets = progress.setsByItem.get(item.id.toString()) ?? 0;
+    const cap =
+      order && hasWood
+        ? await loadAssemblyPieceCapForOrder(this.prisma, {
+            productionOrderId: order.id,
+            bomRevisionId: order.bomRevisionId,
+            itemId: item.id,
+          })
+        : { readySets: null, limiting: null };
     return {
       itemId: item.id.toString(),
-      hasWood:
-        !!item.productionOrder &&
-        progress.woodRevisionIds.has(String(item.productionOrder.bomRevisionId)),
-      orderQty: item.productionOrder?.quantity ?? 0,
-      assembledSets: progress.setsByItem.get(item.id.toString()) ?? 0,
+      hasWood,
+      orderQty,
+      assembledSets,
+      setsReadyByPieces: cap.readySets,
+      limitingPieceName: cap.limiting?.pieceName ?? null,
+      maxAssemblable: hasWood
+        ? Math.max(0, Math.min(orderQty, cap.readySets ?? orderQty) - assembledSets)
+        : 0,
       records: records.map((r): AssemblyRecordDto => ({
         id: r.id.toString(),
         setsAssembled: r.setsAssembled,
@@ -74,7 +91,7 @@ export class AssemblyRecordsService {
   }
 
   /** Gộp nhiều dòng (màn danh sách) - chỉ số tổng, không kèm lịch sử. */
-  async getBatch(itemIds: string[]): Promise<Record<string, Omit<AssemblyItemDto, 'records'>>> {
+  async getBatch(itemIds: string[]): Promise<Record<string, AssemblySummaryDto>> {
     const ids = itemIds.map((id) => parseBigIntId(id));
     if (ids.length === 0) return {};
     const items = await this.prisma.productionInvoiceItem.findMany({
@@ -89,7 +106,7 @@ export class AssemblyRecordsService {
       items.map((i) => i.id),
       items.flatMap((i) => (i.productionOrder ? [i.productionOrder.bomRevisionId] : [])),
     );
-    const out: Record<string, Omit<AssemblyItemDto, 'records'>> = {};
+    const out: Record<string, AssemblySummaryDto> = {};
     for (const i of items) {
       const key = i.id.toString();
       out[key] = {
@@ -136,6 +153,21 @@ export class AssemblyRecordsService {
         throw new BadRequestException(
           `Số bộ lắp ráp (${dto.setsAssembled}) vượt số còn lại của SKU ${item.mfgProduct.factoryCode} ` +
             `(tổng ${order.quantity}, đã lắp ${soFar}, còn ${order.quantity - soFar})`,
+        );
+      }
+      // 12/12/2026: không lắp quá số bộ đủ mảnh đã về kho thành phẩm (mảnh gỗ từ kho Gỗ, mảnh sắt từ Sơn / Hàn, mảnh đan nhập về).
+      const cap = await loadAssemblyPieceCapForOrder(tx, {
+        productionOrderId: order.id,
+        bomRevisionId: order.bomRevisionId,
+        itemId: item.id,
+      });
+      if (cap.readySets != null && soFar + dto.setsAssembled > cap.readySets) {
+        const lim = cap.limiting!;
+        const more = Math.max(0, cap.readySets - soFar);
+        throw new BadRequestException(
+          `Chưa đủ mảnh ở kho thành phẩm để lắp ${dto.setsAssembled} bộ SKU ${item.mfgProduct.factoryCode}: ` +
+            `mảnh "${lim.pieceName}" mới về ${lim.arrivedQty} (cần ${lim.qtyPerUnit} / bộ) - đủ cho ${cap.readySets} bộ, ` +
+            `đã lắp ${soFar}, còn lắp thêm được tối đa ${more} bộ`,
         );
       }
       await tx.assemblyRecord.create({
@@ -224,7 +256,7 @@ export class AssemblyRecordsService {
         productionInvoiceId: true,
         warehouseCode: true,
         mfgProduct: { select: { factoryCode: true } },
-        productionOrder: { select: { quantity: true, bomRevisionId: true } },
+        productionOrder: { select: { id: true, quantity: true, bomRevisionId: true } },
       },
     });
     if (!item) throw new NotFoundException(`Không tìm thấy dòng ${itemId} của lệnh ${piId}`);

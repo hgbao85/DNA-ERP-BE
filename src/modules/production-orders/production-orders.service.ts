@@ -248,7 +248,7 @@ export class ProductionOrdersService {
       }
     };
     check(BomOptionKind.WIRE, 'màu dây', choice.wireMaterialId);
-    check(BomOptionKind.CUSHION, 'màu vải nệm', choice.cushionMaterialId);
+    check(BomOptionKind.CUSHION, 'màu vải nệm / vải sofa', choice.cushionMaterialId);
   }
 
   /**

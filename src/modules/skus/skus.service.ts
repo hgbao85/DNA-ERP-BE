@@ -44,6 +44,7 @@ import { writeAuditLog } from '../../prisma/extensions/audit-log.extension';
 import { auditEvent } from '../../common/utils/audit-event.util';
 import { SKU_HISTORY_TABLE, SkuHistoryEntryDto, SkuHistoryEvent } from './sku-history';
 import { BomRevisionsService } from '../bom-revisions/bom-revisions.service';
+import { loadWoodFabricIds } from '../bom-revisions/bom-option.util';
 import { CloudinaryService } from '../uploads/cloudinary.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { NotificationType, SkuNotificationParams } from '../notifications/notification-types';
@@ -506,6 +507,8 @@ export class SkusService {
             ))
           : revision.id;
         await this.assertWireLinesAreTicked(tx, targetRevisionId, pieces, dto.wireOptions);
+        // Vải sofa (12/12/2026): nhớ vải đang khai ở mảnh gỗ TRƯỚC khi ghi đè, để gỡ tick màu không còn dòng nào dùng.
+        const prevWoodFabric = await loadWoodFabricIds(tx, targetRevisionId);
         ({ orphanedPhotoUrls } = await this.replacePieces(
           tx,
           targetRevisionId,
@@ -522,6 +525,7 @@ export class SkusService {
             dto.wireOptions,
           );
         }
+        await this.syncWoodFabricOptions(tx, targetRevisionId, pf.mfgProductId, prevWoodFabric);
 
         // Nộp thật thành công - nháp tạm lưu (nếu có) đã lỗi thời, xoá luôn để GET không còn
         // hiện banner "khôi phục nháp" bằng dữ liệu cũ hơn những gì vừa nộp. Không xoá thì nháp
@@ -715,11 +719,17 @@ export class SkusService {
         // material sai phân loại, nên cũng tự động chặn luôn trường hợp 1 material vừa được
         // gửi làm Phụ kiện vừa làm Bao bì trong cùng 1 lần nhập (không cần check riêng nữa).
         const otherGroupId = await this.resolveSystemGroupId(tx, MATERIAL_GROUP_SYSTEM_KEYS.OTHER);
+        // Vải sofa (12/12/2026): màu vải khai ở mảnh gỗ (Định mức mảnh) luôn nằm trong danh sách tick - màn này không hiện / không
+        // gửi chúng (xem reconstructQuotaBatch), nên gộp lại để lưu danh sách vải nệm không gỡ mất màu vải sofa.
+        const woodFabric = await loadWoodFabricIds(tx, targetRevisionId);
+        const cushionOptions = dto.cushionOptions
+          ? [...new Set([...dto.cushionOptions, ...woodFabric])]
+          : undefined;
         await this.assertCushionLinesAreTicked(
           tx,
           targetRevisionId,
           linesOf('VAT_TU_PHU_KIEN'),
-          dto.cushionOptions,
+          cushionOptions,
         );
         await this.replaceConsumableLines(
           tx,
@@ -750,13 +760,13 @@ export class SkusService {
           linesOf('BAO_BI_DONG_GOI'),
         );
         // Tick loại nệm Sales được chọn (field bỏ trống = giữ nguyên, [] = xoá hết tick).
-        if (dto.cushionOptions) {
+        if (cushionOptions) {
           await this.replaceBomOptions(
             tx,
             targetRevisionId,
             pf.mfgProductId,
             BomOptionKind.CUSHION,
-            dto.cushionOptions,
+            cushionOptions,
           );
         }
 
@@ -2018,6 +2028,75 @@ export class SkusService {
   }
 
   /**
+   * Vải sofa (12/12/2026, Nhân: "màu vải sofa chọn theo từng dòng đơn, như vải nệm"): mỗi màu vải khai thành 1 dòng "Gỗ / vải / mút"
+   * ở mảnh gỗ (vật tư phân loại Vải nệm). Sau khi ghi đè mảnh: màu vải mới tự thêm vào tick CUSHION (Sales chọn 1 màu / dòng đơn,
+   * màu khác bị loại ở mua hàng / xuất phụ kiện - bom-option.util); màu vừa bị xoá khỏi mọi dòng mảnh (và không là dòng nệm ở Phụ
+   * kiện) thì gỡ tick - cùng chặn gỡ màu đang nằm trên dòng đơn chưa giao xong như replaceBomOptions. Không đụng tick vải nệm
+   * do người định mức chi tiết chọn.
+   */
+  private async syncWoodFabricOptions(
+    tx: PrismaTx,
+    bomRevisionId: bigint,
+    mfgProductId: bigint,
+    prevWoodFabric: Set<string>,
+  ): Promise<void> {
+    const [nextWoodFabric, ticks, accessoryCushions] = await Promise.all([
+      loadWoodFabricIds(tx, bomRevisionId),
+      tx.bomOption.findMany({
+        where: { bomRevisionId, kind: BomOptionKind.CUSHION },
+        select: { materialId: true },
+      }),
+      tx.bomAccessoryItem.findMany({
+        where: { bomRevisionId, material: { detailKind: MaterialDetailKind.CUSHION } },
+        select: { materialId: true },
+      }),
+    ]);
+    const ticked = new Set(ticks.map((t) => t.materialId.toString()));
+    const onAccessory = new Set(accessoryCushions.map((a) => a.materialId.toString()));
+    const toAdd = [...nextWoodFabric].filter((id) => !ticked.has(id));
+    const toRemove = [...prevWoodFabric].filter(
+      (id) => ticked.has(id) && !nextWoodFabric.has(id) && !onAccessory.has(id),
+    );
+    if (toRemove.length) {
+      const removeIds = toRemove.map((id) => BigInt(id));
+      const inUse = await tx.salesOrderItem.findMany({
+        where: { mfgProductId, cushionMaterialId: { in: removeIds } },
+        select: {
+          shippedQty: true,
+          totalQty: true,
+          salesOrder: { select: { orderCode: true } },
+          cushionMaterial: { select: { code: true } },
+        },
+      });
+      const blocking = inUse.filter((row) => row.shippedQty < row.totalQty);
+      if (blocking.length) {
+        const sample = blocking
+          .slice(0, 3)
+          .map((row) => `${row.cushionMaterial?.code ?? '?'} (đơn ${row.salesOrder.orderCode})`)
+          .join(', ');
+        throw new ConflictException(
+          `Không thể bỏ màu vải sofa đang được đơn hàng chưa giao xong chọn: ${sample}${
+            blocking.length > 3 ? ` và ${blocking.length - 3} dòng khác` : ''
+          } - giữ dòng vải đó ở mảnh gỗ`,
+        );
+      }
+      await tx.bomOption.deleteMany({
+        where: { bomRevisionId, kind: BomOptionKind.CUSHION, materialId: { in: removeIds } },
+      });
+    }
+    if (toAdd.length) {
+      // Vải nệm phải thuộc nhóm "Vật tư khác" - dòng WOOD đã ép nhóm này ở replacePieces nên không kiểm lại.
+      await tx.bomOption.createMany({
+        data: toAdd.map((id) => ({
+          bomRevisionId,
+          kind: BomOptionKind.CUSHION,
+          materialId: BigInt(id),
+        })),
+      });
+    }
+  }
+
+  /**
    * Thay toàn bộ tick (bom_option) của 1 loại (dây/nệm) trên revision. Dây phải thuộc nhóm Dây;
    * nệm là vật tư nhóm "Vật tư khác" phân loại Phụ kiện (nệm là phụ kiện - xem BomAccessoryItem).
    * Không cho gỡ tick của loại đang nằm trên dòng đơn hàng chưa giao hết của cùng sản phẩm: dòng
@@ -2407,6 +2486,24 @@ export class SkusService {
       const optionRows = optionsByRev.get(revKey) ?? [];
       const optionRefs = (kind: BomOptionKind) =>
         optionRows.filter((r) => r.kind === kind).map((r) => this.toOptionRef(r.material));
+      // Vải sofa (12/12/2026): tick CUSHION đến từ dòng vải ở mảnh gỗ (không phải dòng nệm ở Phụ kiện) tách riêng - màn định mức
+      // chi tiết chỉ quản danh sách vải nệm của nó (mỗi màu tick phải có dòng Phụ kiện), vải sofa do Định mức mảnh tự đồng bộ.
+      const accessoryCushionIds = new Set(
+        accessoryRows
+          .filter((r) => r.material.detailKind === MaterialDetailKind.CUSHION)
+          .map((r) => r.materialId.toString()),
+      );
+      const woodFabricIds = new Set(
+        pieceMaterialItems
+          .filter(
+            (r) =>
+              r.bomRevisionId.toString() === revKey &&
+              r.material.detailKind === MaterialDetailKind.CUSHION &&
+              !accessoryCushionIds.has(r.materialId.toString()),
+          )
+          .map((r) => r.materialId.toString()),
+      );
+      const cushionRows = optionRows.filter((r) => r.kind === BomOptionKind.CUSHION);
 
       result.set(pf.id.toString(), {
         manhData: { pieces, wireOptions: optionRefs(BomOptionKind.WIRE) },
@@ -2414,7 +2511,12 @@ export class SkusService {
           daySon,
           vatTuPhuKien,
           baoBiDongGoi,
-          cushionOptions: optionRefs(BomOptionKind.CUSHION),
+          cushionOptions: cushionRows
+            .filter((r) => !woodFabricIds.has(r.materialId.toString()))
+            .map((r) => this.toOptionRef(r.material)),
+          woodFabricOptions: cushionRows
+            .filter((r) => woodFabricIds.has(r.materialId.toString()))
+            .map((r) => this.toOptionRef(r.material)),
         },
       });
     }

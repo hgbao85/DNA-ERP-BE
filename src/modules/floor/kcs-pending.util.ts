@@ -95,6 +95,18 @@ export function countKcsByStage(items: readonly KcsPendingItem[]): {
   return out;
 }
 
+/**
+ * Số đỏ tab KCS "Gỗ" (12/12/2026): lô tổ gỗ (ProductionBatch stage GO) chờ KCS chấm. Lô GO gửi KCS ngay lúc thủ kho Gỗ báo
+ * (AWAITING_QC, không có trạng thái đang mở) nên chỉ đếm AWAITING_QC. Cố ý TÁCH khỏi listKcsPendingItems: tổ gỗ không thuộc 3 tổ
+ * Phôi / Hàn / Sơn của summary QLSX / tin chờ lâu, và màn KCS Gỗ liệt kê mọi lô GO (không lọc xưởng, không tô xám lệnh dừng) - số
+ * đỏ khớp đúng danh sách đó.
+ */
+export async function countKcsGoPending(db: Pick<PrismaTx, 'productionBatch'>): Promise<number> {
+  return db.productionBatch.count({
+    where: { stage: MfgStage.GO, status: ProductionBatchStatus.AWAITING_QC },
+  });
+}
+
 /** Lần báo CÒN HIỆU LỰC: chưa phải dòng đảo và chưa bị đảo (cùng cách floor-alerts.service.ts). */
 const LIVE_REPORT: Prisma.FloorReportWhereInput = { reversalOfId: null, reversedBy: { is: null } };
 const FIRST_LIVE_REPORT = {

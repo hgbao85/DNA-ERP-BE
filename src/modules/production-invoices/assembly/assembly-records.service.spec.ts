@@ -1,6 +1,7 @@
 import { BadRequestException, ConflictException, ForbiddenException } from '@nestjs/common';
 import { BUSINESS_ROLES, DEFAULT_ROLES } from '../../../common/constants/roles.constant';
 import type { PrismaServiceType } from '../../../prisma/prisma.service';
+import { assemblySetsFromArrivals } from './assembly-piece-cap.util';
 import { AssemblyRecordsService } from './assembly-records.service';
 
 jest.mock('../../../common/utils/floor-gate.util', () => ({
@@ -20,16 +21,50 @@ describe('AssemblyRecordsService', () => {
     productionInvoiceId: 3n,
     warehouseCode: 'thanh-pham',
     mfgProduct: { factoryCode: 'I38' },
-    productionOrder: { quantity: 10, bomRevisionId: 55n },
+    productionOrder: { id: 90n, quantity: 10, bomRevisionId: 55n },
   };
 
+  // Định mức: 1 mặt gỗ / bộ + 4 chân sắt / bộ.
+  let bomPieces: {
+    pieceId: bigint;
+    qtyPerUnit: number;
+    isWoven: boolean;
+    piece: { name: string };
+  }[];
+  /** pieceId -> số mảnh đã về kho thành phẩm. */
+  let arrived: Map<string, number>;
   let prisma: Record<string, Record<string, jest.Mock>> & { $transaction: jest.Mock };
   let service: AssemblyRecordsService;
 
   beforeEach(() => {
+    bomPieces = [
+      { pieceId: 1n, qtyPerUnit: 1, isWoven: false, piece: { name: 'Mặt gỗ' } },
+      { pieceId: 2n, qtyPerUnit: 4, isWoven: false, piece: { name: 'Chân sắt' } },
+    ];
+    arrived = new Map([
+      ['1', 10],
+      ['2', 40],
+    ]);
     prisma = {
       productionInvoiceItem: { findFirst: jest.fn().mockResolvedValue(item) },
-      bomPiece: { findMany: jest.fn().mockResolvedValue([{ bomRevisionId: 55n, needsGo: true }]) },
+      // loadWoodRevisionIds hỏi needsGo=true; loadPieceArrivals hỏi mọi mảnh của định mức.
+      bomPiece: {
+        findMany: jest.fn(({ where }: { where: { needsGo?: boolean } }) =>
+          Promise.resolve(where.needsGo ? [{ bomRevisionId: 55n, needsGo: true }] : bomPieces),
+        ),
+      },
+      // Mảnh không đan: số đã về kho thành phẩm theo phiếu chuyển mảnh CONFIRMED.
+      warehouseTransferPieceItem: {
+        aggregate: jest.fn(({ where }: { where: { pieceId: bigint } }) =>
+          Promise.resolve({ _sum: { quantity: arrived.get(where.pieceId.toString()) ?? 0 } }),
+        ),
+      },
+      weavingReceipt: {
+        aggregate: jest.fn(({ where }: { where: { pieceId: bigint } }) =>
+          Promise.resolve({ _sum: { qty: arrived.get(where.pieceId.toString()) ?? 0 } }),
+        ),
+      },
+      cancelledGoodsTransfer: { aggregate: jest.fn().mockResolvedValue({ _sum: { qty: 2 } }) },
       assemblyRecord: {
         aggregate: jest.fn().mockResolvedValue({ _sum: { setsAssembled: 4 } }),
         create: jest.fn().mockResolvedValue({ id: 1n }),
@@ -110,5 +145,71 @@ describe('AssemblyRecordsService', () => {
     const out = await service.getBatch(['7', '8']);
     expect(out['7']).toEqual({ itemId: '7', hasWood: true, orderQty: 10, assembledSets: 3 });
     expect(out['8'].hasWood).toBe(false);
+  });
+
+  describe('trần số bộ đủ mảnh ở kho thành phẩm (12/12/2026)', () => {
+    it('chặn khi mảnh về chưa đủ - nêu tên mảnh giới hạn và số còn lắp thêm được', async () => {
+      // Chân sắt mới về 22 = 5 bộ (4 / bộ); đã lắp 4 -> còn 1.
+      arrived.set('2', 22);
+      await expect(service.record('3', '7', { setsAssembled: 2 }, 'u1', keeper)).rejects.toThrow(
+        'mảnh "Chân sắt" mới về 22 (cần 4 / bộ) - đủ cho 5 bộ, đã lắp 4, còn lắp thêm được tối đa 1 bộ',
+      );
+      expect(prisma.assemblyRecord.create).not.toHaveBeenCalled();
+    });
+
+    it('cho lắp đúng bằng số bộ đủ mảnh', async () => {
+      arrived.set('2', 22);
+      await service.record('3', '7', { setsAssembled: 1 }, 'u1', keeper);
+      expect(prisma.assemblyRecord.create).toHaveBeenCalled();
+    });
+
+    it('chỉ đếm phiếu chuyển mảnh đã xác nhận của đúng lệnh (cùng nguồn chuyền kiểm)', async () => {
+      await service.record('3', '7', { setsAssembled: 1 }, 'u1', keeper);
+      const calls = prisma.warehouseTransferPieceItem.aggregate.mock.calls as [
+        { where: Record<string, unknown> },
+      ][];
+      const wheres = calls.map((c) => c[0].where);
+      expect(wheres).toContainEqual({
+        productionOrderId: 90n,
+        pieceId: 2n,
+        transfer: {
+          status: 'CONFIRMED',
+          toWarehouse: { NOT: { code: { startsWith: 'phoi-son-han' } } },
+        },
+      });
+    });
+
+    it('mảnh đan: đếm nhập đan + khung đan lấy từ SKU huỷ', async () => {
+      bomPieces[1].isWoven = true;
+      // nhập đan 18 + từ SKU huỷ 2 = 20 = 5 bộ -> đã lắp 4, báo 2 bị chặn.
+      arrived.set('2', 18);
+      await expect(service.record('3', '7', { setsAssembled: 2 }, 'u1', keeper)).rejects.toThrow(
+        'mới về 20',
+      );
+      expect(prisma.weavingReceipt.aggregate).toHaveBeenCalled();
+    });
+
+    it('getForItem trả số bộ đủ mảnh, mảnh giới hạn và số lắp thêm được tối đa', async () => {
+      arrived.set('1', 7);
+      const out = await service.getForItem('3', '7');
+      expect(out).toMatchObject({
+        orderQty: 10,
+        assembledSets: 0,
+        setsReadyByPieces: 7,
+        limitingPieceName: 'Mặt gỗ',
+        maxAssemblable: 7,
+      });
+    });
+
+    it('assemblySetsFromArrivals: min floor(đã về / số mảnh mỗi bộ), định mức rỗng = không chặn', () => {
+      expect(
+        assemblySetsFromArrivals([
+          { pieceId: 1n, pieceName: 'A', qtyPerUnit: 2, arrivedQty: 9 },
+          { pieceId: 2n, pieceName: 'B', qtyPerUnit: 1, arrivedQty: 3 },
+          { pieceId: 3n, pieceName: 'C', qtyPerUnit: 3, arrivedQty: 9 },
+        ]),
+      ).toMatchObject({ readySets: 3, limiting: { pieceName: 'B' } });
+      expect(assemblySetsFromArrivals([])).toEqual({ readySets: null, limiting: null });
+    });
   });
 });

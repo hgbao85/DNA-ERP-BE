@@ -10,7 +10,7 @@ import { SalesOrdersService } from '../sales-orders/sales-orders.service';
 import { PaintTransferReminderService } from '../warehouse-transfers/paint-transfer-reminder.service';
 // Phần A – Đợt 4 (YC6): badge Vật tư cần về
 import { MaterialsDueService } from '../materials-due/materials-due.service';
-import { countKcsByStage, listKcsPendingItems } from '../floor/kcs-pending.util';
+import { countKcsByStage, countKcsGoPending, listKcsPendingItems } from '../floor/kcs-pending.util';
 import { filterByQueueWorkshop } from '../floor/floor-queue-workshop.util';
 import { WorkQueueResponseDto } from './dto/work-queue-response.dto';
 
@@ -147,6 +147,8 @@ export class WorkQueueService {
           counts.kcsSon = son;
         }),
       );
+      // Tab KCS "Gỗ" (12/12/2026): lô tổ gỗ chờ chấm - xem countKcsGoPending.
+      set('kcsGo', countKcsGoPending(this.prisma));
     }
     // Chuyền kiểm bằng quét QR (24/11/2026): số đợt công nhân chuyền kiểm báo chờ KCS chuyền kiểm chấm. Tắt công tắc: không có khoá.
     if (user.mfgRole === MfgRole.KCS_CHUYEN_KIEM && isCkDgQrEnabled()) {
