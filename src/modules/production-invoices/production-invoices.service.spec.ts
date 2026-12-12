@@ -97,7 +97,8 @@ describe('ProductionInvoicesService', () => {
     productionInvoiceItemStage: { upsert: jest.Mock; findFirst: jest.Mock };
     mfgProduct: { findUnique: jest.Mock };
     productionOrder: { findUnique: jest.Mock; findFirst: jest.Mock; findMany: jest.Mock };
-    bomPiece: { findMany: jest.Mock; findUnique: jest.Mock };
+    bomPiece: { findMany: jest.Mock; findUnique: jest.Mock; findFirst: jest.Mock };
+    assemblyRecord: { aggregate: jest.Mock; groupBy: jest.Mock };
     piece: { findUnique: jest.Mock };
     transferCheckResult: { findMany: jest.Mock; create: jest.Mock; aggregate: jest.Mock };
     transferCheckDefect: {
@@ -264,7 +265,16 @@ describe('ProductionInvoicesService', () => {
         // bên dưới tự override.
         findMany: jest.fn().mockResolvedValue([]),
       },
-      bomPiece: { findMany: jest.fn(), findUnique: jest.fn() },
+      bomPiece: {
+        findMany: jest.fn(),
+        findUnique: jest.fn(),
+        findFirst: jest.fn().mockResolvedValue(null),
+      },
+      // Hàng gỗ/sofa (12/12/2026): mặc định không có lắp ráp.
+      assemblyRecord: {
+        aggregate: jest.fn().mockResolvedValue({ _sum: { setsAssembled: null } }),
+        groupBy: jest.fn().mockResolvedValue([]),
+      },
       piece: { findUnique: jest.fn() },
       transferCheckResult: {
         findMany: jest.fn(),

@@ -6,6 +6,10 @@ import {
 import { WOVEN_TRANSFER_RECEIVED } from '../woven-stock/woven-stock.service';
 import type { PrismaServiceType, PrismaTx } from '../../prisma/prisma.service';
 import { PIECE_TRANSFER_LEAVES_FRAME } from '../warehouse-transfers/transfer-routes.constant';
+import {
+  capReadyByAssembly,
+  loadAssemblyPieceCap,
+} from '../../common/utils/assembly-progress.util';
 
 /**
  * Trần của Chuyền kiểm / Đóng gói bằng quét QR (24/11/2026, docs THIET-KE-CHUYEN-KIEM-DONG-GOI-QR C3, D2). Phần thuần (không DB)
@@ -160,6 +164,8 @@ type Db = Pick<
   | 'weavingReceipt'
   | 'warehouseTransferPieceItem'
   | 'cancelledGoodsTransfer'
+  | 'bomPiece'
+  | 'assemblyRecord'
 >;
 
 /** Phần đợt QR đang chiếm của (SKU, mảnh): chờ KCS (đạt + lỗi) và đã bỏ. Dùng cả ở recordTransferCheck khi bật công tắc. */
@@ -236,16 +242,31 @@ export async function loadReadyQty(
 /** Hiện có + phần đã chiếm của 1 (SKU, mảnh) - đọc trong tx dưới khoá transferCheckLockKey khi dùng để chặn. */
 export async function loadTransferCheckUsage(
   db: Db,
-  input: { itemId: bigint; productionOrderId: bigint; pieceId: bigint; isWoven: boolean },
+  input: {
+    itemId: bigint;
+    productionOrderId: bigint;
+    pieceId: bigint;
+    isWoven: boolean;
+    /** Hàng gỗ/sofa (12/12/2026): có thì "Hiện có" bị chặn theo số bộ lắp xong (SKU có mảnh gỗ). */
+    bomRevisionId?: bigint;
+  },
 ): Promise<{ readyQty: number; usage: TransferCheckUsage }> {
-  const [readyQty, checked, reserved] = await Promise.all([
+  const [rawReady, checked, reserved, cap] = await Promise.all([
     loadReadyQty(db, input.productionOrderId, input.pieceId, input.isWoven, input.itemId),
     db.transferCheckResult.aggregate({
       where: { productionInvoiceItemId: input.itemId, pieceId: input.pieceId },
       _sum: { checkedQty: true },
     }),
     loadBatchReservations(db, input.itemId, input.pieceId),
+    input.bomRevisionId != null
+      ? loadAssemblyPieceCap(db, {
+          itemId: input.itemId,
+          bomRevisionId: input.bomRevisionId,
+          pieceId: input.pieceId,
+        })
+      : Promise.resolve(Number.POSITIVE_INFINITY),
   ]);
+  const readyQty = capReadyByAssembly(rawReady, cap);
   return { readyQty, usage: { checkedQty: checked._sum.checkedQty ?? 0, ...reserved } };
 }
 

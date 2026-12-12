@@ -39,6 +39,8 @@ describe('deadline-values.util (Đợt 9 phần 2)', () => {
       'stage.FRAME_SON',
       'stage.FRAME',
       'stage.WEAVING',
+      'stage.ASSEMBLY_START',
+      'stage.ASSEMBLY_DONE',
       'stage.TRANSFER_CHECK',
       'stage.PACKAGING_START',
       'stage.PACKAGING',
@@ -52,7 +54,8 @@ describe('deadline-values.util (Đợt 9 phần 2)', () => {
     expect(r.values['stage.PACKAGING']).toBe('2026-11-27');
     expect(r.values.materialDeadline).toBe('2026-11-09');
     expect(r.values.finishedMaterialDeadline).toBe('2026-11-15');
-    expect(r.autoKeys).toEqual(AUTO_SHIFT_KEYS.slice(1));
+    // Mốc trống (2 mốc lắp ráp của hàng sắt) không có gì để dời.
+    expect(r.autoKeys).toEqual(AUTO_SHIFT_KEYS.slice(1).filter((k) => OLD[k] != null));
   });
 
   it('mốc trước mốc đã gõ không dời', () => {
@@ -163,7 +166,7 @@ describe('deadline-values.util (Đợt 9 phần 2)', () => {
     expect(r.autoKeys).toEqual([]);
     expect(r.values['stage.PHOI_START']).toBe('2026-11-10');
     expect(r.values.materialDeadline).toBeNull();
-    expect(Object.keys(r.values)).toHaveLength(11);
+    expect(Object.keys(r.values)).toHaveLength(13);
   });
 
   it('isFloorStarted: chỉ PENDING / chưa có lệnh SX là chưa bắt đầu', () => {

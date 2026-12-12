@@ -28,6 +28,8 @@ describe('MilestoneBoardService', () => {
     productionInvoice: { findMany: jest.Mock };
     purchaseProposalItem: { findMany: jest.Mock };
     deadlineChangeRequest: { findMany: jest.Mock }; // Phần A – Đợt 9
+    bomPiece: { findMany: jest.Mock }; // Hàng gỗ/sofa 11/12/2026
+    assemblyRecord: { groupBy: jest.Mock };
   };
   let steelIssues: { getPhoiProgressBatch: jest.Mock };
   let batches: { getBatchPlanBatch: jest.Mock };
@@ -88,6 +90,8 @@ describe('MilestoneBoardService', () => {
         findMany: jest.fn().mockResolvedValue([{ id: 7n, code: 'PI-2026-001' }]),
       },
       deadlineChangeRequest: { findMany: jest.fn().mockResolvedValue([]) },
+      bomPiece: { findMany: jest.fn().mockResolvedValue([]) },
+      assemblyRecord: { groupBy: jest.fn().mockResolvedValue([]) },
       purchaseProposalItem: {
         findMany: jest
           .fn()
@@ -210,13 +214,33 @@ describe('MilestoneBoardService', () => {
   });
 
   // Phần A – Đợt 3
-  it('nhãn Nhập đan + ô Chuyền kiểm đứng ngay sau Nhập đan (10 mốc)', async () => {
+  it('nhãn Nhập đan + Lắp ráp + Chuyền kiểm nối tiếp nhau (11 mốc)', async () => {
     const { rows } = await service.getBoard(NOW);
-    expect(rows[0].milestones).toHaveLength(10);
+    expect(rows[0].milestones).toHaveLength(11);
     const keys = rows[0].milestones.map((m) => m.key);
-    expect(keys.indexOf('CHUYEN_KIEM')).toBe(keys.indexOf('DAN') + 1);
+    // Hàng gỗ/sofa (11/12/2026): ô Lắp ráp giữa Nhập đan và Chuyền kiểm.
+    expect(keys.indexOf('LAP_RAP')).toBe(keys.indexOf('DAN') + 1);
+    expect(keys.indexOf('CHUYEN_KIEM')).toBe(keys.indexOf('LAP_RAP') + 1);
     expect(cell(rows, 'DAN').label).toBe('Nhập đan');
     expect(cell(rows, 'CHUYEN_KIEM').label).toBe('Chuyền kiểm');
+  });
+
+  it('Lắp ráp: SKU không có mảnh gỗ = Không cần; có mảnh gỗ thì đếm số bộ đã lắp', async () => {
+    let { rows } = await service.getBoard(NOW);
+    expect(cell(rows, 'LAP_RAP').status).toBe('NA');
+    prisma.productionInvoiceItem.findMany.mockResolvedValue([
+      item(1n, {
+        productionOrder: { id: 10n, floorStage: 'ACTIVE', bomRevisionId: 55n },
+        stages: [{ stageType: 'ASSEMBLY_DONE', deadline: d('2026-11-03') }],
+      }),
+    ]);
+    prisma.bomPiece.findMany.mockResolvedValue([{ bomRevisionId: 55n, needsGo: true }]);
+    prisma.assemblyRecord.groupBy.mockResolvedValue([
+      { productionInvoiceItemId: 1n, _sum: { setsAssembled: 3 } },
+    ]);
+    ({ rows } = await service.getBoard(NOW));
+    expect(cell(rows, 'LAP_RAP')).toMatchObject({ done: 3, deadline: '2026-11-03' });
+    expect(cell(rows, 'LAP_RAP').reason).toMatch(/^Đã lắp 3\//);
   });
 
   it('Chuyền kiểm: tiến độ theo mảnh, đã kiểm chặn trần từng mảnh; chấm theo hạn TRANSFER_CHECK', async () => {

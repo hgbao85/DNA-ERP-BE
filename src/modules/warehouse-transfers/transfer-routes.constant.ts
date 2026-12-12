@@ -16,6 +16,8 @@ export const FAMILY_ROUTES: Record<string, string> = {
   // Nghiệp vụ 09/11/2026: mảnh KHÔNG đan chuyển thẳng từ kho Sơn (kho giữ mảnh) sang kho Thành phẩm của lệnh; mảnh cần đan xuất
   // đan thẳng từ kho Sơn (phiếu XK) - không còn chặng Phôi-Sơn-Hàn -> Phụ kiện -> Thành phẩm cho mảnh.
   'phoi-son-han': 'thanh-pham',
+  // Tổ gỗ (12/12/2026): mảnh gỗ đã qua KCS chuyển từ kho Gỗ sang kho Thành phẩm của lệnh, như mảnh sắt.
+  go: 'thanh-pham',
 };
 
 /**
@@ -31,11 +33,17 @@ export const PIECE_TRANSFER_TO_PAINT = { toWarehouse: { kind: 'SON' as const } }
 
 /** Mã xưởng trong số phiếu (anh/IT chốt 09/11/2026): Phú An = PA, Phước An = PHA. */
 const WORKSHOP_SHORT: Record<string, string> = { PHU_AN: 'PA', PHUOC_AN: 'PHA' };
-const KIND_SHORT: Record<string, string> = { PHOI: 'PHOI', HAN: 'HAN', SON: 'SON', PHU_KIEN: 'PK' };
+const KIND_SHORT: Record<string, string> = {
+  PHOI: 'PHOI',
+  HAN: 'HAN',
+  SON: 'SON',
+  PHU_KIEN: 'PK',
+  GO: 'GO',
+};
 
 /**
  * Mã kho giao trong số phiếu chuyển kho CK-<mã>-NNN (v8 4.8, ví dụ CK-PA.PHOI-001): PA.PHOI, PA.HAN, PA.SON, PA.PK,
- * PA.TP1/TP2/TP3 (số lấy theo tên kho), PHA.PHOI, PHA.HAN. Kho chưa phân loại dùng mã kho viết hoa.
+ * PA.TP1/TP2/TP3 (số lấy theo tên kho), PHA.PHOI, PHA.HAN, PA.GO (kho Gỗ, 12/12/2026). Kho chưa phân loại dùng mã kho viết hoa.
  */
 export function transferWarehouseShortCode(w: {
   code: string;

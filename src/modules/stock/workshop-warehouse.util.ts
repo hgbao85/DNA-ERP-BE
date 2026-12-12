@@ -22,6 +22,7 @@ export const WAREHOUSE_KIND_LABEL: Record<WarehouseKind, string> = {
   SON: 'Sơn',
   PHU_KIEN: 'Phụ kiện',
   THANH_PHAM: 'Thành phẩm',
+  GO: 'Gỗ',
 };
 
 /** Kho tối thiểu cần để đổi: id + code, cùng `kind`/`workshopId` (include `warehouse: true` của Prisma đã có sẵn). */

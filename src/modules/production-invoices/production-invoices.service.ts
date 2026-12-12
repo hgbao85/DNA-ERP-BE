@@ -40,6 +40,12 @@ import { nextProductionInvoiceCode } from '../../common/utils/production-invoice
 import { assertPiHasActiveFloor, assertItemNotCancelled } from '../../common/utils/floor-gate.util';
 import { toMaterialChoiceRef } from '../../common/utils/material-choice-ref.util';
 import { lockBusinessKey } from '../../common/utils/advisory-lock.util';
+import {
+  assemblyReadyCap,
+  capReadyByAssembly,
+  loadAssemblyPieceCap,
+  loadAssembledSetsByItem,
+} from '../../common/utils/assembly-progress.util';
 import { recordBossRejection } from '../../common/utils/boss-rejection.util';
 import { assertManualCkDgAllowed, isCkDgQrEnabled } from '../ck-dg-qr/ck-dg-qr.config';
 import {
@@ -57,6 +63,7 @@ import {
   frameDaysOf,
   suggestTimeline,
   TimelineCapacityMode,
+  TimelineDates,
   TimelineParams,
 } from '../../common/utils/timeline-suggest.util';
 import { paginate } from '../../common/utils/paginate.util';
@@ -2356,7 +2363,8 @@ export class ProductionInvoicesService implements OnModuleInit {
       if (!item.finishedMaterialDeadline) {
         plan.itemData.finishedMaterialDeadline = toDate(suggestion.dates.finishedMaterialDeadline);
       }
-      const stageTypes: ProdItemStageType[] = [
+      // 2 mốc lắp ráp hàng gỗ (ASSEMBLY_*) chưa có công thức gợi ý - nhập tay.
+      const stageTypes: (ProdItemStageType & keyof TimelineDates)[] = [
         'PHOI_START',
         'FRAME_PHOI',
         'FRAME_HAN',
@@ -3799,6 +3807,11 @@ export class ProductionInvoicesService implements OnModuleInit {
         }),
       ]);
     const kcsByPiece = new Map(kcsDefects.map((d) => [d.pieceId.toString(), d._sum.qty ?? 0]));
+    // Hàng gỗ/sofa (12/12/2026, Nhân câu 6a): "Hiện có" chặn theo số bộ lắp xong.
+    const hasWood = bomPieces.some((bp) => bp.needsGo);
+    const assembledSets = hasWood
+      ? ((await loadAssembledSetsByItem(this.prisma, [item.id])).get(item.id.toString()) ?? 0)
+      : 0;
 
     const receivedByPiece = new Map<string, number>(
       receiptSums.map((r) => [r.pieceId.toString(), r._sum.qty ?? 0]),
@@ -3818,8 +3831,10 @@ export class ProductionInvoicesService implements OnModuleInit {
         pieceId: bp.pieceId.toString(),
         pieceName: bp.piece.name,
         totalQty: bp.qtyPerUnit * productionOrder.quantity,
-        readyQty:
+        readyQty: capReadyByAssembly(
           (bp.isWoven ? receivedByPiece : transferredByPiece).get(bp.pieceId.toString()) ?? 0,
+          assemblyReadyCap(hasWood, assembledSets, bp.qtyPerUnit),
+        ),
         checkedQty: pieceResults.reduce((sum, r) => sum + r.checkedQty, 0),
         defectCount:
           pieceResults.reduce((sum, r) => sum + r.defects.length, 0) +
@@ -3894,6 +3909,18 @@ export class ProductionInvoicesService implements OnModuleInit {
           _sum: { qty: true },
         }),
       ]);
+    // Hàng gỗ/sofa (12/12/2026): "Hiện có" chặn theo số bộ lắp xong.
+    const woodRevisionIds = new Set(
+      bomPieces.filter((bp) => bp.needsGo).map((bp) => bp.bomRevisionId.toString()),
+    );
+    const setsByItem = woodRevisionIds.size
+      ? await loadAssembledSetsByItem(
+          this.prisma,
+          orders
+            .filter((o) => woodRevisionIds.has(o.bomRevisionId.toString()))
+            .map((o) => o.productionInvoiceItemId),
+        )
+      : new Map<string, number>();
     const kcsByItemPiece = new Map(
       kcsDefects.map((d) => [`${d.productionInvoiceItemId}:${d.pieceId}`, d._sum.qty ?? 0]),
     );
@@ -3933,10 +3960,16 @@ export class ProductionInvoicesService implements OnModuleInit {
           pieceId: bp.pieceId.toString(),
           pieceName: bp.piece.name,
           totalQty: bp.qtyPerUnit * order.quantity,
-          readyQty:
+          readyQty: capReadyByAssembly(
             (bp.isWoven ? receivedByOrderPiece : transferredByOrderPiece).get(
               `${order.id}:${bp.pieceId}`,
             ) ?? 0,
+            assemblyReadyCap(
+              woodRevisionIds.has(order.bomRevisionId.toString()),
+              setsByItem.get(order.productionInvoiceItemId.toString()) ?? 0,
+              bp.qtyPerUnit,
+            ),
+          ),
           checkedQty: pieceResults.reduce((sum, r) => sum + r.checkedQty, 0),
           defectCount:
             pieceResults.reduce((sum, r) => sum + r.defects.length, 0) +
@@ -4004,7 +4037,7 @@ export class ProductionInvoicesService implements OnModuleInit {
     // "còn đủ" rồi cùng ghi vượt số hiện có.
     const created = await this.prisma.$transaction(async (tx) => {
       await lockBusinessKey(tx, `transfer-check:${item.id}:${pieceBigId}`);
-      const [received, checked] = await Promise.all([
+      const [rawReceived, checked, assemblyCap] = await Promise.all([
         bomPiece.isWoven
           ? Promise.all([
               tx.weavingReceipt.aggregate({
@@ -4036,7 +4069,14 @@ export class ProductionInvoicesService implements OnModuleInit {
           where: { productionInvoiceItemId: item.id, pieceId: pieceBigId },
           _sum: { checkedQty: true },
         }),
+        // Hàng gỗ/sofa (12/12/2026, Nhân câu 6a): lắp xong mới sang chuyền kiểm.
+        loadAssemblyPieceCap(tx, {
+          itemId: item.id,
+          bomRevisionId: productionOrder.bomRevisionId,
+          pieceId: pieceBigId,
+        }),
       ]);
+      const received = capReadyByAssembly(rawReceived, assemblyCap);
       // CK_DG_QR (24/11/2026): bật công tắc thì đợt công nhân báo còn chờ KCS chuyền kiểm + phần KCS chấm bỏ cũng chiếm "Hiện có"
       // (cùng khoá) - nhập tay không vượt được phần công nhân đã báo. Tắt: như cũ.
       const reserved = isCkDgQrEnabled()
@@ -4046,7 +4086,10 @@ export class ProductionInvoicesService implements OnModuleInit {
         received - (checked._sum.checkedQty ?? 0) - reserved.pendingQty - reserved.scrapQty;
       if (dto.checkedQty > available) {
         throw new BadRequestException(
-          `Số lượng kiểm (${dto.checkedQty}) vượt quá số hiện có (${Math.max(0, available)}) - chỉ kiểm được phần đã nhập về kho`,
+          `Số lượng kiểm (${dto.checkedQty}) vượt quá số hiện có (${Math.max(0, available)}) - ` +
+            (assemblyCap < rawReceived
+              ? `hàng gỗ/sofa chỉ kiểm được mảnh của bộ đã lắp xong (tối đa ${assemblyCap} mảnh này)`
+              : 'chỉ kiểm được phần đã nhập về kho'),
         );
       }
 

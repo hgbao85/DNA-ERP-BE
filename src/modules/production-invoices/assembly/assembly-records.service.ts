@@ -1,0 +1,233 @@
+import {
+  BadRequestException,
+  ConflictException,
+  Inject,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
+import { PRISMA_SERVICE, PrismaServiceType } from '../../../prisma/prisma.service';
+import { lockBusinessKey } from '../../../common/utils/advisory-lock.util';
+import {
+  assemblyLockKey,
+  loadAssemblyProgress,
+  loadWoodRevisionIds,
+  sumAssembledSets,
+} from '../../../common/utils/assembly-progress.util';
+import {
+  assertItemNotCancelled,
+  assertPiHasActiveFloor,
+} from '../../../common/utils/floor-gate.util';
+import { vnDayKey, vnDayStart } from '../../../common/utils/floor-stats.util';
+import { parseBigIntId } from '../../../common/utils/parse-bigint-id.util';
+import { personName } from '../../floor/floor-entry-worker.util';
+import { assertFinishedGoodsKeeper, FgKeeperActor, isFinishedGoodsKeeper } from '../fg-keeper.util';
+import {
+  AssemblyItemDto,
+  AssemblyRecordDto,
+  CancelAssemblyDto,
+  RecordAssemblyDto,
+} from './assembly-records.dto';
+
+const DAY_MS = 86_400_000;
+
+/**
+ * Hàng gỗ/sofa (11/12/2026, Nhân trả lời câu 2a ngày 11/12): THỦ KHO báo số bộ lắp ráp xong mỗi ngày; lắp xong mới sang chuyền
+ * kiểm. Ghi theo dòng lệnh (ProductionInvoiceItem), trần = số bộ của lệnh xưởng. Chỉ SKU có mảnh gỗ (BomPiece.needsGo) mới báo.
+ * Chưa chặn theo số mảnh gỗ đã qua KCS - chờ Nhân trả lời cách mảnh gỗ đi tiếp sau KCS.
+ */
+@Injectable()
+export class AssemblyRecordsService {
+  constructor(@Inject(PRISMA_SERVICE) private readonly prisma: PrismaServiceType) {}
+
+  async getForItem(piId: string, itemId: string): Promise<AssemblyItemDto> {
+    const item = await this.findItemOrThrow(piId, itemId);
+    const [records, progress] = await Promise.all([
+      this.prisma.assemblyRecord.findMany({
+        where: { productionInvoiceItemId: item.id },
+        orderBy: { assembledAt: 'desc' },
+        include: { reportedBy: { select: { firstName: true, lastName: true, username: true } } },
+      }),
+      loadAssemblyProgress(
+        this.prisma,
+        [item.id],
+        item.productionOrder ? [item.productionOrder.bomRevisionId] : [],
+      ),
+    ]);
+    return {
+      itemId: item.id.toString(),
+      hasWood:
+        !!item.productionOrder &&
+        progress.woodRevisionIds.has(String(item.productionOrder.bomRevisionId)),
+      orderQty: item.productionOrder?.quantity ?? 0,
+      assembledSets: progress.setsByItem.get(item.id.toString()) ?? 0,
+      records: records.map((r): AssemblyRecordDto => ({
+        id: r.id.toString(),
+        setsAssembled: r.setsAssembled,
+        assembledOn: vnDayKey(r.assembledAt),
+        note: r.note,
+        reportedByName: personName(r.reportedBy),
+        createdAt: r.createdAt.toISOString(),
+        cancelledAt: r.cancelledAt?.toISOString() ?? null,
+        cancelReason: r.cancelReason,
+      })),
+    };
+  }
+
+  /** Gộp nhiều dòng (màn danh sách) - chỉ số tổng, không kèm lịch sử. */
+  async getBatch(itemIds: string[]): Promise<Record<string, Omit<AssemblyItemDto, 'records'>>> {
+    const ids = itemIds.map((id) => parseBigIntId(id));
+    if (ids.length === 0) return {};
+    const items = await this.prisma.productionInvoiceItem.findMany({
+      where: { id: { in: ids } },
+      select: {
+        id: true,
+        productionOrder: { select: { quantity: true, bomRevisionId: true } },
+      },
+    });
+    const progress = await loadAssemblyProgress(
+      this.prisma,
+      items.map((i) => i.id),
+      items.flatMap((i) => (i.productionOrder ? [i.productionOrder.bomRevisionId] : [])),
+    );
+    const out: Record<string, Omit<AssemblyItemDto, 'records'>> = {};
+    for (const i of items) {
+      const key = i.id.toString();
+      out[key] = {
+        itemId: key,
+        hasWood:
+          !!i.productionOrder &&
+          progress.woodRevisionIds.has(String(i.productionOrder.bomRevisionId)),
+        orderQty: i.productionOrder?.quantity ?? 0,
+        assembledSets: progress.setsByItem.get(key) ?? 0,
+      };
+    }
+    return out;
+  }
+
+  async record(
+    piId: string,
+    itemId: string,
+    dto: RecordAssemblyDto,
+    actorUserId: string,
+    actor: FgKeeperActor,
+  ): Promise<AssemblyItemDto> {
+    const item = await this.findItemOrThrow(piId, itemId);
+    await this.assertKeeper(actor, item, 'báo lắp ráp');
+    const order = item.productionOrder;
+    if (!order) {
+      throw new ConflictException(
+        `SKU ${item.mfgProduct.factoryCode} chưa có lệnh xưởng (chưa được Sếp duyệt) - chưa báo lắp ráp được`,
+      );
+    }
+    const wood = await loadWoodRevisionIds(this.prisma, [order.bomRevisionId]);
+    if (!wood.has(String(order.bomRevisionId))) {
+      throw new BadRequestException(
+        `SKU ${item.mfgProduct.factoryCode} không có mảnh gỗ trong định mức - không có bước lắp ráp`,
+      );
+    }
+    await assertItemNotCancelled(this.prisma, item.id, 'báo lắp ráp');
+    await assertPiHasActiveFloor(this.prisma, item.productionInvoiceId!, 'báo lắp ráp');
+    const assembledAt = this.resolveAssembledAt(dto.assembledOn);
+
+    await this.prisma.$transaction(async (tx) => {
+      await lockBusinessKey(tx, assemblyLockKey(item.id));
+      const soFar = await sumAssembledSets(tx, item.id);
+      if (soFar + dto.setsAssembled > order.quantity) {
+        throw new BadRequestException(
+          `Số bộ lắp ráp (${dto.setsAssembled}) vượt số còn lại của SKU ${item.mfgProduct.factoryCode} ` +
+            `(tổng ${order.quantity}, đã lắp ${soFar}, còn ${order.quantity - soFar})`,
+        );
+      }
+      await tx.assemblyRecord.create({
+        data: {
+          productionInvoiceItemId: item.id,
+          setsAssembled: dto.setsAssembled,
+          note: dto.note?.trim() || null,
+          reportedById: actorUserId,
+          ...(assembledAt ? { assembledAt } : {}),
+        },
+      });
+    });
+    return this.getForItem(piId, itemId);
+  }
+
+  async cancel(
+    recordId: string,
+    dto: CancelAssemblyDto,
+    actorUserId: string,
+    actor: FgKeeperActor,
+  ): Promise<AssemblyItemDto> {
+    const rec = await this.prisma.assemblyRecord.findUnique({
+      where: { id: parseBigIntId(recordId) },
+      select: {
+        id: true,
+        cancelledAt: true,
+        productionInvoiceItem: {
+          select: { id: true, productionInvoiceId: true, warehouseCode: true },
+        },
+      },
+    });
+    if (!rec) throw new NotFoundException(`Không tìm thấy lần báo lắp ráp ${recordId}`);
+    await this.assertKeeper(actor, rec.productionInvoiceItem, 'huỷ báo lắp ráp');
+    if (rec.cancelledAt) throw new ConflictException('Lần báo lắp ráp này đã huỷ rồi');
+    const updated = await this.prisma.assemblyRecord.updateMany({
+      where: { id: rec.id, cancelledAt: null },
+      data: {
+        cancelledAt: new Date(),
+        cancelledById: actorUserId,
+        cancelReason: dto.reason.trim(),
+      },
+    });
+    if (updated.count === 0) throw new ConflictException('Lần báo lắp ráp này đã huỷ rồi');
+    return this.getForItem(
+      String(rec.productionInvoiceItem.productionInvoiceId),
+      String(rec.productionInvoiceItem.id),
+    );
+  }
+
+  /** Ngày báo bù: không ở tương lai, không quá 7 ngày trước. Bỏ trống = lúc báo. */
+  private resolveAssembledAt(day: string | undefined): Date | null {
+    if (!day) return null;
+    const start = vnDayStart(day);
+    if (!start) throw new BadRequestException(`Ngày lắp ráp '${day}' không hợp lệ`);
+    const today = vnDayKey(new Date());
+    if (day > today) throw new BadRequestException('Ngày lắp ráp không được sau hôm nay');
+    const todayStart = vnDayStart(today)!;
+    if (todayStart.getTime() - start.getTime() > 7 * DAY_MS) {
+      throw new BadRequestException('Chỉ báo bù lắp ráp trong 7 ngày gần nhất');
+    }
+    if (day === today) return null;
+    // Giữa ngày VN để mọi phép đổi múi giờ vẫn rơi đúng ngày.
+    return new Date(start.getTime() + 12 * 3_600_000);
+  }
+
+  private async assertKeeper(
+    actor: FgKeeperActor,
+    item: { warehouseCode: string | null },
+    action: string,
+  ): Promise<void> {
+    if (isFinishedGoodsKeeper(actor, item)) return;
+    const wh = item.warehouseCode
+      ? await this.prisma.warehouse.findUnique({
+          where: { code: item.warehouseCode },
+          select: { name: true },
+        })
+      : null;
+    assertFinishedGoodsKeeper(actor, item, wh?.name ?? null, action);
+  }
+
+  private async findItemOrThrow(piId: string, itemId: string) {
+    const item = await this.prisma.productionInvoiceItem.findFirst({
+      where: { id: parseBigIntId(itemId), productionInvoiceId: parseBigIntId(piId) },
+      select: {
+        id: true,
+        productionInvoiceId: true,
+        warehouseCode: true,
+        mfgProduct: { select: { factoryCode: true } },
+        productionOrder: { select: { quantity: true, bomRevisionId: true } },
+      },
+    });
+    if (!item) throw new NotFoundException(`Không tìm thấy dòng ${itemId} của lệnh ${piId}`);
+    return item;
+  }
+}

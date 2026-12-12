@@ -1128,6 +1128,7 @@ export class BomRevisionsService {
       qtyPerUnit: row.qtyPerUnit,
       needsHan: row.needsHan,
       needsSon: row.needsSon,
+      needsGo: row.needsGo,
     });
   }
 

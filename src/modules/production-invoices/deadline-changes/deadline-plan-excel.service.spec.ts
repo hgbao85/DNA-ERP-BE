@@ -24,8 +24,9 @@ const COL = {
   workshop: 8,
   status: 9,
   first: 10,
-  itemId: 22,
-  json: 23,
+  // 11/12/2026: +2 mốc lắp ráp hàng gỗ - cột mã dòng / JSON nằm sau hạn giao, tính theo số mốc.
+  itemId: 10 + DEADLINE_FIELDS.length + 1,
+  json: 10 + DEADLINE_FIELDS.length + 2,
 };
 const colOf = (key: string) => COL.first + DEADLINE_FIELDS.findIndex((f) => f.key === key);
 /** Chữ cột của mốc `key` - công thức trong test không phụ thuộc vị trí cột. */

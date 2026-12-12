@@ -195,7 +195,7 @@ export const DATA_HEALTH_CHECKS: DataHealthCheck[] = [
       JOIN piece pc ON pc.id = pmi."pieceId"
       JOIN mfg_products mp ON mp.id = br."mfgProductId"
       JOIN materials m ON m.id = pmi."materialId"
-      WHERE NOT bp."needsHan" AND NOT bp."needsSon"
+      WHERE NOT bp."needsHan" AND NOT bp."needsSon" AND NOT bp."needsGo"
       ORDER BY 2, 3
       LIMIT ${ROW_LIMIT}`,
   },

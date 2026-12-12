@@ -87,6 +87,8 @@ export const EXCEL_FIELD_HEADER: Record<DeadlineFieldKey, string> = {
   'stage.FRAME_SON': 'Sơn xong',
   'stage.FRAME': 'Xuất đan xong (Khung)',
   'stage.WEAVING': 'Nhập kho (Nhập đan)',
+  'stage.ASSEMBLY_START': 'Bắt đầu lắp ráp (hàng gỗ)',
+  'stage.ASSEMBLY_DONE': 'Lắp xong (hàng gỗ)',
   'stage.TRANSFER_CHECK': 'Chuyền kiểm',
   finishedMaterialDeadline: 'NK đủ vật tư đóng gói (Mua VT còn lại)',
   'stage.PACKAGING_START': 'Bắt đầu đóng gói',

@@ -81,6 +81,7 @@ import { WeavingCoordinationModule } from './modules/weaving-coordination/weavin
 import { MaterialYieldIssuesModule } from './modules/material-yield-issues/material-yield-issues.module';
 import { MaterialYieldRecipesModule } from './modules/material-yield-recipes/material-yield-recipes.module';
 import { PackagingIssuesModule } from './modules/packaging-issues/packaging-issues.module';
+import { AccessoryIssuesModule } from './modules/accessory-issues/accessory-issues.module';
 import { ProductionBatchesModule } from './modules/production-batches/production-batches.module';
 import { WorkQueueModule } from './modules/work-queue/work-queue.module';
 import { RealtimeModule } from './realtime/realtime.module';
@@ -198,6 +199,7 @@ import { RealtimeModule } from './realtime/realtime.module';
     MaterialYieldIssuesModule,
     MaterialYieldRecipesModule,
     PackagingIssuesModule,
+    AccessoryIssuesModule,
     ProductionBatchesModule,
     WorkQueueModule,
     RealtimeModule,

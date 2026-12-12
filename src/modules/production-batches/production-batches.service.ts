@@ -167,7 +167,13 @@ function sumStepFailed(
 
 /** Nhãn tổ cho câu lỗi người dùng thấy. */
 function stageLabelVi(stage: MfgStage): string {
-  return stage === MfgStage.HAN ? 'Hàn' : stage === MfgStage.SON ? 'Sơn' : 'Phôi';
+  return stage === MfgStage.HAN
+    ? 'Hàn'
+    : stage === MfgStage.SON
+      ? 'Sơn'
+      : stage === MfgStage.GO
+        ? 'Gỗ'
+        : 'Phôi';
 }
 
 /**
@@ -819,7 +825,8 @@ export class ProductionBatchesService {
       },
     });
     await this.lockBatchKeysInTx(tx, batch);
-    if (consumedQty <= 0) return;
+    // Lô tổ gỗ (12/12/2026) không dùng đoạn sắt.
+    if (consumedQty <= 0 || batch.stage === MfgStage.GO) return;
     const [consumed, overage] = await Promise.all([
       tx.stockLedger.findFirst({
         where: { refType: StockLedgerRefType.SEGMENT_CONSUME, refId: batch.id.toString() },
@@ -1161,10 +1168,22 @@ export class ProductionBatchesService {
       where: {
         bomRevisionId_pieceId: { bomRevisionId: order.bomRevisionId, pieceId: batch.pieceId },
       },
-      select: { needsHan: true, needsSon: true },
+      select: { needsHan: true, needsSon: true, needsGo: true },
     });
-    if (!bp || (!bp.needsHan && bp.needsSon)) return;
+    if (!bp) return;
     const resolver = new WorkshopWarehouseResolver(tx);
+    // Mảnh gỗ (needsGo): không qua Phôi/Hàn/Sơn - chỉ lô tổ gỗ (GO, 12/12/2026) KCS đạt mới ghi mảnh, vào kho Gỗ (dùng chung, Phú An).
+    if (bp.needsGo) {
+      if (batch.stage !== MfgStage.GO) return;
+      const go = await resolver.kindWarehouseOf(WarehouseKind.GO, null);
+      if (!go) {
+        this.logger.warn(`Không có kho GO - bỏ qua ghi mảnh gỗ batch ${batch.id}`);
+        return;
+      }
+      await this.postFrameOutput(tx, batch, go.id, createdById);
+      return;
+    }
+    if (!bp.needsHan && bp.needsSon) return;
     const workshopId = await resolver.workshopIdOfPi(
       order.productionInvoiceItem.productionInvoiceId,
     );
@@ -2279,7 +2298,8 @@ export class ProductionBatchesService {
 
     const [needsHanFalseRows, yieldRows] = await Promise.all([
       this.prisma.bomPiece.findMany({
-        where: { bomRevisionId: { in: revisionIds }, needsHan: false },
+        // Mảnh gỗ (needsGo, 11/12/2026) do tổ gỗ làm - không phải "vật tư thành phẩm" của Phôi.
+        where: { bomRevisionId: { in: revisionIds }, needsHan: false, needsGo: false },
         include: { piece: true },
       }),
       this.prisma.pieceMaterialYield.findMany({
@@ -2588,7 +2608,8 @@ export class ProductionBatchesService {
   private async findPhoiEligibleBomPieces(bomRevisionId: bigint) {
     const [needsHanFalse, yields] = await Promise.all([
       this.prisma.bomPiece.findMany({
-        where: { bomRevisionId, needsHan: false },
+        // Mảnh gỗ (needsGo, 11/12/2026) do tổ gỗ làm - không phải "vật tư thành phẩm" của Phôi.
+        where: { bomRevisionId, needsHan: false, needsGo: false },
         include: { piece: true },
       }),
       this.prisma.pieceMaterialYield.findMany({
@@ -2627,7 +2648,7 @@ export class ProductionBatchesService {
       // 2026-10-03: findFirst thay findUnique - 1 piece giờ có thể có NHIỀU dòng Tự tính (khác
       // material), chỉ cần biết piece này CÓ dòng nào không, không cần đúng 1 dòng cụ thể.
       needsStage =
-        !bomPiece.needsHan ||
+        (!bomPiece.needsHan && !bomPiece.needsGo) ||
         (await this.prisma.pieceMaterialYield.findFirst({
           where: { bomRevisionId, pieceId },
           select: { id: true },

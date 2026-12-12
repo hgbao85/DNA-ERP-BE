@@ -70,6 +70,7 @@ const STAGE_LABEL: Record<MfgStage, string> = {
   DAN: 'Đan',
   CHUYEN_KIEM: 'Chuyền kiểm',
   DONG_GOI: 'Đóng gói',
+  GO: 'Gỗ',
 };
 
 export const STAGE_HANDOVER_DISABLED_MESSAGE =

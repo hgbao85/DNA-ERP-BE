@@ -28,6 +28,9 @@ export const PIECE_MATERIAL_LINE_GROUPS = [
   'RIVET',
   'PLASTIC_BUTTON',
   'FINISHED_COMPONENT',
+  /** Hàng gỗ/sofa (12/12/2026, Nhân câu 11b): gỗ / vải / mút khai THEO TỪNG MẢNH gỗ - vật tư nhóm "Vật tư khác" (OTHER).
+   *  Chỉ dùng cho mảnh có needsGo=true. */
+  'WOOD',
 ] as const;
 export type PieceMaterialLineGroup = (typeof PIECE_MATERIAL_LINE_GROUPS)[number];
 
@@ -173,6 +176,15 @@ export class QuotaPieceDto {
   @IsOptional()
   @IsBoolean()
   needsSon?: boolean;
+
+  @ApiPropertyOptional({
+    default: false,
+    description:
+      'Mảnh gỗ/sofa do tổ gỗ làm (11/12/2026) - không cắt sắt, không qua Phôi/Hàn/Sơn. true thì needsHan/needsSon bị bỏ qua (luôn false), segments phải rỗng',
+  })
+  @IsOptional()
+  @IsBoolean()
+  needsGo?: boolean;
 
   @ApiProperty({ type: [QuotaSegmentDto] })
   @IsArray()

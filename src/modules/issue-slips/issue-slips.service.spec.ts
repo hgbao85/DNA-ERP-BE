@@ -49,6 +49,7 @@ describe('IssueSlipsService - phiếu xuất XK (Đợt 6, bản v8 YC4)', () =>
   let reservations: { getAvailableQty: jest.Mock };
   let weaving: Record<string, jest.Mock>;
   let packaging: Record<string, jest.Mock>;
+  let accessory: Record<string, jest.Mock>;
   let yieldIssues: Record<string, jest.Mock>;
   let recipeIssues: Record<string, jest.Mock>;
   let floorAlerts: { requestEvaluate: jest.Mock };
@@ -217,6 +218,19 @@ describe('IssueSlipsService - phiếu xuất XK (Đợt 6, bản v8 YC4)', () =>
       assertStockForSlip: jest.fn().mockResolvedValue(undefined),
       afterCreate: jest.fn(),
     };
+    accessory = {
+      prepareIssue: jest.fn((orderId: string, dto: { materialId: string; issuedQty: number }) =>
+        Promise.resolve({
+          order: { id: BigInt(orderId) },
+          materialBigId: BigInt(dto.materialId),
+          sourceWarehouse: { id: 900n, code: 'vat-tu-tp' },
+          issuedQty: dto.issuedQty,
+        }),
+      ),
+      createInTx: jest.fn().mockResolvedValue({ id: 704n }),
+      assertStockForSlip: jest.fn().mockResolvedValue(undefined),
+      afterCreate: jest.fn(),
+    };
     yieldIssues = {
       prepareIssue: jest.fn((orderId: string, dto: { materialId: string }) =>
         Promise.resolve({
@@ -257,6 +271,9 @@ describe('IssueSlipsService - phiếu xuất XK (Đợt 6, bản v8 YC4)', () =>
       yieldIssues as never,
       recipeIssues as never,
       floorAlerts as never,
+      undefined,
+      undefined,
+      accessory as never,
     );
   });
 
@@ -1214,6 +1231,115 @@ describe('IssueSlipsService - phiếu xuất XK (Đợt 6, bản v8 YC4)', () =>
         data: { packagingIssueId: 701n },
       });
       expect(packaging.afterCreate).toHaveBeenCalledWith({ id: 701n }, 'u-pk');
+    });
+
+    it('lập phiếu phụ kiện theo lệnh (12/12/2026): kiểm tồn lúc lập, dòng mang SKU + vật tư; thiếu tồn thì không cấp số', async () => {
+      const dto = {
+        recipientName: 'Tổ gỗ',
+        lines: [
+          { kind: IssueSlipLineKind.ACCESSORY, materialId: '21', productionOrderId: '70', qty: 12 },
+        ],
+      };
+      await service.create(dto, 'u', 'vat-tu-tp');
+      expect(accessory.prepareIssue).toHaveBeenCalledWith(
+        '70',
+        expect.objectContaining({ materialId: '21', issuedQty: 12 }),
+        'vat-tu-tp',
+      );
+      expect(accessory.assertStockForSlip).toHaveBeenCalledWith(
+        prisma,
+        expect.objectContaining({ issuedQty: 12 }),
+      );
+      const data = (
+        prisma.issueSlip.create.mock.calls[0] as [
+          { data: { warehouseId: bigint; lines: { create: unknown[] } } },
+        ]
+      )[0].data;
+      expect(data.warehouseId).toBe(900n);
+      expect(data.lines.create).toEqual([
+        expect.objectContaining({ kind: 'ACCESSORY', materialId: 21n, productionOrderId: 70n }),
+      ]);
+
+      prisma.issueSlip.create.mockClear();
+      accessory.assertStockForSlip.mockRejectedValueOnce(new ConflictException('thiếu tồn'));
+      await expect(service.create(dto, 'u', 'vat-tu-tp')).rejects.toThrow(ConflictException);
+      expect(prisma.issueSlip.create).not.toHaveBeenCalled();
+    });
+
+    it('lập phiếu phụ kiện thiếu SKU -> 400', async () => {
+      await expect(
+        service.create(
+          {
+            recipientName: 'Tổ gỗ',
+            lines: [{ kind: IssueSlipLineKind.ACCESSORY, materialId: '21', qty: 1 }],
+          },
+          'u',
+          'vat-tu-tp',
+        ),
+      ).rejects.toThrow(BadRequestException);
+    });
+
+    it('xác nhận dòng phụ kiện: ghi qua createInTx, gắn accessoryIssueId vào dòng, báo sau commit', async () => {
+      prisma.issueSlip.findUnique.mockResolvedValue(
+        slip({
+          warehouseId: 900n,
+          warehouse: { code: 'vat-tu-tp', name: 'Kho Phụ kiện' },
+          lines: [
+            consLine({
+              id: 33n,
+              kind: IssueSlipLineKind.ACCESSORY,
+              materialId: 21n,
+              productionOrderId: 70n,
+              stage: null,
+            }),
+          ],
+        }),
+      );
+      await service.confirm('9', ['u1'], 'u-pk', 'vat-tu-tp', 'k-a');
+      expect(accessory.prepareIssue).toHaveBeenCalledWith(
+        '70',
+        expect.objectContaining({ materialId: '21', issuedQty: 5 }),
+        'vat-tu-tp',
+      );
+      expect(accessory.createInTx).toHaveBeenCalledWith(
+        prisma,
+        expect.anything(),
+        'u-pk',
+        'issue-slip:9:line:33',
+      );
+      expect(prisma.issueSlipLine.update).toHaveBeenCalledWith({
+        where: { id: 33n },
+        data: { accessoryIssueId: 704n },
+      });
+      expect(accessory.afterCreate).toHaveBeenCalledWith({ id: 704n }, 'u-pk');
+    });
+
+    it('xác nhận dòng phụ kiện mà kho tra lại khác kho của phiếu -> 409, không ghi', async () => {
+      accessory.prepareIssue.mockResolvedValueOnce({
+        order: { id: 70n },
+        materialBigId: 21n,
+        sourceWarehouse: { id: 901n, code: 'thanh-pham-2' },
+        issuedQty: 5,
+      });
+      prisma.issueSlip.findUnique.mockResolvedValue(
+        slip({
+          warehouseId: 900n,
+          warehouse: { code: 'vat-tu-tp', name: 'Kho Phụ kiện' },
+          lines: [
+            consLine({
+              id: 33n,
+              kind: IssueSlipLineKind.ACCESSORY,
+              materialId: 21n,
+              productionOrderId: 70n,
+              stage: null,
+            }),
+          ],
+        }),
+      );
+      await expect(service.confirm('9', ['u1'], 'u-pk', null, 'k-a2')).rejects.toThrow(
+        ConflictException,
+      );
+      expect(accessory.createInTx).not.toHaveBeenCalled();
     });
 
     it('xác nhận dòng công thức: kiểm lại theo lệnh + công thức', async () => {

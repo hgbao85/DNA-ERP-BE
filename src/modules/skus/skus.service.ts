@@ -1481,7 +1481,9 @@ export class SkusService {
     tx: PrismaTx,
     group: Exclude<QuotaPieceMaterialLineDto['group'], 'FINISHED_COMPONENT'>,
   ): Promise<bigint> {
-    const systemKey = MATERIAL_GROUP_SYSTEM_KEYS[group];
+    // Gỗ / vải / mút (hàng gỗ/sofa) là vật tư nhóm "Vật tư khác".
+    const systemKey =
+      group === 'WOOD' ? MATERIAL_GROUP_SYSTEM_KEYS.OTHER : MATERIAL_GROUP_SYSTEM_KEYS[group];
     return this.resolveSystemGroupId(tx, systemKey);
   }
 
@@ -1571,6 +1573,7 @@ export class SkusService {
       }
     }
     const materialsById = await this.fetchMaterialsOrThrow(tx, materialRefs);
+    this.assertWoodPiecesHaveNoSteel(pieces);
     await this.assertNoWeavingTickOnSharedPool(tx, mfgProductId, pieces, materialsById);
     const pieceIds = await this.resolveOrCreatePieces(
       tx,
@@ -1584,8 +1587,10 @@ export class SkusService {
       pieceId: pieceIdOf(p.name),
       qtyPerUnit: p.qtyPerUnit,
       isWoven: this.isPieceWoven(p),
-      needsHan: p.needsHan ?? true,
-      needsSon: p.needsSon ?? true,
+      // Mảnh gỗ (tổ gỗ làm) không qua Hàn/Sơn - ép false bất kể FE gửi gì.
+      needsHan: p.needsGo ? false : (p.needsHan ?? true),
+      needsSon: p.needsGo ? false : (p.needsSon ?? true),
+      needsGo: p.needsGo ?? false,
     }));
     if (bomPieceRows.length) {
       await tx.bomPiece.createMany({ data: bomPieceRows });
@@ -1656,7 +1661,12 @@ export class SkusService {
           );
         } else {
           const materialGroupId = await this.resolvePieceMaterialLineGroupId(tx, line.group);
-          await this.assertOrAssignMaterialGroup(tx, material, materialGroupId, line.group);
+          await this.assertOrAssignMaterialGroup(
+            tx,
+            material,
+            materialGroupId,
+            line.group === 'WOOD' ? 'Gỗ / vải / mút' : line.group,
+          );
         }
         pieceMaterialRows.push({
           bomRevisionId,
@@ -1757,6 +1767,28 @@ export class SkusService {
    *  lỏng chỉ cần Dây ở 2026-09-04/09-05, DEC-11). Nguồn sự thật CHÍNH là snapshot `BomPiece.isWoven`
    *  (ghi theo đúng bomRevisionId ở bomPieceRows trên) - weaving-issues module đọc từ đó, không đọc
    *  field này. */
+  /** Hàng gỗ/sofa (11/12/2026): mảnh tổ gỗ làm không có đoạn sắt / vật tư Tự tính - khai sắt thì phải bỏ tick "Mảnh gỗ" (mảnh
+   *  sắt của mẫu gỗ có ít sắt khai thành mảnh riêng, đi Phôi/Hàn/Sơn bình thường). */
+  private assertWoodPiecesHaveNoSteel(pieces: QuotaPieceDto[]): void {
+    // Gỗ / vải / mút (nhóm WOOD) chỉ khai ở mảnh gỗ.
+    const woodOnSteel = pieces.filter(
+      (p) => !p.needsGo && (p.materialLines ?? []).some((l) => l.group === 'WOOD'),
+    );
+    if (woodOnSteel.length) {
+      throw new BadRequestException(
+        `Gỗ / vải / mút chỉ khai ở mảnh gỗ: ${woodOnSteel.map((p) => p.name).join(', ')} - tick "Mảnh gỗ" cho mảnh này`,
+      );
+    }
+    const bad = pieces.filter(
+      (p) => p.needsGo && (p.segments.length > 0 || (p.materialYields ?? []).length > 0),
+    );
+    if (bad.length) {
+      throw new BadRequestException(
+        `Mảnh gỗ không khai đoạn sắt / vật tư tự tính: ${bad.map((p) => p.name).join(', ')} - phần sắt khai thành mảnh riêng`,
+      );
+    }
+  }
+
   private isPieceWoven(p: QuotaPieceDto): boolean {
     // Chỉ tính dòng có qtyPerPiece > 0 (2026-10-06, E2E): dòng Dây/Đinh qty 0 không tiêu hao gì,
     // không được làm mảnh thành "có đan" dù đã khai báo dòng.
@@ -2287,6 +2319,7 @@ export class SkusService {
       const rivetGroupId = groupIdByKey.get(MATERIAL_GROUP_SYSTEM_KEYS.RIVET);
       const plasticButtonGroupId = groupIdByKey.get(MATERIAL_GROUP_SYSTEM_KEYS.PLASTIC_BUTTON);
       const steelGroupIdForRead = groupIdByKey.get(MATERIAL_GROUP_SYSTEM_KEYS.STEEL_BAR);
+      const otherGroupIdForRead = groupIdByKey.get(MATERIAL_GROUP_SYSTEM_KEYS.OTHER);
 
       // Mảnh giờ chứa cả 5 nhóm vật tư: steel (segments, phân cấp đoạn cắt - PieceBom/
       // SegmentSpec) và wire/nail/rivet/plasticButton (phẳng theo mảnh - PieceMaterialItem),
@@ -2301,6 +2334,7 @@ export class SkusService {
           qtyPerUnit: bp.qtyPerUnit,
           needsHan: bp.needsHan,
           needsSon: bp.needsSon,
+          needsGo: bp.needsGo,
           steel: (pieceBomsByRevPiece.get(`${bp.bomRevisionId}:${bp.pieceId}`) ?? []).map((sg) => ({
             id: Number(sg.id),
             segmentSpecId: sg.segmentSpecId.toString(),
@@ -2341,6 +2375,13 @@ export class SkusService {
                 steelGroupIdForRead != null &&
                 r.material.materialGroupId === steelGroupIdForRead &&
                 r.material.steelSubGroup === SteelSubGroup.FINISHED_COMPONENT,
+            )
+            .map(toPieceMaterialLine),
+          // Hàng gỗ/sofa (12/12/2026): gỗ / vải / mút khai theo mảnh gỗ - vật tư nhóm "Vật tư khác".
+          wood: lineItems
+            .filter(
+              (r) =>
+                otherGroupIdForRead != null && r.material.materialGroupId === otherGroupIdForRead,
             )
             .map(toPieceMaterialLine),
           materialYields: (

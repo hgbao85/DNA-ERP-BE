@@ -1460,6 +1460,57 @@ describe('QcReviewsService', () => {
 
       expect(paintReminder.refreshForOrder).toHaveBeenCalledWith('1');
     });
+
+    describe('lô tổ gỗ (GO, 12/12/2026)', () => {
+      beforeEach(() => {
+        productionBatchesService.findOneRowOrThrow.mockResolvedValue({
+          ...awaitingBatch,
+          stage: 'GO',
+        });
+        Object.assign(prisma, {
+          warehouse: {
+            findFirst: jest
+              .fn()
+              .mockResolvedValue({ id: 296n, code: 'go-pa', kind: 'GO', workshopId: 1n }),
+          },
+        });
+      });
+
+      it('có lỗi: QC_FAILED tới QLSX + thủ kho Gỗ, câu việc "thủ kho Gỗ báo lại", nhãn Gỗ; ghi mảnh đạt qua postPieceOutputIfFinal', async () => {
+        await service.reviewProductionBatch(
+          '700',
+          { defectReasonId: '9', failedQty: 2, shortQty: 0 },
+          'user-kcs',
+        );
+
+        expect(notificationsService.emit).toHaveBeenCalledWith(
+          'QC_FAILED',
+          hasParams({
+            failedQty: 2,
+            senderRole: 'PRODUCTION_MANAGER',
+            stageLabel: 'Gỗ',
+            warehouseCodes: ['go-pa'],
+            todo: 'Tổ gỗ làm bù 2 mảnh rồi thủ kho Gỗ báo lại ở "Tổ gỗ báo mảnh"; KCS chấm lô mới.',
+          }),
+        );
+        expect(productionBatchesService.postPieceOutputIfFinal).toHaveBeenCalledWith(
+          expect.anything(),
+          expect.objectContaining({ stage: 'GO' }),
+          'user-kcs',
+        );
+        // Không nhắc chuyển Hàn -> Sơn.
+        expect(paintReminder.refreshForOrder).not.toHaveBeenCalled();
+      });
+
+      it('đạt hết: QC_PASSED tới thủ kho Gỗ (để chuyển mảnh sang kho Thành phẩm)', async () => {
+        await service.reviewProductionBatch('700', { failedQty: 0 }, 'user-kcs');
+
+        expect(notificationsService.emit).toHaveBeenCalledWith(
+          'QC_PASSED',
+          hasParams({ stageLabel: 'Gỗ', warehouseCodes: ['go-pa'] }),
+        );
+      });
+    });
   });
 
   // 2026-09-07: KCS duyệt 1 "đợt gửi KCS theo công đoạn" (PieceStepBundle) - cùng khuôn

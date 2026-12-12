@@ -1249,6 +1249,43 @@ describe('WarehouseTransfersService', () => {
       );
     });
 
+    it('mảnh gỗ (needsGo, 12/12/2026): sẵn sàng = lô tổ gỗ (GO) KCS đạt, nhãn MANH; không vào chặng sang Sơn', async () => {
+      const goPiece = { pieceId: 34n, piece: { code: 'G-01', name: 'Chân gỗ' } };
+      prisma.productionOrder.findMany.mockResolvedValue([order]);
+      prisma.bomPiece.findMany.mockResolvedValue([
+        { ...goPiece, bomRevisionId: 80n, needsHan: false, needsSon: false, needsGo: true },
+      ]);
+      prisma.productionBatch.findMany.mockResolvedValue([
+        { productionOrderId: 900n, pieceId: 34n, stage: MfgStage.GO, reportedQty: 8 },
+        // Lô Phôi của mảnh gỗ (không có thật) không được tính.
+        { productionOrderId: 900n, pieceId: 34n, stage: MfgStage.PHOI, reportedQty: 50 },
+      ]);
+      prisma.warehouseTransferPieceItem.findMany.mockResolvedValue([
+        { productionOrderId: 900n, pieceId: 34n, quantity: 3 },
+      ]);
+
+      const result = await service.getPieceTransferPlan(['900']);
+
+      expect(result).toEqual([
+        expect.objectContaining({
+          pieceCode: 'G-01',
+          label: 'MANH',
+          readyQty: 8,
+          transferredQty: 3,
+          suggestedQty: 5,
+        }),
+      ]);
+      expect(prisma.productionBatch.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          // eslint-disable-next-line @typescript-eslint/no-unsafe-assignment -- jest matcher typing
+          where: expect.objectContaining({
+            stage: { in: [MfgStage.PHOI, MfgStage.HAN, MfgStage.SON, MfgStage.GO] },
+          }),
+        }),
+      );
+      expect(await service.getPieceTransferPlan(['900'], undefined, 'TO_PAINT')).toEqual([]);
+    });
+
     it('skips the invalid needsHan=false/needsSon=true combination', async () => {
       prisma.productionOrder.findMany.mockResolvedValue([order]);
       prisma.bomPiece.findMany.mockResolvedValue([

@@ -19,6 +19,8 @@ export const PROTECTED_WAREHOUSE_CODES = [
   'phoi-son-han-son-pa',
   'phoi-son-han-phoi-pha',
   'phoi-son-han-han-pha',
+  // Tổ gỗ (12/12/2026) - kho Gỗ Phú An (migration 20261212110000_to_go)
+  'go-pa',
   // Ảo (4) - điểm đến/đi cho stock_ledger, không có tồn vật lý
   'SUPPLIER',
   'PRODUCTION',

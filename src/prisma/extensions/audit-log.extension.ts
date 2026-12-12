@@ -58,6 +58,8 @@ const AUDITED_MODELS = new Set([
   // của đúng 1 WarehouseTransfer qua transferId, cố ý loại trừ, xem comment Phase 3 ở trên).
   'MaterialIssue',
   'PackagingIssue',
+  // Phụ kiện theo lệnh (12/12/2026) - anh em PackagingIssue.
+  'AccessoryIssue',
   'ProductionBatch',
   'StockReservation',
   // Phase 8/9 - nhánh DÍNH TIỀN, bổ sung 2026-08-15 (D.c1-no-audit-on-money-path). Trước đó cả

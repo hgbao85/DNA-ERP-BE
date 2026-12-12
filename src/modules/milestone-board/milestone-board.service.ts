@@ -15,6 +15,7 @@ import { ProductionBatchesService } from '../production-batches/production-batch
 import { ProductionInvoicesService } from '../production-invoices/production-invoices.service';
 import { SteelIssuesService } from '../steel-issues/steel-issues.service';
 import { WeavingIssuesService } from '../weaving-issues/weaving-issues.service';
+import { loadAssemblyProgress } from '../../common/utils/assembly-progress.util';
 import {
   MILESTONES,
   MilestoneKey,
@@ -149,7 +150,7 @@ export class MilestoneBoardService {
         productionInvoice: { select: { code: true, deadline: true } },
         mfgProduct: { select: { factoryCode: true, name: true } },
         stages: { select: { stageType: true, deadline: true } },
-        productionOrder: { select: { id: true, floorStage: true } },
+        productionOrder: { select: { id: true, floorStage: true, bomRevisionId: true } },
       },
       orderBy: { id: 'asc' },
     });
@@ -184,6 +185,7 @@ export class MilestoneBoardService {
       approvedChoices,
       displayCodes,
       pendingChangeItemIds,
+      assembly,
     ] = await Promise.all([
       safe('phoi-progress', this.steelIssues.getPhoiProgressBatch(piIds)),
       safe(
@@ -233,6 +235,15 @@ export class MilestoneBoardService {
           this.logger.warn(`Bảng mốc: không đọc được yêu cầu đổi mốc chờ - ${err.message}`);
           return new Set<string>();
         }),
+      // Hàng gỗ/sofa (11/12/2026): bản định mức nào có mảnh gỗ + số bộ đã lắp ráp theo dòng.
+      safe(
+        'assembly',
+        loadAssemblyProgress(
+          this.prisma,
+          items.map((i) => i.id),
+          items.map((i) => i.productionOrder!.bomRevisionId),
+        ),
+      ),
     ]);
     // getPhoiProgressBatch tự nuốt lỗi từng PI (bỏ PI đó khỏi kết quả) - thiếu khoá = nguồn lỗi, phải báo như FE ThongKePagePlan.
     if (
@@ -354,6 +365,14 @@ export class MilestoneBoardService {
         done: (checkPieces ?? []).reduce((a, c) => a + Math.min(c.checkedQty, c.totalQty), 0),
       };
 
+      // ── Lắp ráp (hàng gỗ/sofa): cần = số bộ nếu định mức có mảnh gỗ, không thì "Không cần" ──
+      const hasWood = assembly?.woodRevisionIds.has(String(item.productionOrder!.bomRevisionId));
+      const lapRap: MilestoneProgress = {
+        known: assembly !== null,
+        need: hasWood ? item.quantity : 0,
+        done: hasWood ? Math.min(assembly?.setsByItem.get(String(item.id)) ?? 0, item.quantity) : 0,
+      };
+
       // ── Đóng gói / Hạn giao ──
       const pack = packagingByItem ? packagingByItem[String(item.id)] : undefined;
       const dongGoi: MilestoneProgress = {
@@ -409,6 +428,14 @@ export class MilestoneBoardService {
           dan,
           stageDay(ProdItemStageType.WEAVING),
           dan.known && dan.need > 0 ? `Đã nhận về ${fmt(dan.done)}/${fmt(dan.need)} mảnh` : null,
+        ),
+        cell(
+          'LAP_RAP',
+          lapRap,
+          stageDay(ProdItemStageType.ASSEMBLY_DONE),
+          lapRap.known && lapRap.need > 0
+            ? `Đã lắp ${fmt(lapRap.done)}/${fmt(lapRap.need)} bộ`
+            : null,
         ),
         cell(
           'CHUYEN_KIEM',
