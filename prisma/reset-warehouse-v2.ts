@@ -63,6 +63,9 @@ const TABLES = [
   'office_supply_ledger_entries',
   'notification_recipients',
   'notifications',
+  // Hàng gỗ/sofa (12/12/2026)
+  'assembly_records',
+  'accessory_issues',
   // 11/12/2026: bảng giao dịch thêm sau tháng 10 (dọn dữ liệu chạy thử trước khi nhập tồn đầu kỳ). Danh mục (pallets,
   // warehouse_locations, defect_reasons, product_variants, segment_spec, weaving_points...) vẫn GIỮ.
   'booking_container_lines',
