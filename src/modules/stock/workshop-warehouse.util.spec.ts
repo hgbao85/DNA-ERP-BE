@@ -102,3 +102,70 @@ describe('WorkshopWarehouseResolver (Đợt 7 - chia 9 kho)', () => {
     await expect(r2.phoiWarehouseOfPi(501n)).resolves.toEqual(phoiPA);
   });
 });
+
+describe('WorkshopWarehouseResolver - xưởng gia công ngoài (Phú Tài, 14/12/2026)', () => {
+  const PA = 1n;
+  const PT = 3n;
+  const phoiPA = { id: 10n, code: 'phoi-son-han', kind: WarehouseKind.PHOI, workshopId: PA };
+  const hanPA = { id: 11n, code: 'phoi-son-han-han-pa', kind: WarehouseKind.HAN, workshopId: PA };
+  const phoiPT = {
+    id: 30n,
+    code: 'phoi-son-han-phoi-pt',
+    kind: WarehouseKind.PHOI,
+    workshopId: PT,
+  };
+  const hanPT = { id: 31n, code: 'phoi-son-han-han-pt', kind: WarehouseKind.HAN, workshopId: PT };
+  const all = [phoiPA, hanPA, phoiPT, hanPT];
+  const workshops = new Map<bigint, { isOutsourced: boolean; supplyWorkshopId: bigint | null }>([
+    [PA, { isOutsourced: false, supplyWorkshopId: null }],
+    [PT, { isOutsourced: true, supplyWorkshopId: PA }],
+  ]);
+
+  const makeResolver = (piWorkshop: bigint, withWorkshopTable = true) =>
+    new WorkshopWarehouseResolver({
+      warehouse: {
+        findFirst: jest.fn(({ where }: { where: { kind: WarehouseKind; workshopId: bigint } }) =>
+          Promise.resolve(
+            all.find((w) => w.kind === where.kind && w.workshopId === where.workshopId) ?? null,
+          ),
+        ),
+        findUnique: jest.fn(),
+      },
+      productionInvoiceItem: {
+        findFirst: jest.fn().mockResolvedValue({ workshopId: piWorkshop }),
+      },
+      ...(withWorkshopTable
+        ? {
+            workshop: {
+              findUnique: jest.fn(({ where }: { where: { id: bigint } }) =>
+                Promise.resolve(workshops.get(where.id) ?? null),
+              ),
+            },
+          }
+        : {}),
+    } as never);
+
+  it('phía CẤP (mua / giữ chỗ): sắt + que hàn của lệnh Phú Tài ở kho Phú An (câu 2a)', async () => {
+    const r = makeResolver(PT);
+    await expect(r.resolveSupplyForPi(phoiPA, 7n)).resolves.toEqual(phoiPA);
+    await expect(r.resolveSupplyForPi(hanPA, 7n)).resolves.toEqual(hanPA);
+    await expect(r.supplyWorkshopIdOfPi(7n)).resolves.toBe(PA);
+    await expect(r.isOutsourced(PT)).resolves.toBe(true);
+  });
+
+  it('phía SẢN XUẤT giữ kho Phú Tài; XUẤT que hàn (loại Hàn) từ kho Hàn Phú An, vật tư loại Phôi ở Phú Tài (câu 8a)', async () => {
+    const r = makeResolver(PT);
+    await expect(r.resolveForPi(phoiPA, 7n)).resolves.toEqual(phoiPT);
+    await expect(r.resolveIssueForPi(hanPA, 7n)).resolves.toEqual(hanPA);
+    await expect(r.resolveIssueForPi(phoiPA, 7n)).resolves.toEqual(phoiPT);
+  });
+
+  it('xưởng thường: phía cấp = chính xưởng; db không có bảng workshop thì coi như xưởng thường', async () => {
+    const r = makeResolver(PA);
+    await expect(r.supplyWorkshopIdOf(PA)).resolves.toBe(PA);
+    await expect(r.isOutsourced(PA)).resolves.toBe(false);
+    const noTable = makeResolver(PT, false);
+    await expect(noTable.resolveSupplyForPi(phoiPA, 7n)).resolves.toEqual(phoiPT);
+    await expect(noTable.isOutsourced(PT)).resolves.toBe(false);
+  });
+});

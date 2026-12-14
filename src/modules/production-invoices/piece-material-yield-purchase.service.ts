@@ -131,7 +131,7 @@ export class PieceMaterialYieldPurchaseService {
           `Vật tư ${yieldRow?.material.code ?? materialIdStr} chưa được cấu hình Kho - vào Admin > Vật tư để gán Kho trước khi tính đề xuất mua`,
         );
       }
-      const real = await resolver.resolveForPi(yieldRow.material.warehouse, piBigId);
+      const real = await resolver.resolveSupplyForPi(yieldRow.material.warehouse, piBigId);
       warehouseByMaterial.set(materialIdStr, {
         warehouseId: real.id,
         warehouseCode: real.code,
@@ -429,7 +429,7 @@ export class PieceMaterialYieldPurchaseService {
         continue;
       }
       cells.push({
-        warehouseId: (await resolver.resolveForPi(yieldRow.material.warehouse, piBigId)).id,
+        warehouseId: (await resolver.resolveSupplyForPi(yieldRow.material.warehouse, piBigId)).id,
         materialId: BigInt(materialIdStr),
         spec: '',
       });

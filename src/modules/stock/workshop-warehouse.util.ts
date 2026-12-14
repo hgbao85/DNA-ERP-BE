@@ -39,14 +39,89 @@ export function isWorkshopBoundKind(kind: WarehouseKind | null | undefined): kin
 
 const WAREHOUSE_SELECT = { id: true, code: true, kind: true, workshopId: true } as const;
 
-type Db = Pick<PrismaTx, 'warehouse' | 'productionInvoiceItem'>;
+// `workshop` không bắt buộc: chỗ nào chỉ đưa warehouse + productionInvoiceItem (test mock cũ) thì coi như không có xưởng gia công ngoài.
+type Db = Pick<PrismaTx, 'warehouse' | 'productionInvoiceItem'> &
+  Partial<Pick<PrismaTx, 'workshop'>>;
+
+interface WorkshopSupplyInfo {
+  isOutsourced: boolean;
+  supplyWorkshopId: bigint | null;
+}
 
 /** Bộ đổi kho dùng trong 1 request/transaction - nhớ tạm xưởng của PI và kho đã tra. */
 export class WorkshopWarehouseResolver {
   private readonly workshopOfPi = new Map<string, bigint | null>();
   private readonly byKindWorkshop = new Map<string, WarehouseLike | null>();
+  private readonly supplyInfo = new Map<string, WorkshopSupplyInfo>();
 
   constructor(private readonly db: Db) {}
+
+  /**
+   * Phú Tài (14/12/2026): xưởng gia công ngoài + xưởng cấp vật tư. Không có bảng workshop trong db truyền vào -> coi là xưởng thường.
+   */
+  private async supplyInfoOf(workshopId: bigint): Promise<WorkshopSupplyInfo> {
+    const key = workshopId.toString();
+    if (!this.supplyInfo.has(key)) {
+      const w =
+        typeof this.db.workshop?.findUnique === 'function'
+          ? await this.db.workshop.findUnique({
+              where: { id: workshopId },
+              select: { isOutsourced: true, supplyWorkshopId: true },
+            })
+          : null;
+      this.supplyInfo.set(key, {
+        isOutsourced: w?.isOutsourced ?? false,
+        supplyWorkshopId: w?.supplyWorkshopId ?? null,
+      });
+    }
+    return this.supplyInfo.get(key)!;
+  }
+
+  /** Xưởng có phải xưởng gia công ngoài (Phú Tài) không. */
+  async isOutsourced(workshopId: bigint | null): Promise<boolean> {
+    if (workshopId == null) return false;
+    return (await this.supplyInfoOf(workshopId)).isOutsourced;
+  }
+
+  /**
+   * Xưởng CẤP vật tư (mua, nhận, giữ chỗ, tồn cho bộ giải) của 1 xưởng: Phú Tài -> Phú An; xưởng thường -> chính nó. Câu 2a + 8a anh
+   * Nhân 14/12/2026: sắt / que hàn của lệnh Phú Tài về kho Phú An; sắt sang Phú Tài bằng phiếu chuyển kho của lệnh, que hàn xuất thẳng.
+   */
+  async supplyWorkshopIdOf(workshopId: bigint | null): Promise<bigint | null> {
+    if (workshopId == null) return null;
+    return (await this.supplyInfoOf(workshopId)).supplyWorkshopId ?? workshopId;
+  }
+
+  /** Như `workshopIdOfPi` nhưng phía CẤP vật tư (xem `supplyWorkshopIdOf`). */
+  async supplyWorkshopIdOfPi(
+    productionInvoiceId: bigint | null | undefined,
+  ): Promise<bigint | null> {
+    return this.supplyWorkshopIdOf(await this.workshopIdOfPi(productionInvoiceId));
+  }
+
+  /**
+   * Như `resolveForPi` nhưng phía CẤP vật tư: mua / nhận / giữ chỗ / tồn của lệnh xưởng gia công ngoài nằm ở kho xưởng cấp (Phú An).
+   * Xưởng thường: y hệt `resolveForPi`.
+   */
+  async resolveSupplyForPi<T extends WarehouseLike>(
+    base: T,
+    productionInvoiceId: bigint | null | undefined,
+  ): Promise<T | WarehouseLike> {
+    if (!isWorkshopBoundKind(base.kind)) return base;
+    return this.resolve(base, await this.supplyWorkshopIdOfPi(productionInvoiceId));
+  }
+
+  /**
+   * Kho XUẤT vật tư (tiêu hao / vật tư mảnh / nguyên liệu công thức) cho 1 lệnh: vật tư loại Hàn (que hàn...) của lệnh xưởng gia công
+   * ngoài xuất thẳng từ kho Hàn xưởng cấp (câu 8a); loại Phôi chuyển sang xưởng gia công bằng phiếu chuyển của lệnh rồi xuất tại đó.
+   */
+  async resolveIssueForPi<T extends WarehouseLike>(
+    base: T,
+    productionInvoiceId: bigint | null | undefined,
+  ): Promise<T | WarehouseLike> {
+    if (base.kind === WarehouseKind.HAN) return this.resolveSupplyForPi(base, productionInvoiceId);
+    return this.resolveForPi(base, productionInvoiceId);
+  }
 
   /** Xưởng của lệnh (mọi SKU của 1 PI cùng 1 xưởng - xem ProductionInvoiceItem.workshopId). null = chưa chọn xưởng. */
   async workshopIdOfPi(productionInvoiceId: bigint | null | undefined): Promise<bigint | null> {

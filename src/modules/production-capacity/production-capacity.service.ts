@@ -47,7 +47,9 @@ const STAGE_KEYS: CapacityStageKey[] = [
   'PACKAGING',
 ];
 
-const WORKSHOP_SELECT = { select: { code: true, name: true, capacityMode: true } } as const;
+const WORKSHOP_SELECT = {
+  select: { code: true, name: true, capacityMode: true, isOutsourced: true },
+} as const;
 
 const ITEM_SELECT = {
   id: true,
@@ -202,6 +204,7 @@ export class ProductionCapacityService {
               code: r.workshop.code,
               name: r.workshop.name,
               capacityMode: r.workshop.capacityMode,
+              isOutsourced: r.workshop.isOutsourced,
               paint: r.workshop.paintWorkshop
                 ? {
                     code: r.workshop.paintWorkshop.code,
@@ -327,6 +330,7 @@ export class ProductionCapacityService {
           code: w.code,
           name: w.name,
           capacityMode: w.capacityMode,
+          isOutsourced: w.isOutsourced,
           paint: w.paintWorkshop
             ? {
                 code: w.paintWorkshop.code,

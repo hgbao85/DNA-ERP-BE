@@ -84,6 +84,7 @@ export const EXCEL_FIELD_HEADER: Record<DeadlineFieldKey, string> = {
   'stage.PHOI_START': 'Bắt đầu Phôi',
   'stage.FRAME_PHOI': 'Phôi xong',
   'stage.FRAME_HAN': 'Hàn xong',
+  'stage.OUTSOURCE_FRAME': 'Phú Tài giao khung',
   'stage.FRAME_SON': 'Sơn xong',
   'stage.FRAME': 'Xuất đan xong (Khung)',
   'stage.WEAVING': 'Nhập kho (Nhập đan)',

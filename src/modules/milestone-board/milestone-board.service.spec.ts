@@ -214,12 +214,16 @@ describe('MilestoneBoardService', () => {
   });
 
   // Phần A – Đợt 3
-  it('nhãn Nhập đan + Tổ gỗ + Lắp ráp + Chuyền kiểm nối tiếp nhau (12 mốc)', async () => {
+  it('nhãn Nhập đan + Tổ gỗ + Lắp ráp + Chuyền kiểm nối tiếp nhau (13 mốc)', async () => {
     const { rows } = await service.getBoard(NOW);
-    expect(rows[0].milestones).toHaveLength(12);
+    expect(rows[0].milestones).toHaveLength(13);
     const keys = rows[0].milestones.map((m) => m.key);
     // Hàng gỗ/sofa: Tổ gỗ (12/12/2026) rồi Lắp ráp (11/12/2026) giữa Nhập đan và Chuyền kiểm; Khung CK vẫn ngay sau Sơn.
     expect(keys.indexOf('KHUNG')).toBe(keys.indexOf('SON') + 1);
+    // Phú Tài (14/12/2026): cột Phú Tài giao khung ngay sau Hàn; lệnh không làm ở xưởng gia công ngoài = Không cần.
+    expect(keys.indexOf('PHU_TAI_GIAO')).toBe(keys.indexOf('HAN') + 1);
+    expect(cell(rows, 'PHU_TAI_GIAO').label).toBe('Phú Tài giao khung');
+    expect(cell(rows, 'PHU_TAI_GIAO').status).toBe('NA');
     expect(keys.indexOf('TO_GO')).toBe(keys.indexOf('DAN') + 1);
     expect(keys.indexOf('LAP_RAP')).toBe(keys.indexOf('TO_GO') + 1);
     expect(cell(rows, 'TO_GO').label).toBe('Tổ gỗ');

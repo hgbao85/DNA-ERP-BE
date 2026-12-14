@@ -37,4 +37,21 @@ describe('WorkshopScopeService', () => {
     expect(scope.visibleWorkshopIds).toEqual([2n]);
     expect(svc.canView(scope, 1n)).toBe(false);
   });
+
+  it('Phú Tài (gia công ngoài, 14/12/2026): QLSX Phú An xem VÀ thao tác lệnh Phú Tài, vẫn không thao tác Phước An', async () => {
+    const svc = make({
+      workshopId: 1n,
+      workshop: {
+        name: 'Xưởng Phú An',
+        paintsFor: [{ id: 2n }, { id: 3n }],
+        suppliesFor: [{ id: 3n }],
+      },
+    });
+    const scope = await svc.getScope('u1');
+    expect(scope.visibleWorkshopIds).toEqual([1n, 2n, 3n]);
+    expect(svc.canManage(scope, 3n)).toBe(true);
+    expect(svc.canManage(scope, 2n)).toBe(false);
+    expect(() => svc.assertCanManage(scope, [1n, 3n])).not.toThrow();
+    expect(() => svc.assertCanManage(scope, [3n, 2n])).toThrow(ForbiddenException);
+  });
 });

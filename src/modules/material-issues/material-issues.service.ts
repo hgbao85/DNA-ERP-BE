@@ -494,7 +494,7 @@ export class MaterialIssuesService {
       where: { code: PRODUCTION_WAREHOUSE_CODE },
     });
     // Đợt 7: trừ ở kho thật theo xưởng của lệnh, cùng kho prepareIssue() đã kiểm tồn.
-    const fromWarehouse = await new WorkshopWarehouseResolver(db).resolveForPi(
+    const fromWarehouse = await new WorkshopWarehouseResolver(db).resolveIssueForPi(
       issue.material.warehouse ?? { id: issue.material.warehouseId, code: '' },
       issue.productionOrder.productionInvoiceItem.productionInvoiceId,
     );
@@ -629,7 +629,7 @@ export class MaterialIssuesService {
         `Vật tư ${material.code} chưa được cấu hình Kho - vào Admin > Vật tư để gán Kho trước khi xuất`,
       );
     }
-    const real = await new WorkshopWarehouseResolver(this.prisma).resolveForPi(
+    const real = await new WorkshopWarehouseResolver(this.prisma).resolveIssueForPi(
       material.warehouse,
       productionInvoiceId,
     );

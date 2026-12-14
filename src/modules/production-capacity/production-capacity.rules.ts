@@ -16,7 +16,7 @@ import {
 const EPS = 1e-9;
 
 /** Thứ tự ưu tiên hiển thị các xưởng; xưởng khác xếp sau theo mã. */
-const WORKSHOP_ORDER = ['PHU_AN', 'PHUOC_AN'];
+const WORKSHOP_ORDER = ['PHU_AN', 'PHUOC_AN', 'PHU_TAI'];
 
 const round3 = (n: number) => Math.round(n * 1000) / 1000;
 

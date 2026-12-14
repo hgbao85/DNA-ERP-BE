@@ -56,6 +56,31 @@ describe('stageRangesOf', () => {
     }
   });
 
+  it('xưởng ngoài (Phú Tài): không có Phôi/Hàn, Sơn vẫn tính ở xưởng sơn Phú An', () => {
+    const rs = stageRangesOf(
+      item({
+        workshop: {
+          code: 'PHU_TAI',
+          name: 'Xưởng Phú Tài',
+          capacityMode: 'CONT_PER_DAY',
+          isOutsourced: true,
+          paint: PHU_AN,
+        },
+        stages: {
+          PHOI_START: '2026-11-09',
+          FRAME_PHOI: '2026-11-11',
+          FRAME_HAN: '2026-11-12',
+          FRAME_SON: '2026-11-13',
+        },
+      }),
+      DEFAULT_TIMELINE_PARAMS,
+    );
+    expect(find(rs, 'PHOI')).toBeUndefined();
+    expect(find(rs, 'HAN')).toBeUndefined();
+    expect(find(rs, 'SON')!.groupCode).toBe('PHU_AN');
+    expect(span(find(rs, 'SON'))).toEqual(['2026-11-11', '2026-11-13']);
+  });
+
   it('thiếu PHOI_START: suy từ ngày xong - X + 1', () => {
     const rs = stageRangesOf(
       item({

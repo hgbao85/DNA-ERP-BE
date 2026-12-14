@@ -36,6 +36,7 @@ describe('deadline-values.util (Đợt 9 phần 2)', () => {
       'stage.PHOI_START',
       'stage.FRAME_PHOI',
       'stage.FRAME_HAN',
+      'stage.OUTSOURCE_FRAME',
       'stage.FRAME_SON',
       'stage.FRAME',
       'stage.WEAVING',
@@ -166,7 +167,7 @@ describe('deadline-values.util (Đợt 9 phần 2)', () => {
     expect(r.autoKeys).toEqual([]);
     expect(r.values['stage.PHOI_START']).toBe('2026-11-10');
     expect(r.values.materialDeadline).toBeNull();
-    expect(Object.keys(r.values)).toHaveLength(13);
+    expect(Object.keys(r.values)).toHaveLength(14);
   });
 
   it('isFloorStarted: chỉ PENDING / chưa có lệnh SX là chưa bắt đầu', () => {

@@ -80,8 +80,8 @@ export async function queueWorkshopIdsOfPis(
   const needDefault = productionInvoiceIds.some((id) => !own.has(id.toString()));
   const defaultId = needDefault ? await loadDefaultWorkshopId(db) : null;
   const paintOf = new Map<string, bigint | null>();
+  const baseIds = [...new Set([...own.values(), ...(defaultId != null ? [defaultId] : [])])];
   if (stage === MfgStage.SON) {
-    const baseIds = [...new Set([...own.values(), ...(defaultId != null ? [defaultId] : [])])];
     if (baseIds.length > 0) {
       const rows = await db.workshop.findMany({
         where: { id: { in: baseIds } },
@@ -89,10 +89,29 @@ export async function queueWorkshopIdsOfPis(
       });
       for (const w of rows) paintOf.set(w.id.toString(), w.paintWorkshopId);
     }
+  } else if (baseIds.length > 0 && typeof db.workshop?.findMany === 'function') {
+    // Phú Tài (14/12/2026, câu 5a): xưởng gia công ngoài không có KCS / tổ trên phần mềm - KCS của mình chấm khi khung về xưởng sơn
+    // (Phú An), nên đợt Phôi / Hàn của lệnh Phú Tài vào hàng đợi xưởng sơn. Nơi gọi chỉ đưa bảng PI (không có bảng xưởng) thì coi
+    // như không có xưởng gia công ngoài.
+    const rows = await db.workshop.findMany({
+      where: { id: { in: baseIds } },
+      select: { id: true, paintWorkshopId: true, isOutsourced: true },
+    });
+    for (const w of rows) {
+      if (w.isOutsourced === true) paintOf.set(w.id.toString(), w.paintWorkshopId);
+    }
   }
   for (const id of productionInvoiceIds) {
     const key = id.toString();
-    out.set(key, resolveQueueWorkshopId(stage, own.get(key) ?? defaultId, paintOf));
+    const base = own.get(key) ?? defaultId;
+    out.set(
+      key,
+      stage === MfgStage.SON
+        ? resolveQueueWorkshopId(stage, base, paintOf)
+        : base != null
+          ? (paintOf.get(base.toString()) ?? base)
+          : null,
+    );
   }
   return out;
 }

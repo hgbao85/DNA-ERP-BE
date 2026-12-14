@@ -459,7 +459,7 @@ export class ConsumableMaterialPurchaseService {
         realWarehouseByMaterial.set(materialIdStr, { id: chosenTp.id, code: chosenTp.code });
         continue;
       }
-      const real = await resolver.resolveForPi(material.warehouse!, piBigId);
+      const real = await resolver.resolveSupplyForPi(material.warehouse!, piBigId);
       realWarehouseByMaterial.set(materialIdStr, { id: real.id, code: real.code });
       if (real.id !== material.warehouse!.id && !receiveWarehouseByMaterial.has(materialIdStr)) {
         receiveWarehouseByMaterial.set(materialIdStr, real.code);
