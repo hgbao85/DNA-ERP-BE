@@ -2030,11 +2030,20 @@ model Workshop {
   paintWorkshopId BigInt?
   sortOrder       Int                  @default(0)
   isActive        Boolean              @default(true)
+  /// Phú Tài (14/12/2026, anh Nhân trả lời 10 câu): xưởng GIA CÔNG NGOÀI - cắt + hàn theo phương án của mình, giao khung về Kho Sơn
+  /// Phú An. Không có công nhân / máy trên phần mềm: 1 tài khoản (User.workshopId = xưởng này) chỉ nhập số khung hàn xong theo lệnh,
+  /// KHÔNG qua KCS Phôi; KCS của mình chấm 1 lần khi khung về (tính là KCS Hàn). Xem src/modules/outsource.
+  isOutsourced    Boolean              @default(false)
+  /// Xưởng CẤP vật tư cho lệnh của xưởng này (NULL = tự nhận). Phú Tài -> Phú An: sắt / vật tư Hàn của lệnh Phú Tài mua, nhận, giữ
+  /// chỗ ở kho Phôi/Hàn Phú An; sắt sang Phú Tài bằng phiếu chuyển kho của lệnh, que hàn xuất thẳng từ kho Hàn Phú An bằng phiếu XK.
+  supplyWorkshopId BigInt?
   createdAt       DateTime             @default(now())
   updatedAt       DateTime             @updatedAt
 
   paintWorkshop          Workshop?               @relation("WorkshopPaint", fields: [paintWorkshopId], references: [id])
   paintsFor              Workshop[]              @relation("WorkshopPaint")
+  supplyWorkshop         Workshop?               @relation("WorkshopSupply", fields: [supplyWorkshopId], references: [id])
+  suppliesFor            Workshop[]              @relation("WorkshopSupply")
   productionInvoiceItems ProductionInvoiceItem[]
   warehouses             Warehouse[]
   managers               User[]                  @relation("UserWorkshop")
@@ -2093,6 +2102,9 @@ enum ProdItemStageType {
   ASSEMBLY_START
   /// Hàng gỗ/sofa (11/12/2026): ngày phải lắp ráp xong (lắp xong mới sang chuyền kiểm).
   ASSEMBLY_DONE
+  /// Phú Tài (14/12/2026, câu 3a): ngày xưởng gia công ngoài phải giao đủ khung (Bảng mốc cột riêng, có báo trễ). Chỉ dòng SKU
+  /// làm ở xưởng isOutsourced.
+  OUTSOURCE_FRAME
 }
 
 model ProductionInvoiceItemStage {

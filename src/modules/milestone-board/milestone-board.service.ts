@@ -151,6 +151,7 @@ export class MilestoneBoardService {
         mfgProduct: { select: { factoryCode: true, name: true } },
         stages: { select: { stageType: true, deadline: true } },
         productionOrder: { select: { id: true, floorStage: true, bomRevisionId: true } },
+        workshop: { select: { isOutsourced: true } },
       },
       orderBy: { id: 'asc' },
     });
@@ -336,6 +337,16 @@ export class MilestoneBoardService {
       });
       const han = pieceProgress(hanByOrder ? hanByOrder[orderId] : undefined);
       const son = pieceProgress(sonByOrder ? sonByOrder[orderId] : undefined);
+      // Phú Tài (14/12/2026): khung xưởng gia công ngoài "đã giao" = KCS mình chấm ĐẠT khi khung về (không tính chờ KCS).
+      const hanPlan = hanByOrder ? hanByOrder[orderId] : undefined;
+      const outsourced = item.workshop?.isOutsourced === true;
+      const phuTaiGiao: MilestoneProgress = {
+        known: hanPlan !== undefined,
+        need: outsourced ? (hanPlan?.items ?? []).reduce((a, p) => a + p.plannedQty, 0) : 0,
+        done: outsourced
+          ? (hanPlan?.items ?? []).reduce((a, p) => a + Math.min(p.passedQty, p.plannedQty), 0)
+          : 0,
+      };
       // Tổ gỗ: cùng luật "đã báo" (đạt + chờ KCS) theo mảnh gỗ; SKU không có mảnh gỗ -> cần 0 -> "Không cần".
       const toGo = pieceProgress(goByOrder ? goByOrder[orderId] : undefined);
       // Trạng thái Khung (khung SẮT) theo cộng dồn 3 tổ (xong khi cả 3 xong) - KHÔNG gồm tổ gỗ; % = trung bình % các tổ có việc như màn "Theo lệnh"
@@ -429,6 +440,14 @@ export class MilestoneBoardService {
         ),
         cell('PHOI', phoi, stageDay(ProdItemStageType.FRAME_PHOI), pctReason(phoi, 'đoạn/mảnh')),
         cell('HAN', han, stageDay(ProdItemStageType.FRAME_HAN), pctReason(han, 'mảnh')),
+        cell(
+          'PHU_TAI_GIAO',
+          phuTaiGiao,
+          stageDay(ProdItemStageType.OUTSOURCE_FRAME),
+          phuTaiGiao.known && phuTaiGiao.need > 0
+            ? `Đã giao (KCS đạt) ${fmt(Math.min(phuTaiGiao.done, phuTaiGiao.need))}/${fmt(phuTaiGiao.need)} khung`
+            : null,
+        ),
         cell('SON', son, stageDay(ProdItemStageType.FRAME_SON), pctReason(son, 'mảnh')),
         cell('KHUNG', khung, frameDay, khungReason, khungPercent),
         cell(

@@ -156,7 +156,7 @@ export class MaterialYieldRecipePurchaseService {
     if ((await loadSharedPoolRecipes(this.prisma)).length === 0) return;
     const resolver = new WorkshopWarehouseResolver(this.prisma);
     const workshopId =
-      (await resolver.workshopIdOfPi(piBigId)) ?? (await rootWorkshopId(this.prisma));
+      (await resolver.supplyWorkshopIdOfPi(piBigId)) ?? (await rootWorkshopId(this.prisma));
     if (workshopId == null) return;
     const { touchedProposalIds } = await this.applySharedPool(piBigId, workshopId);
     for (const proposalId of touchedProposalIds) {
@@ -265,7 +265,7 @@ export class MaterialYieldRecipePurchaseService {
   async recomputeSharedPoolForCancelledInvoice(piId: bigint): Promise<void> {
     if ((await loadSharedPoolRecipes(this.prisma)).length === 0) return;
     const workshopId =
-      (await new WorkshopWarehouseResolver(this.prisma).workshopIdOfPi(piId)) ??
+      (await new WorkshopWarehouseResolver(this.prisma).supplyWorkshopIdOfPi(piId)) ??
       (await rootWorkshopId(this.prisma));
     if (workshopId == null) return;
     const demand = await loadSharedPoolDemand(this.prisma, { workshopIds: [workshopId] });
@@ -571,7 +571,7 @@ export class MaterialYieldRecipePurchaseService {
           `Vật tư ${material?.code ?? materialIdStr} chưa được cấu hình Kho - vào Admin > Vật tư để gán Kho trước khi tính đề xuất mua`,
         );
       }
-      const real = await resolver.resolveForPi(material.warehouse, piBigId);
+      const real = await resolver.resolveSupplyForPi(material.warehouse, piBigId);
       warehouseByMaterial.set(materialIdStr, {
         warehouseId: real.id,
         warehouseCode: real.code,
@@ -894,7 +894,7 @@ export class MaterialYieldRecipePurchaseService {
       const material = materialById.get(inputKey);
       if (!material?.warehouse) continue; // chỉ xảy ra khi nhu cầu 0 (không báo lỗi)
       cells.push({
-        warehouseId: (await resolver.resolveForPi(material.warehouse, piBigId)).id,
+        warehouseId: (await resolver.resolveSupplyForPi(material.warehouse, piBigId)).id,
         materialId: BigInt(inputKey),
         spec: '',
       });
@@ -957,7 +957,7 @@ export class MaterialYieldRecipePurchaseService {
     if (recipes.length === 0) return out;
     const resolver = new WorkshopWarehouseResolver(this.prisma);
     const workshopId =
-      (await resolver.workshopIdOfPi(piBigId)) ?? (await rootWorkshopId(this.prisma));
+      (await resolver.supplyWorkshopIdOfPi(piBigId)) ?? (await rootWorkshopId(this.prisma));
     if (workshopId == null) return out;
 
     const outputIds = recipes.map((r) => r.outputMaterialId);

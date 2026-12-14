@@ -210,7 +210,7 @@ export class MaterialYieldIssuesService {
       where: { id: order.productionInvoiceItemId },
       select: { productionInvoiceId: true },
     });
-    const realWarehouse = await new WorkshopWarehouseResolver(this.prisma).resolveForPi(
+    const realWarehouse = await new WorkshopWarehouseResolver(this.prisma).resolveIssueForPi(
       material.warehouse,
       orderPi.productionInvoiceId,
     );
@@ -373,7 +373,7 @@ export class MaterialYieldIssuesService {
     const productionWarehouse = await db.warehouse.findUniqueOrThrow({
       where: { code: PRODUCTION_WAREHOUSE_CODE },
     });
-    const fromWarehouse = await new WorkshopWarehouseResolver(db).resolveForPi(
+    const fromWarehouse = await new WorkshopWarehouseResolver(db).resolveIssueForPi(
       issue.material.warehouse ?? { id: issue.material.warehouseId, code: '' },
       issue.productionOrder.productionInvoiceItem.productionInvoiceId,
     );

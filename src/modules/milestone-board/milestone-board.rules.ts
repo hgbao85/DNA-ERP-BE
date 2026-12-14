@@ -7,6 +7,7 @@ export type MilestoneKey =
   | 'MUA_VT_KHUNG'
   | 'PHOI'
   | 'HAN'
+  | 'PHU_TAI_GIAO'
   | 'SON'
   | 'KHUNG'
   | 'DAN'
@@ -22,6 +23,9 @@ export const MILESTONES: { key: MilestoneKey; label: string }[] = [
   { key: 'MUA_VT_KHUNG', label: 'Mua VT khung & đan' },
   { key: 'PHOI', label: 'Phôi' },
   { key: 'HAN', label: 'Hàn' },
+  // Phú Tài (14/12/2026, câu 3a): xưởng gia công ngoài giao đủ khung (KCS mình chấm đạt khi khung về). Lệnh không làm ở xưởng gia
+  // công ngoài = "Không cần".
+  { key: 'PHU_TAI_GIAO', label: 'Phú Tài giao khung' },
   { key: 'SON', label: 'Sơn' },
   { key: 'KHUNG', label: 'Khung CK' },
   { key: 'DAN', label: 'Nhập đan' },

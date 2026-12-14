@@ -116,8 +116,10 @@ export async function loadSharedPoolDemand(
   if (orders.length === 0) return [];
 
   let fallbackWorkshop: bigint | null | undefined;
+  // Phú Tài (14/12/2026): lệnh xưởng gia công ngoài dùng tồn chung của xưởng cấp (Phú An), không lập nhóm tồn riêng.
+  const supplyResolver = new WorkshopWarehouseResolver(db);
   const workshopOf = async (itemWorkshopId: bigint | null): Promise<bigint | null> => {
-    if (itemWorkshopId != null) return itemWorkshopId;
+    if (itemWorkshopId != null) return supplyResolver.supplyWorkshopIdOf(itemWorkshopId);
     if (fallbackWorkshop === undefined) fallbackWorkshop = await rootWorkshopId(db);
     return fallbackWorkshop;
   };

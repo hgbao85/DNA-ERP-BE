@@ -51,7 +51,7 @@ describe('ProductionBatchesController - người làm của nhập tay Phôi (g�
   let prisma: {
     productionOrder: { findUnique: jest.Mock };
     productionInvoiceItem: { findMany: jest.Mock };
-    workshop: { findUnique: jest.Mock };
+    workshop: { findUnique: jest.Mock; findMany: jest.Mock };
     warehouse: { findUnique: jest.Mock };
     user: { findUnique: jest.Mock };
   };
@@ -89,6 +89,8 @@ describe('ProductionBatchesController - người làm của nhập tay Phôi (g�
         findUnique: jest.fn(() =>
           Promise.resolve({ name: 'Xưởng Phú An', statsEntryEnabled: statsOn }),
         ),
+        // Hàng đợi Phôi / Hàn tra xưởng gia công ngoài (Phú Tài 14/12/2026) - không có.
+        findMany: jest.fn().mockResolvedValue([]),
       },
       warehouse: { findUnique: jest.fn().mockResolvedValue({ workshopId: 3n }) },
       user: { findUnique: jest.fn().mockResolvedValue(worker) },

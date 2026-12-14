@@ -132,7 +132,7 @@ export class MaterialYieldRecipeIssuesService {
       );
     }
     // Đợt 7 (chia 9 kho): vật tư Phôi của lệnh xưởng Phước An xuất từ kho Phôi Phước An.
-    const realWarehouse = await new WorkshopWarehouseResolver(this.prisma).resolveForPi(
+    const realWarehouse = await new WorkshopWarehouseResolver(this.prisma).resolveIssueForPi(
       inputMaterial.warehouse,
       piId,
     );
@@ -262,7 +262,7 @@ export class MaterialYieldRecipeIssuesService {
     await this.stockLedgerService.postEntry(
       {
         fromWarehouseId: (
-          await new WorkshopWarehouseResolver(db).resolveForPi(
+          await new WorkshopWarehouseResolver(db).resolveIssueForPi(
             issue.recipe.inputMaterial.warehouse ?? {
               id: issue.recipe.inputMaterial.warehouseId!,
               code: '',

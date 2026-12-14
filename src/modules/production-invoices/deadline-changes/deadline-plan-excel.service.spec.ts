@@ -508,11 +508,12 @@ describe('DeadlinePlanExcelService - xem trước', () => {
       const { buffer } = await service.exportPlan('all');
       const edited = await editWorkbook(buffer, (ws) => {
         ws.getCell(2, colOf('stage.PHOI_START')).value = dayToExcelDate('2026-11-14');
-        // Phôi (I2) = H2+1 là bản gốc chia sẻ; Hàn (J2) và Sơn (K2) là bản con.
+        // Phôi = Bắt đầu Phôi+1 là bản gốc chia sẻ; Hàn là bản con. Sơn cách Hàn 1 cột (cột "Phú Tài giao khung" ở giữa, 14/12/2026)
+        // nên dùng công thức thường theo Hàn.
         ws.getCell(2, colOf('stage.FRAME_PHOI')).value = {
           formula: `${L('stage.PHOI_START')}2+1`,
           shareType: 'shared',
-          ref: `${L('stage.FRAME_PHOI')}2:${L('stage.FRAME_SON')}2`,
+          ref: `${L('stage.FRAME_PHOI')}2:${L('stage.FRAME_HAN')}2`,
           result: dayToExcelDate('2026-11-12'),
         } as any;
         ws.getCell(2, colOf('stage.FRAME_HAN')).value = {
@@ -520,7 +521,7 @@ describe('DeadlinePlanExcelService - xem trước', () => {
           result: dayToExcelDate('2026-11-13'),
         } as any;
         ws.getCell(2, colOf('stage.FRAME_SON')).value = {
-          sharedFormula: `${L('stage.FRAME_PHOI')}2`,
+          formula: `${L('stage.FRAME_HAN')}2+1`,
           result: dayToExcelDate('2026-11-14'),
         } as any;
       });

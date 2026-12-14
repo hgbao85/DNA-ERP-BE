@@ -10,6 +10,7 @@ import {
 
 const PHU_AN = 1n;
 const PHUOC_AN = 2n;
+const PHU_TAI = 3n;
 
 function makeDb(opts: {
   rootWorkshopId?: bigint | null;
@@ -24,19 +25,39 @@ function makeDb(opts: {
     },
     workshop: {
       findFirst: jest.fn().mockResolvedValue(opts.firstActive ? { id: opts.firstActive } : null),
-      findMany: jest
-        .fn()
-        .mockImplementation(({ where }: { where: { id: { in: bigint[] } } }) =>
-          Promise.resolve(
-            where.id.in.map((id) => ({ id, paintWorkshopId: id === PHUOC_AN ? PHU_AN : null })),
-          ),
+      findMany: jest.fn().mockImplementation(({ where }: { where: { id: { in: bigint[] } } }) =>
+        Promise.resolve(
+          where.id.in
+            // Phú Tài (14/12/2026): chỉ PHU_TAI là xưởng gia công ngoài (sơn ở Phú An).
+            .map((id) => ({
+              isOutsourced: id === PHU_TAI,
+              id,
+              paintWorkshopId: id === PHUOC_AN || id === PHU_TAI ? PHU_AN : null,
+            })),
         ),
+      ),
     },
     productionInvoiceItem: { findMany: jest.fn().mockResolvedValue(opts.items ?? []) },
   } as never;
 }
 
 describe('floor-queue-workshop.util', () => {
+  it('Phú Tài (gia công ngoài): đợt Phôi / Hàn vào hàng đợi xưởng sơn (Phú An, nơi KCS chấm khi khung về); Phước An giữ xưởng mình', async () => {
+    const db = makeDb({
+      items: [
+        { productionInvoiceId: 10n, workshopId: PHU_TAI },
+        { productionInvoiceId: 11n, workshopId: PHUOC_AN },
+      ],
+    });
+    const han = await queueWorkshopIdsOfPis(db, MfgStage.HAN, [10n, 11n]);
+    expect(han.get('10')).toBe(PHU_AN);
+    expect(han.get('11')).toBe(PHUOC_AN);
+    const phoi = await queueWorkshopIdsOfPis(db, MfgStage.PHOI, [10n]);
+    expect(phoi.get('10')).toBe(PHU_AN);
+    const son = await queueWorkshopIdsOfPis(db, MfgStage.SON, [10n]);
+    expect(son.get('10')).toBe(PHU_AN);
+  });
+
   it('resolveQueueWorkshopId: Sơn của Phước An đi theo xưởng sơn nhờ, Phôi/Hàn giữ xưởng của PI', () => {
     const paint = new Map<string, bigint | null>([
       ['2', PHU_AN],

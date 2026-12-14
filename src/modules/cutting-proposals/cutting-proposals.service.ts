@@ -2330,10 +2330,12 @@ export class CuttingProposalsService implements OnApplicationBootstrap {
     });
     if (!proposal) return null;
     const resolver = new WorkshopWarehouseResolver(this.prisma);
-    const workshopId =
+    // Phú Tài (14/12/2026): cây lẻ / vật tư giữ cho lệnh xưởng gia công ngoài ở kho xưởng CẤP (Phú An) - kiểm đúng kho đó.
+    const ownWorkshopId =
       workshopIdOverride !== undefined
         ? workshopIdOverride
         : await resolver.workshopIdOfPi(invoiceId);
+    const workshopId = await resolver.supplyWorkshopIdOf(ownWorkshopId);
     const shorts: string[] = [];
 
     // 1. Cây lẻ.
@@ -2403,8 +2405,11 @@ export class CuttingProposalsService implements OnApplicationBootstrap {
     const use = (proposal.requestParams as { segment_stock_use?: SegmentStockUse[] } | null)
       ?.segment_stock_use;
     if (use && use.length > 0 && this.segmentStock && isSegmentStockEnabled()) {
+      // Đoạn tồn nằm ở kho Phôi xưởng CẮT (cả xưởng gia công ngoài) - như allocateSegmentStockUse.
       const phoi =
-        workshopId != null ? await resolver.phoiWarehouseOf(workshopId).catch(() => null) : null;
+        ownWorkshopId != null
+          ? await resolver.phoiWarehouseOf(ownWorkshopId).catch(() => null)
+          : null;
       const held = await this.prisma.segmentReservationLog.findMany({
         where: {
           refType: CUTTING_PROPOSAL_SEGMENT_REF,
@@ -3941,7 +3946,8 @@ export class CuttingProposalsService implements OnApplicationBootstrap {
       for (const [materialId, wh] of warehouseByMaterialId) {
         const base = baseWarehouseByMaterialId.get(materialId);
         if (!base) continue;
-        const real = await resolver.resolveForPi(base, targetProductionInvoiceId);
+        // Phú Tài (14/12/2026): lệnh xưởng gia công ngoài mua / nhận / giữ chỗ ở kho xưởng cấp (Phú An); sắt sang bằng phiếu chuyển.
+        const real = await resolver.resolveSupplyForPi(base, targetProductionInvoiceId);
         if (real.id !== wh.warehouseId) {
           warehouseCodeById.set(real.id, real.code);
           warehouseByMaterialId.set(materialId, {
@@ -4755,7 +4761,12 @@ export class CuttingProposalsService implements OnApplicationBootstrap {
           this.prisma,
           distinctMaterialIds,
           { minMm: config.solverMinLengthMm, maxMm: config.solverMaxLengthMm, standardLengths: [] },
-          job.workshop ? BigInt(job.workshop.id) : null,
+          // Phú Tài (14/12/2026): cây lẻ của lệnh xưởng gia công ngoài lấy ở kho Phôi xưởng cấp (Phú An).
+          job.workshop
+            ? await new WorkshopWarehouseResolver(this.prisma).supplyWorkshopIdOf(
+                BigInt(job.workshop.id),
+              )
+            : null,
           // Review IT 21/11: cây lẻ lệnh này đang giữ qua phương án cũ (sẽ bị thay khi duyệt phương án này) vẫn tính là có.
           { excludeCuttingProposalIds: await this.siblingProposalIdsToSupersede(proposalId) },
         );

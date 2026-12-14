@@ -126,8 +126,10 @@ export class WorkshopMoveService {
         ? byCode.get(it.receiveWarehouseCode)
         : it.material.warehouse;
       if (!current?.kind || !BOUND_KINDS.includes(current.kind)) continue;
-      if (current.workshopId === toWorkshopId) continue;
-      const target = await resolver.kindWarehouseOf(current.kind, toWorkshopId);
+      // Phú Tài (14/12/2026): lệnh chuyển sang xưởng gia công ngoài vẫn nhận hàng mua ở kho xưởng cấp (Phú An).
+      const receiveWorkshopId = (await resolver.supplyWorkshopIdOf(toWorkshopId)) ?? toWorkshopId;
+      if (current.workshopId === receiveWorkshopId) continue;
+      const target = await resolver.kindWarehouseOf(current.kind, receiveWorkshopId);
       if (!target || target.id === current.id) continue;
       const nextCode = target.id === it.material.warehouseId ? null : target.code;
       await tx.purchaseProposalItem.update({
@@ -322,6 +324,16 @@ export class WorkshopMoveService {
       const piId = r.productionInvoiceId!;
       const ws = workshopOf.get(piId.toString()) ?? null;
       if (ws == null || r.warehouse.workshopId === ws) continue;
+      // Phú Tài (14/12/2026, câu 8a): vật tư loại Hàn (que hàn...) giữ ở kho Hàn xưởng cấp được XUẤT THẲNG cho xưởng gia công
+      // ngoài bằng phiếu XK - không chuyển kho.
+      if (
+        r.warehouse.kind === WarehouseKind.HAN &&
+        r.warehouse.workshopId != null &&
+        r.warehouse.workshopId !== ws &&
+        r.warehouse.workshopId === (await resolver.supplyWorkshopIdOf(ws))
+      ) {
+        continue;
+      }
       const left = r.quantity.toNumber() - r.consumedQty.toNumber();
       if (left <= 0) continue;
       const part: WorkshopMovePart =

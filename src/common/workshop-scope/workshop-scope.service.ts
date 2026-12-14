@@ -15,6 +15,11 @@ export interface WorkshopScope {
   workshopName: string | null;
   /** Xưởng được XEM lệnh; null = tất cả. */
   visibleWorkshopIds: bigint[] | null;
+  /**
+   * Xưởng gia công ngoài do xưởng này cấp vật tư (Phú Tài, 14/12/2026): không có QLSX riêng - QLSX xưởng cấp THAO TÁC được lệnh của
+   * các xưởng này như lệnh xưởng mình. Rỗng khi không có.
+   */
+  outsourcedWorkshopIds?: bigint[];
 }
 
 const UNSCOPED: WorkshopScope = { workshopId: null, workshopName: null, visibleWorkshopIds: null };
@@ -29,14 +34,27 @@ export class WorkshopScopeService {
       where: { id: userId },
       select: {
         workshopId: true,
-        workshop: { select: { name: true, paintsFor: { select: { id: true } } } },
+        workshop: {
+          select: {
+            name: true,
+            paintsFor: { select: { id: true } },
+            suppliesFor: { where: { isOutsourced: true }, select: { id: true } },
+          },
+        },
       },
     });
     if (!user?.workshopId) return UNSCOPED;
     return {
       workshopId: user.workshopId,
       workshopName: user.workshop?.name ?? null,
-      visibleWorkshopIds: [user.workshopId, ...(user.workshop?.paintsFor ?? []).map((w) => w.id)],
+      visibleWorkshopIds: [
+        ...new Set([
+          user.workshopId,
+          ...(user.workshop?.paintsFor ?? []).map((w) => w.id),
+          ...(user.workshop?.suppliesFor ?? []).map((w) => w.id),
+        ]),
+      ],
+      outsourcedWorkshopIds: (user.workshop?.suppliesFor ?? []).map((w) => w.id),
     };
   }
 
@@ -53,7 +71,9 @@ export class WorkshopScopeService {
 
   canManage(scope: WorkshopScope, workshopId: bigint | null | undefined): boolean {
     if (scope.workshopId == null || workshopId == null) return true;
-    return scope.workshopId === workshopId;
+    return (
+      scope.workshopId === workshopId || (scope.outsourcedWorkshopIds ?? []).includes(workshopId)
+    );
   }
 
   /** Chặn thao tác ngoài xưởng phụ trách. `workshopIds` = xưởng của các SKU bị tác động (bỏ trùng/null bên trong). */
@@ -63,7 +83,7 @@ export class WorkshopScopeService {
     what = 'lệnh này',
   ): void {
     if (scope.workshopId == null) return;
-    const other = workshopIds.find((id) => id != null && id !== scope.workshopId);
+    const other = workshopIds.find((id) => id != null && !this.canManage(scope, id));
     if (other != null) {
       throw new ForbiddenException(
         `Bạn phụ trách ${scope.workshopName ?? 'xưởng khác'} - ${what} thuộc xưởng khác, chỉ QLSX của xưởng đó thao tác được`,

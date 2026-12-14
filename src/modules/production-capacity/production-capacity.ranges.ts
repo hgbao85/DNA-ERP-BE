@@ -42,6 +42,8 @@ export interface CapacityWorkshopRef {
   code: string;
   name: string;
   capacityMode: CapacityMode;
+  /** Xưởng gia công ngoài (Phú Tài): tự lo năng lực Phôi/Hàn - không cộng cont, không cảnh báo 2 công đoạn này. */
+  isOutsourced?: boolean;
 }
 
 /** 1 dòng SKU đưa vào tính năng lực (service tự dựng từ DB / từ body /check). */
@@ -125,7 +127,9 @@ export function stageRangesOf(item: CapacityItemInput, params: TimelineParams): 
       mode: ws.capacityMode,
     };
     const x = frameDaysOf(item.quantity, item.loadCont, ws.capacityMode, params);
-    if (ws.capacityMode === 'DAYS_PER_CONT') {
+    if (ws.isOutsourced) {
+      // Phôi/Hàn làm ở xưởng ngoài - không tính vào năng lực; Sơn vẫn tính ở xưởng sơn bên dưới.
+    } else if (ws.capacityMode === 'DAYS_PER_CONT') {
       // V4-5: X tính lại theo xưởng, N = PHOI_START ?? Phôi xong − (X − 1).
       const n = s.PHOI_START ?? (s.FRAME_PHOI ? addDays(s.FRAME_PHOI, -(x - 1)) : null);
       if (n) {

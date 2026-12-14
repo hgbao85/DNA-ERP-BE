@@ -821,12 +821,25 @@ export class ProductionBatchesService {
         productionOrderId: true,
         stage: true,
         reportedById: true,
-        productionOrder: { select: { bomRevisionId: true } },
+        productionOrder: {
+          select: {
+            bomRevisionId: true,
+            productionInvoiceItem: { select: { workshopId: true } },
+          },
+        },
       },
     });
     await this.lockBatchKeysInTx(tx, batch);
     // Lô tổ gỗ (12/12/2026) không dùng đoạn sắt.
     if (consumedQty <= 0 || batch.stage === MfgStage.GO) return;
+    // Phú Tài (14/12/2026): xưởng gia công ngoài không báo cắt nên không có tồn đoạn - không trừ đoạn, không sinh tin vượt đoạn.
+    if (
+      await new WorkshopWarehouseResolver(tx).isOutsourced(
+        batch.productionOrder.productionInvoiceItem?.workshopId ?? null,
+      )
+    ) {
+      return;
+    }
     const [consumed, overage] = await Promise.all([
       tx.stockLedger.findFirst({
         where: { refType: StockLedgerRefType.SEGMENT_CONSUME, refId: batch.id.toString() },
