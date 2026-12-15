@@ -206,7 +206,7 @@ describe('Việc 1 - ProductionInvoicesService.getApprovalPreview (xem trước 
         saveEntries: jest.fn(),
         pendingByItem: jest.fn().mockResolvedValue(new Map()),
       } as unknown as DeadlineChangesService,
-      { afterWorkshopChanged: jest.fn() } as never,
+      { afterWorkshopChanged: jest.fn(), notifyOutsourceMovesNeeded: jest.fn() } as never,
       workshopScope,
     );
   };

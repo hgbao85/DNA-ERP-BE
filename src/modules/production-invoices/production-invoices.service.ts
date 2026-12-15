@@ -2974,13 +2974,22 @@ export class ProductionInvoicesService implements OnModuleInit {
       // mua của 1 PI xuất hiện cùng lúc, sau khi phần chậm nhất (sắt) đã xong.
       await this.cuttingProposalsService.requestForOrder(productionOrderId, {
         requestedById: actorUserId,
-        onComplete: () => this.computeNonSteelPurchaseProposals(piId, `PI item ${itemId}`),
+        onComplete: () => this.afterApprovalSteelSettled(piId, `PI item ${itemId}`),
       });
     } catch (error) {
       this.logger.error(
         `Auto cutting-proposal trigger failed for PI item ${itemId}: ${(error as Error).message}`,
       );
     }
+  }
+
+  /**
+   * Sau khi Sếp duyệt và phần sắt đã xong (giữ chỗ / dòng mua sắt): tạo dòng mua ngoài sắt, rồi nhắc thủ kho Phôi xưởng cấp chuyển
+   * sắt đã giữ sang xưởng gia công ngoài (Phú Tài 14/12/2026 - lệnh xưởng thường thì WorkshopMoveService bỏ qua).
+   */
+  private async afterApprovalSteelSettled(piId: bigint, context: string): Promise<void> {
+    await this.computeNonSteelPurchaseProposals(piId, context);
+    await this.workshopMove.notifyOutsourceMovesNeeded(piId);
   }
 
   /**
@@ -3104,7 +3113,7 @@ export class ProductionInvoicesService implements OnModuleInit {
         `PRESOLVED_CUTTING_APPROVE_FAILED:${piId}`,
       );
     }
-    await this.computeNonSteelPurchaseProposals(piId, context);
+    await this.afterApprovalSteelSettled(piId, context);
   }
 
   /**
@@ -3587,7 +3596,7 @@ export class ProductionInvoicesService implements OnModuleInit {
     try {
       await this.cuttingProposalsService.requestForInvoice(pi.id, {
         requestedById: actorUserId,
-        onComplete: () => this.computeNonSteelPurchaseProposals(pi.id, `merged PI ${pi.id}`),
+        onComplete: () => this.afterApprovalSteelSettled(pi.id, `merged PI ${pi.id}`),
       });
     } catch (error) {
       this.logger.error(

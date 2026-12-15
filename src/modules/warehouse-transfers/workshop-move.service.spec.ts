@@ -222,6 +222,87 @@ describe('WorkshopMoveService', () => {
     );
   });
 
+  describe('notifyOutsourceMovesNeeded (Phú Tài 14/12/2026)', () => {
+    const ptPlan = {
+      productionInvoiceId: '600',
+      part: 'STEEL' as const,
+      lenhCode: 'PT-1317',
+      fromWarehouseId: '1',
+      fromWarehouseCode: 'phoi-son-han',
+      fromWarehouseName: 'Kho Phôi Phú An',
+      toWarehouseId: '297',
+      toWarehouseCode: 'phoi-son-han-phoi-pt',
+      toWarehouseName: 'Kho Phôi Phú Tài',
+      recheckPending: false,
+      lines: [
+        {
+          materialId: '34',
+          materialCode: 'SAT-002',
+          materialName: 'X',
+          unit: 'cây',
+          stockLengthMm: 6000,
+          spec: '',
+          qty: 16,
+        },
+        {
+          materialId: '35',
+          materialCode: 'SAT-003',
+          materialName: 'X',
+          unit: 'cây',
+          stockLengthMm: 6000,
+          spec: '',
+          qty: 2,
+        },
+      ],
+    };
+
+    it('lệnh xưởng gia công ngoài có sắt giữ ở kho Phôi xưởng cấp -> nhắc thủ kho kho đó, câu "xưởng gia công ngoài", không kèm người thao tác', async () => {
+      prisma.productionInvoiceItem.findFirst.mockResolvedValue({ id: 9n });
+      const getPlans = jest.spyOn(service, 'getPlans').mockResolvedValue([ptPlan]);
+      await service.notifyOutsourceMovesNeeded(600n);
+      expect(prisma.productionInvoiceItem.findFirst).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { productionInvoiceId: 600n, cancelledAt: null, workshop: { isOutsourced: true } },
+        }),
+      );
+      expect(getPlans).toHaveBeenCalledWith(prisma, { productionInvoiceId: 600n });
+      expect(notifications.emit).toHaveBeenCalledTimes(1);
+      expect(notifications.emit).toHaveBeenCalledWith(
+        'WORKSHOP_MOVE_NEEDED',
+        expect.objectContaining({
+          actorId: null,
+          entityId: '600:1',
+          dedupeKey: 'WORKSHOP_MOVE_NEEDED:600:1',
+          // eslint-disable-next-line @typescript-eslint/no-unsafe-assignment -- jest matcher typing
+          params: expect.objectContaining({
+            outsourced: true,
+            count: 2,
+            steelCount: 2,
+            toWarehouseName: 'Kho Phôi Phú Tài',
+            warehouseCodes: ['phoi-son-han'],
+          }),
+        }),
+      );
+    });
+
+    it('lệnh xưởng thường -> không đọc kế hoạch, không nhắc', async () => {
+      prisma.productionInvoiceItem.findFirst.mockResolvedValue(null);
+      const getPlans = jest.spyOn(service, 'getPlans');
+      await service.notifyOutsourceMovesNeeded(600n);
+      expect(getPlans).not.toHaveBeenCalled();
+      expect(notifications.emit).not.toHaveBeenCalled();
+    });
+
+    it('lệnh xưởng ngoài nhưng chưa có hàng phải chuyển -> không nhắc; lỗi đọc DB chỉ log, không ném', async () => {
+      prisma.productionInvoiceItem.findFirst.mockResolvedValue({ id: 9n });
+      jest.spyOn(service, 'getPlans').mockResolvedValue([]);
+      await service.notifyOutsourceMovesNeeded(600n);
+      expect(notifications.emit).not.toHaveBeenCalled();
+      prisma.productionInvoiceItem.findFirst.mockRejectedValue(new Error('db down'));
+      await expect(service.notifyOutsourceMovesNeeded(600n)).resolves.toBeUndefined();
+    });
+  });
+
   it('afterWorkshopChanged: đổi về xưởng có kho mặc định của vật tư -> bỏ ghi đè (null)', async () => {
     prisma.purchaseProposalItem.findMany.mockResolvedValue([
       {

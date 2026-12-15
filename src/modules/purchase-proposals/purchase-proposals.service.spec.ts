@@ -1415,6 +1415,54 @@ describe('PurchaseProposalsService', () => {
       });
     });
 
+    // Phú Tài 14/12/2026: hàng mua của lệnh vừa về -> nhắc chuyển sang xưởng gia công ngoài (WorkshopMoveService tự bỏ qua lệnh thường).
+    it('hàng về cho lệnh -> gọi nhắc chuyển sắt xưởng gia công ngoài SAU khi đã ghi nhận (best-effort, sau commit)', async () => {
+      const workshopMove = { notifyOutsourceMovesNeeded: jest.fn().mockResolvedValue(undefined) };
+      service = new PurchaseProposalsService(
+        prisma as unknown as PrismaServiceType,
+        stockLedgerService as unknown as StockLedgerService,
+        stockReservationsService as unknown as StockReservationsService,
+        cls as unknown as ClsService<AppClsStore>,
+        cloudinaryService as unknown as CloudinaryService,
+        notificationsService as unknown as NotificationsService,
+        {
+          publishEntityChanged: jest.fn(),
+          publishNotificationCreated: jest.fn(),
+        } as unknown as RealtimeService,
+        workshopMove as never,
+      );
+      prisma.purchaseProposal.findUnique.mockResolvedValue(
+        proposal({
+          productionInvoiceId: 50n,
+          items: [
+            item({
+              status: PurchaseProposalStatus.PURCHASING,
+              materialId: 30n,
+              buyQty: decimal(8),
+              receivedQty: decimal(3),
+            }),
+          ],
+        }),
+      );
+      prisma.$queryRaw.mockResolvedValue([
+        {
+          receivedQty: decimal(3),
+          receivedQtyPurchaseUnit: null,
+          status: PurchaseProposalStatus.PURCHASING,
+        },
+      ]);
+      prisma.purchaseProposalItem.update.mockResolvedValue(
+        item({ buyQty: decimal(8), receivedQty: decimal(8), quotes: [] }),
+      );
+
+      await receiveItem('300', '400', { unitRateQty: 5 }, 'user-1', 'key-1', null);
+
+      expect(workshopMove.notifyOutsourceMovesNeeded).toHaveBeenCalledWith(50n);
+      expect(workshopMove.notifyOutsourceMovesNeeded.mock.invocationCallOrder[0]).toBeGreaterThan(
+        stockReservationsService.creditPool.mock.invocationCallOrder[0],
+      );
+    });
+
     // Lỗi 2026-10-28: creditPool không nhận chiều dài -> dòng giữ chỗ mới nằm ngăn 0 trong khi tồn sắt ở ngăn thật.
     it('item.stockLengthMm có giá trị -> creditPool() nhận ĐÚNG chiều dài đó', async () => {
       prisma.purchaseProposal.findUnique.mockResolvedValue(

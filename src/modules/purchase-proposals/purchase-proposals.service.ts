@@ -6,6 +6,7 @@ import {
   Injectable,
   Logger,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import { ClsService } from 'nestjs-cls';
 import {
@@ -57,6 +58,7 @@ import { UpdateOrderQtyDto } from './dto/update-order-qty.dto';
 import { effectiveOrderQty, receiptQtyForPool } from './purchase-order-qty.util';
 import { supplierOrderCode } from './supplier-order-code.util';
 import { vnDayKey, vnDayStart } from '../../common/utils/floor-stats.util';
+import { WorkshopMoveService } from '../warehouse-transfers/workshop-move.service';
 import { loadLenhDisplayCodes } from '../../common/utils/lenh-code.util';
 
 /// Kho ảo cố định (protected-warehouse-codes.constant.ts) - nguồn của bút toán "nhập hàng mua
@@ -248,6 +250,8 @@ export class PurchaseProposalsService {
     private readonly cloudinaryService: CloudinaryService,
     private readonly notifications: NotificationsService,
     private readonly realtime: RealtimeService,
+    // Phú Tài (14/12/2026): nhắc chuyển sắt lệnh xưởng gia công ngoài sau khi hàng về. Optional để test cũ khỏi khai báo.
+    @Optional() private readonly workshopMove?: WorkshopMoveService,
   ) {}
 
   /** Phát realtime SAU KHI transaction đã commit (xem RealtimeService). */
@@ -1132,6 +1136,8 @@ export class PurchaseProposalsService {
       await this.notifyIfFullyPurchased(proposal.id, userId);
     }
     this.publishProposalChanged(proposal.id, 'RECEIVED', userId);
+    // Lệnh xưởng gia công ngoài: hàng vừa về kho Phôi xưởng cấp -> nhắc thủ kho chuyển sang xưởng ngoài (best-effort, tự bỏ qua lệnh thường).
+    if (piId != null) await this.workshopMove?.notifyOutsourceMovesNeeded(piId);
   }
 
   /**

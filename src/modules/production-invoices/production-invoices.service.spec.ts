@@ -148,7 +148,7 @@ describe('ProductionInvoicesService', () => {
   let cloudinaryService: { deleteByUrl: jest.Mock };
   let realtimeStub: { publishEntityChanged: jest.Mock; publishNotificationCreated: jest.Mock };
   let notificationsService: { emit: jest.Mock; resolve: jest.Mock };
-  let workshopMove: { afterWorkshopChanged: jest.Mock };
+  let workshopMove: { afterWorkshopChanged: jest.Mock; notifyOutsourceMovesNeeded: jest.Mock };
   // Service phạm vi thật (logic canView/canManage/itemWhere), chỉ giả getScope để không đọc DB.
   let workshopScope: WorkshopScopeService;
   let getScopeMock: jest.SpyInstance<Promise<WorkshopScope>>;
@@ -378,7 +378,10 @@ describe('ProductionInvoicesService', () => {
     materialYieldRecipePurchaseService = {
       computeAndUpsertProposals: jest.fn().mockResolvedValue([]),
     };
-    workshopMove = { afterWorkshopChanged: jest.fn().mockResolvedValue(() => Promise.resolve()) };
+    workshopMove = {
+      afterWorkshopChanged: jest.fn().mockResolvedValue(() => Promise.resolve()),
+      notifyOutsourceMovesNeeded: jest.fn().mockResolvedValue(undefined),
+    };
     workshopScope = new WorkshopScopeService(prisma as unknown as PrismaServiceType);
     getScopeMock = jest.spyOn(workshopScope, 'getScope').mockResolvedValue(UNSCOPED);
     deadlineChanges = {
@@ -1505,6 +1508,12 @@ describe('ProductionInvoicesService', () => {
       // 2 nguồn đề xuất mua còn lại vẫn chạy sau đó.
       expect(pieceMaterialYieldPurchaseService.computeAndUpsertProposals).toHaveBeenCalledWith('7');
       expect(consumableMaterialPurchaseService.computeAndUpsertProposals).toHaveBeenCalledWith('7');
+      // Phú Tài 14/12/2026: sắt đã giữ xong -> nhắc chuyển sang xưởng gia công ngoài (WorkshopMoveService tự bỏ qua lệnh thường),
+      // chạy SAU khi phương án được duyệt (giữ chỗ) chứ không trước.
+      expect(workshopMove.notifyOutsourceMovesNeeded).toHaveBeenCalledWith(7n);
+      expect(workshopMove.notifyOutsourceMovesNeeded.mock.invocationCallOrder[0]).toBeGreaterThan(
+        cuttingProposalsService.approve.mock.invocationCallOrder[0],
+      );
     });
 
     it('approveItem: phương án lỗi thời -> 409 TRƯỚC khi ghi APPROVED/tạo PO', async () => {

@@ -159,7 +159,7 @@ describe('ProductionInvoicesService.retryProductionOrder - mua ngoài sắt', ()
         saveEntries: jest.fn(),
         pendingByItem: jest.fn().mockResolvedValue(new Map()),
       } as unknown as DeadlineChangesService,
-      { afterWorkshopChanged: jest.fn() } as never,
+      { afterWorkshopChanged: jest.fn(), notifyOutsourceMovesNeeded: jest.fn() } as never,
       {
         getScope: jest
           .fn()

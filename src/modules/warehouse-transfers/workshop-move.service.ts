@@ -222,6 +222,29 @@ export class WorkshopMoveService {
   }
 
   /**
+   * Phú Tài (14/12/2026): lệnh của xưởng gia công ngoài mua / giữ sắt ở kho Phôi xưởng cấp (Phú An) - nhắc thủ kho kho đó lập
+   * phiếu chuyển sang kho Phôi xưởng ngoài. Gọi sau khi Sếp duyệt (sắt đã giữ xong) và sau mỗi lần nhận hàng mua của lệnh; lệnh
+   * xưởng thường thì bỏ qua. Cùng thông báo / dedupeKey với đổi xưởng nên tự đóng khi đã chuyển hết (resolveWorkshopMoveIfDone).
+   * Không kèm người thao tác (xem notifyMovesNeeded). Best-effort.
+   */
+  async notifyOutsourceMovesNeeded(productionInvoiceId: bigint): Promise<void> {
+    try {
+      const outsourced = await this.prisma.productionInvoiceItem.findFirst({
+        where: { productionInvoiceId, cancelledAt: null, workshop: { isOutsourced: true } },
+        select: { id: true },
+      });
+      if (!outsourced) return;
+      const plans = await this.getPlans(this.prisma, { productionInvoiceId });
+      if (plans.length === 0) return;
+      await this.emitMovesNeeded(plans, plans[0].lenhCode, null, true);
+    } catch (error) {
+      this.logger.error(
+        `Không gửi được nhắc chuyển sắt sang xưởng gia công ngoài (lệnh ${productionInvoiceId}): ${(error as Error).message}`,
+      );
+    }
+  }
+
+  /**
    * 1 thông báo / kho cũ (dedupeKey theo kho): trước 11/11 mỗi phần Sắt / Vật tư khác gửi 1 cái cùng dedupeKey nên cái sau bị
    * bỏ - thủ kho chỉ thấy số dòng của 1 phần, và lời nhắn luôn ghi "chờ Đã kiểm" kể cả phần lập được ngay.
    */
@@ -229,6 +252,7 @@ export class WorkshopMoveService {
     plans: WorkshopMovePlan[],
     lenhCode: string,
     actorUserId: string | null,
+    outsourced = false,
   ): Promise<void> {
     const byFrom = new Map<string, WorkshopMovePlan[]>();
     for (const p of plans)
@@ -249,6 +273,7 @@ export class WorkshopMoveService {
           steelCount: steel?.lines.length ?? 0,
           otherCount: other?.lines.length ?? 0,
           steelWaiting: steel?.recheckPending ?? false,
+          ...(outsourced ? { outsourced: true } : {}),
           warehouseCodes: [group[0].fromWarehouseCode],
         },
       });
