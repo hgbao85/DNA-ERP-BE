@@ -149,7 +149,7 @@ describe('Việc 7 - ghi lịch sử Giám đốc từ chối lệnh (rejectItem
         saveEntries: jest.fn(),
         pendingByItem: jest.fn().mockResolvedValue(new Map()),
       } as unknown as DeadlineChangesService,
-      { afterWorkshopChanged: jest.fn() } as never,
+      { afterWorkshopChanged: jest.fn(), notifyOutsourceMovesNeeded: jest.fn() } as never,
       workshopScope,
     );
   });

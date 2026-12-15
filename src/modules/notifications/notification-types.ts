@@ -760,6 +760,8 @@ export interface WorkshopMoveNeededParams {
   otherCount?: number;
   /** Phần sắt đang chờ KHSX "Đã kiểm" phương án cắt. */
   steelWaiting?: boolean;
+  /** Phú Tài (14/12/2026): lệnh của xưởng gia công ngoài - hàng giữ ở kho xưởng cấp, không phải đổi xưởng. */
+  outsourced?: boolean;
 }
 
 /** "Kiểm tra dữ liệu" (2026-10-28, DataHealthService) - lần chạy có dòng bất thường MỚI. */
@@ -2411,7 +2413,9 @@ const notificationTypeDefinitions = {
     severity: 'INFO',
     entityType: 'PRODUCTION_INVOICE',
     title: (p: WorkshopMoveNeededParams) =>
-      `Lệnh ${p.lenhCode} đổi xưởng: chuyển ${p.count} dòng hàng đang giữ sang ${p.toWarehouseName}`,
+      p.outsourced
+        ? `Lệnh ${p.lenhCode} làm ở xưởng gia công ngoài: chuyển ${p.count} dòng hàng đang giữ sang ${p.toWarehouseName}`
+        : `Lệnh ${p.lenhCode} đổi xưởng: chuyển ${p.count} dòng hàng đang giữ sang ${p.toWarehouseName}`,
     message: (p: WorkshopMoveNeededParams) => {
       const parts: string[] = [`Từ ${p.fromWarehouseName}.`];
       if (p.otherCount)
