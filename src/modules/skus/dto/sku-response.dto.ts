@@ -29,6 +29,8 @@ export class SkuResponseDto {
   @Expose() @ApiPropertyOptional({ nullable: true }) origin!: string | null;
   @Expose() @ApiPropertyOptional({ nullable: true }) manhData!: unknown;
   @Expose() @ApiPropertyOptional({ nullable: true }) detailQuota!: unknown;
+  /** Đang sửa lại mã đã duyệt (Mở lại để sửa) - bản định mức cũ vẫn đang dùng tới khi Sếp duyệt bản mới. */
+  @Expose() @ApiProperty() reopened!: boolean;
   /** Nháp tạm lưu (CHƯA gửi phê duyệt) - xem PlanForm.manhDraft. FE tự định hình shape. */
   @Expose() @ApiPropertyOptional({ nullable: true }) manhDraft!: unknown;
   @Expose() @ApiPropertyOptional({ nullable: true }) manhDraftSavedAt!: Date | null;

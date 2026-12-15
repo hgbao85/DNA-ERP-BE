@@ -11,7 +11,7 @@ import { BomRevisionsService } from '../bom-revisions/bom-revisions.service';
 import { CloudinaryService } from '../uploads/cloudinary.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { PrismaServiceType } from '../../prisma/prisma.service';
-import { SkusService } from './skus.service';
+import { REOPEN_REASON, SkusService } from './skus.service';
 
 /** Id giả lập cho các nhóm vật tư hệ thống (seed sẵn ở prisma/seed.ts) - dùng xuyên suốt các
  *  test dưới đây thay cho MaterialKind đã xoá. Sơn/Phụ kiện/Bao bì đều dùng chung OTHER. */
@@ -44,6 +44,7 @@ describe('SkusService', () => {
     activateInTransaction: jest.Mock;
     forkForAdminOverride: jest.Mock;
     activateForAdminOverride: jest.Mock;
+    discardReopenDraft: jest.Mock;
   };
   let cloudinaryService: { deleteByUrl: jest.Mock };
   let notificationsService: { emit: jest.Mock; resolve: jest.Mock };
@@ -248,6 +249,7 @@ describe('SkusService', () => {
       activateInTransaction: jest.fn(),
       forkForAdminOverride: jest.fn().mockResolvedValue(11n),
       activateForAdminOverride: jest.fn(),
+      discardReopenDraft: jest.fn(),
     };
     cloudinaryService = { deleteByUrl: jest.fn().mockResolvedValue(undefined) };
     notificationsService = {
@@ -3170,6 +3172,178 @@ describe('SkusService', () => {
 
     it('mảnh không có Dây/Đinh (vd Pat) không đan', () => {
       expect(isPieceWoven({ materialLines: [] })).toBe(false);
+    });
+  });
+
+  // 15/12/2026: tài khoản định mức "Mở lại để sửa" mã đã duyệt -> KHSX + Sếp duyệt lại; bản đang dùng chạy tiếp tới khi Sếp duyệt.
+  describe('reopenForEdit / cancelReopen (sửa lại mã đã duyệt)', () => {
+    const approvedBoth = {
+      manhReviews: [{ group: 'SAT', status: 'APPROVED' }],
+      detailReviews: [{ group: 'DAY_SON', status: 'APPROVED' }],
+    };
+    const t0 = new Date('2026-12-01T00:00:00Z');
+
+    it('SKU đã duyệt: sao bản ACTIVE sang bản nháp, về IN_PROGRESS, chỉ nhánh mảnh bị mở (REJECTED + bỏ mốc forward)', async () => {
+      prisma.planForm.findUnique.mockResolvedValue(
+        planForm({
+          status: 'APPROVED',
+          manhForwardedAt: t0,
+          detailForwardedAt: t0,
+          ...approvedBoth,
+        }),
+      );
+      prisma.bomRevision.findFirst.mockResolvedValue({ id: 10n, status: 'ACTIVE' });
+      prisma.planForm.findUniqueOrThrow.mockResolvedValue(planForm({ status: 'IN_PROGRESS' }));
+
+      await service.reopenForEdit('5', 'manh');
+
+      expect(prisma.planForm.updateMany).toHaveBeenCalledWith({
+        where: { id: 5n, status: 'APPROVED' },
+        data: { status: 'IN_PROGRESS', manhForwardedAt: null },
+      });
+      expect(bomRevisionsService.forkForAdminOverride).toHaveBeenCalledWith(prisma, 10n, 5n);
+      expect(prisma.planFormManhReview.updateMany).toHaveBeenCalledWith({
+        where: { planFormId: 5n },
+        data: { status: 'REJECTED', reason: REOPEN_REASON, reviewedAt: expect.any(Date) as Date },
+      });
+      expect(prisma.planFormDetailReview.updateMany).not.toHaveBeenCalled();
+      expect(prisma.auditLog.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            newValue: { event: 'sku.reopened', note: 'Định mức mảnh' },
+          }) as unknown,
+        }),
+      );
+    });
+
+    it('nhánh chưa ở trạng thái đã duyệt -> 409, không ghi gì', async () => {
+      prisma.planForm.findUnique.mockResolvedValue(
+        planForm({ status: 'APPROVED', manhReviews: [{ group: 'SAT', status: null }] }),
+      );
+      await expect(service.reopenForEdit('5', 'manh')).rejects.toThrow(ConflictException);
+      expect(prisma.planForm.updateMany).not.toHaveBeenCalled();
+      expect(bomRevisionsService.forkForAdminOverride).not.toHaveBeenCalled();
+    });
+
+    it('SKU mới chưa duyệt lần nào (không có bản đang dùng) -> 409, để KHSX từ chối nhánh như cũ', async () => {
+      prisma.planForm.findUnique.mockResolvedValue(
+        planForm({ status: 'IN_PROGRESS', ...approvedBoth }),
+      );
+      prisma.bomRevision.findFirst.mockImplementation((args: { where: { status?: string } }) =>
+        Promise.resolve(args.where.status === 'DRAFT' ? { id: 11n } : null),
+      );
+      await expect(service.reopenForEdit('5', 'detail')).rejects.toThrow(ConflictException);
+      expect(prisma.planForm.updateMany).not.toHaveBeenCalled();
+    });
+
+    it('SKU đã duyệt nhưng bản của nó không còn ACTIVE -> 409 (không sao bản RETIRED)', async () => {
+      prisma.planForm.findUnique.mockResolvedValue(
+        planForm({ status: 'APPROVED', ...approvedBoth }),
+      );
+      prisma.bomRevision.findFirst.mockResolvedValue({ id: 10n, status: 'RETIRED' });
+      await expect(service.reopenForEdit('5', 'manh')).rejects.toThrow(ConflictException);
+      expect(bomRevisionsService.forkForAdminOverride).not.toHaveBeenCalled();
+    });
+
+    it('trạng thái vừa bị thao tác khác đổi (count 0) -> 409, không sao bản', async () => {
+      prisma.planForm.findUnique.mockResolvedValue(
+        planForm({ status: 'APPROVED', ...approvedBoth }),
+      );
+      prisma.planForm.updateMany.mockResolvedValueOnce({ count: 0 });
+      await expect(service.reopenForEdit('5', 'manh')).rejects.toThrow(ConflictException);
+      expect(bomRevisionsService.forkForAdminOverride).not.toHaveBeenCalled();
+    });
+
+    it('đang sửa lại rồi (chờ Sếp) mà mở nốt nhánh chi tiết: không sao thêm bản, về IN_PROGRESS', async () => {
+      prisma.planForm.findUnique.mockResolvedValue(
+        planForm({ status: 'WAITING_BOSS_APPROVAL', ...approvedBoth }),
+      );
+      prisma.bomRevision.findFirst.mockImplementation((args: { where: { status?: string } }) =>
+        Promise.resolve(args.where.status === 'DRAFT' ? { id: 11n } : { id: 10n }),
+      );
+      prisma.planForm.findUniqueOrThrow.mockResolvedValue(planForm({ status: 'IN_PROGRESS' }));
+
+      await service.reopenForEdit('5', 'detail');
+
+      expect(prisma.planForm.updateMany).toHaveBeenCalledWith({
+        where: { id: 5n, status: 'WAITING_BOSS_APPROVAL' },
+        data: { status: 'IN_PROGRESS', detailForwardedAt: null },
+      });
+      expect(bomRevisionsService.forkForAdminOverride).not.toHaveBeenCalled();
+      expect(prisma.planFormDetailReview.updateMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({ status: 'REJECTED' }) as unknown,
+        }),
+      );
+      expect(notificationsService.resolve).toHaveBeenCalled();
+    });
+
+    it('huỷ sửa lại: bỏ bản nháp, SKU về APPROVED, 2 nhánh về đã duyệt, giữ mốc forward cũ', async () => {
+      prisma.planForm.findUnique.mockResolvedValue(
+        planForm({
+          status: 'IN_PROGRESS',
+          manhForwardedAt: null,
+          detailForwardedAt: t0,
+          manhReviews: [{ group: 'SAT', status: 'REJECTED' }],
+          detailReviews: [{ group: 'DAY_SON', status: 'APPROVED' }],
+        }),
+      );
+      prisma.bomRevision.findFirst.mockImplementation((args: { where: { status?: string } }) =>
+        Promise.resolve(args.where.status === 'DRAFT' ? { id: 11n } : { id: 10n }),
+      );
+      prisma.planForm.findUniqueOrThrow.mockResolvedValue(planForm({ status: 'APPROVED' }));
+
+      await service.cancelReopen('5');
+
+      expect(prisma.planForm.updateMany).toHaveBeenCalledWith({
+        where: { id: 5n, status: 'IN_PROGRESS' },
+        data: expect.objectContaining({
+          status: 'APPROVED',
+          manhForwardedAt: expect.any(Date) as Date,
+          detailForwardedAt: t0,
+        }) as unknown,
+      });
+      expect(bomRevisionsService.discardReopenDraft).toHaveBeenCalledWith(prisma, 5n, 2n);
+      for (const m of [
+        prisma.planFormManhReview.updateMany,
+        prisma.planFormDetailReview.updateMany,
+      ]) {
+        expect(m).toHaveBeenCalledWith({
+          where: { planFormId: 5n },
+          data: { status: 'APPROVED', reason: null, reviewedAt: expect.any(Date) as Date },
+        });
+      }
+    });
+
+    it('huỷ trên SKU không đang sửa lại -> 409', async () => {
+      prisma.planForm.findUnique.mockResolvedValue(
+        planForm({ status: 'APPROVED', ...approvedBoth }),
+      );
+      await expect(service.cancelReopen('5')).rejects.toThrow(ConflictException);
+      prisma.planForm.findUnique.mockResolvedValue(planForm({ status: 'IN_PROGRESS' }));
+      await expect(service.cancelReopen('5')).rejects.toThrow(ConflictException);
+      expect(bomRevisionsService.discardReopenDraft).not.toHaveBeenCalled();
+    });
+
+    it('findOne trả reopened=true khi SKU chưa APPROVED sở hữu bản nháp và sản phẩm còn bản ACTIVE', async () => {
+      prisma.planForm.findUnique.mockResolvedValue(planForm({ status: 'IN_PROGRESS' }));
+      prisma.bomRevision.findMany.mockImplementation((args: { where: { status?: string } }) =>
+        Promise.resolve(
+          args.where.status === 'ACTIVE'
+            ? [{ mfgProductId: 2n }]
+            : [{ id: 11n, sourcePlanFormId: 5n, status: 'DRAFT', mfgProductId: 2n }],
+        ),
+      );
+      expect((await service.findOne('5')).reopened).toBe(true);
+
+      prisma.bomRevision.findMany.mockImplementation((args: { where: { status?: string } }) =>
+        Promise.resolve(
+          args.where.status === 'ACTIVE'
+            ? []
+            : [{ id: 11n, sourcePlanFormId: 5n, status: 'DRAFT', mfgProductId: 2n }],
+        ),
+      );
+      expect((await service.findOne('5')).reopened).toBe(false);
     });
   });
 });

@@ -164,6 +164,26 @@ export class SkusController {
     return this.skusService.reviewManhQuota(id, dto, actorUserId);
   }
 
+  // Mở lại mã ĐÃ DUYỆT để sửa nhánh mảnh rồi KHSX + Sếp duyệt lại (15/12/2026, xem SkusService.reopenForEdit).
+  @Post(':id/manh-quota/reopen')
+  @RequirePermissions(UPDATE)
+  @RequireRole(BUSINESS_ROLES.SPEC_STEEL_STAFF, DEFAULT_ROLES.ADMIN)
+  reopenManh(@Param('id') id: string) {
+    return this.skusService.reopenForEdit(id, 'manh');
+  }
+
+  // Huỷ sửa lại: bỏ bản đang sửa, SKU về đã duyệt với định mức đang dùng (xem SkusService.cancelReopen).
+  @Post(':id/reopen/cancel')
+  @RequirePermissions(UPDATE)
+  @RequireRole(
+    BUSINESS_ROLES.SPEC_STEEL_STAFF,
+    BUSINESS_ROLES.SPEC_ACCESSORY_PACKAGING_STAFF,
+    DEFAULT_ROLES.ADMIN,
+  )
+  cancelReopen(@Param('id') id: string) {
+    return this.skusService.cancelReopen(id);
+  }
+
   @Post(':id/approve-parts')
   @RequirePermissions(APPROVE)
   approveParts(@Param('id') id: string, @CurrentUser('id') actorUserId: string) {
@@ -208,6 +228,14 @@ export class SkusController {
     @CurrentUser('id') actorUserId: string,
   ) {
     return this.skusService.reviewDetailQuota(id, dto, actorUserId);
+  }
+
+  // Mở lại mã ĐÃ DUYỆT để sửa nhánh chi tiết (xem reopenManh).
+  @Post(':id/detail-quota/reopen')
+  @RequirePermissions(UPDATE)
+  @RequireRole(BUSINESS_ROLES.SPEC_ACCESSORY_PACKAGING_STAFF, DEFAULT_ROLES.ADMIN)
+  reopenDetail(@Param('id') id: string) {
+    return this.skusService.reopenForEdit(id, 'detail');
   }
 
   @Post(':id/approve-detail')
