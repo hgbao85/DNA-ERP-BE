@@ -283,6 +283,37 @@ export class BomRevisionsService {
     return this.retireActiveAndActivate(tx, revision);
   }
 
+  /**
+   * "Huỷ sửa lại" một SKU đã duyệt (15/12/2026, SkusService.cancelReopen): bỏ bản DRAFT mà lần "Mở lại để sửa" đã sao ra
+   * (forkForAdminOverride) và trả quyền sở hữu PlanForm (sourcePlanFormId) về bản ACTIVE đang dùng - như chưa từng mở lại.
+   * Bản ACTIVE chưa từng bị đụng (lệnh, mua hàng, bán hàng vẫn đọc nó suốt lúc sửa) nên không có gì phải khôi phục ở đó.
+   * Khoá theo sản phẩm như forkForAdminOverride. Mảnh (Piece) mới tạo trong lúc sửa nằm ở cấp sản phẩm, không thuộc bản
+   * nào - để lại (bản ACTIVE không trỏ tới nên không hiện ở đâu).
+   */
+  async discardReopenDraft(tx: PrismaTx, planFormId: bigint, mfgProductId: bigint): Promise<void> {
+    await lockBusinessKey(tx, `bom-revision:product:${mfgProductId}`);
+    const draft = await tx.bomRevision.findFirst({
+      where: { sourcePlanFormId: planFormId, status: BomRevisionStatus.DRAFT },
+    });
+    const active = await tx.bomRevision.findFirst({
+      where: { mfgProductId, status: BomRevisionStatus.ACTIVE },
+    });
+    if (!draft || !active || active.sourcePlanFormId !== null) {
+      throw new ConflictException(
+        'SKU này không ở trạng thái "đang sửa lại mã đã duyệt" (không có bản nháp sửa lại hoặc bản đang dùng) - không huỷ được',
+      );
+    }
+    // Xoá dòng con theo thứ tự ngược BOM_CHILD_TABLES (bảng tham chiếu bảng khác xoá trước). Tên bảng là hằng trong code.
+    for (const table of [...BOM_CHILD_TABLES].reverse()) {
+      await tx.$executeRawUnsafe(`DELETE FROM "${table}" WHERE "bomRevisionId" = $1`, draft.id);
+    }
+    await tx.bomRevision.delete({ where: { id: draft.id } });
+    await tx.bomRevision.update({
+      where: { id: active.id },
+      data: { sourcePlanFormId: planFormId },
+    });
+  }
+
   private async retireActiveAndActivate(tx: PrismaTx, revision: BomRevision): Promise<BomRevision> {
     await tx.bomRevision.updateMany({
       where: { mfgProductId: revision.mfgProductId, status: BomRevisionStatus.ACTIVE },

@@ -28,7 +28,9 @@ export type SkuHistoryEvent =
   | 'sku.sent_for_boss_approval'
   | 'sku.boss_approved'
   | 'sku.boss_rejected'
-  | 'sku.admin_override';
+  | 'sku.admin_override'
+  | 'sku.reopened'
+  | 'sku.reopen_cancelled';
 
 export interface SkuHistoryEntryDto {
   id: string;

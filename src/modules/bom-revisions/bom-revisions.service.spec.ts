@@ -634,4 +634,75 @@ describe('BomRevisionsService', () => {
       await expect(service.removeBomAccessoryItem('10', '1')).rejects.toThrow(NotFoundException);
     });
   });
+
+  // 15/12/2026: "Huỷ sửa lại" SKU đã duyệt - bỏ bản nháp sao ra lúc mở lại, trả quyền sở hữu về bản ACTIVE.
+  describe('discardReopenDraft', () => {
+    const TABLES_REVERSED = [
+      'bom_option',
+      'bom_accessory_items',
+      'consumable_bom',
+      'piece_material_yield',
+      'piece_material_item',
+      'part_bom',
+      'piece_bom',
+      'bom_part',
+      'bom_piece',
+    ];
+    const withDelete = () => {
+      const del = jest.fn();
+      (prisma.bomRevision as unknown as { delete: jest.Mock }).delete = del;
+      return del;
+    };
+
+    it('khoá theo sản phẩm, xoá dòng con của bản nháp (ngược thứ tự), xoá bản nháp, trả sourcePlanFormId về bản ACTIVE', async () => {
+      const del = withDelete();
+      prisma.bomRevision.findFirst.mockImplementation((args: { where: { status: string } }) =>
+        Promise.resolve(
+          args.where.status === 'DRAFT'
+            ? draftRevision({ id: 11n, sourcePlanFormId: 5n })
+            : draftRevision({ id: 10n, status: 'ACTIVE', sourcePlanFormId: null }),
+        ),
+      );
+
+      await service.discardReopenDraft(prisma as any, 5n, 2n);
+
+      expect(prisma.$executeRaw).toHaveBeenCalledTimes(1); // pg_advisory_xact_lock
+      const deleted = prisma.$executeRawUnsafe.mock.calls.map((c: unknown[]) => c[0] as string);
+      expect(deleted).toEqual(
+        TABLES_REVERSED.map((t) => `DELETE FROM "${t}" WHERE "bomRevisionId" = $1`),
+      );
+      prisma.$executeRawUnsafe.mock.calls.forEach((c: unknown[]) => expect(c[1]).toBe(11n));
+      expect(del).toHaveBeenCalledWith({ where: { id: 11n } });
+      expect(prisma.bomRevision.update).toHaveBeenCalledWith({
+        where: { id: 10n },
+        data: { sourcePlanFormId: 5n },
+      });
+      // xoá bản nháp (nhả sourcePlanFormId @unique) TRƯỚC khi gán lại cho bản ACTIVE
+      expect(del.mock.invocationCallOrder[0]).toBeLessThan(
+        prisma.bomRevision.update.mock.invocationCallOrder[0],
+      );
+    });
+
+    it.each([
+      ['không có bản nháp', null, { id: 10n, status: 'ACTIVE', sourcePlanFormId: null }],
+      ['không còn bản ACTIVE', { id: 11n, sourcePlanFormId: 5n }, null],
+      [
+        'bản ACTIVE vẫn thuộc 1 phiếu (chưa từng mở lại)',
+        { id: 11n, sourcePlanFormId: 5n },
+        { id: 10n, status: 'ACTIVE', sourcePlanFormId: 7n },
+      ],
+    ])('409 khi %s - không xoá gì', async (_label, draft, active) => {
+      const del = withDelete();
+      prisma.bomRevision.findFirst.mockImplementation((args: { where: { status: string } }) =>
+        Promise.resolve(args.where.status === 'DRAFT' ? draft : active),
+      );
+
+      await expect(service.discardReopenDraft(prisma as any, 5n, 2n)).rejects.toBeInstanceOf(
+        ConflictException,
+      );
+      expect(prisma.$executeRawUnsafe).not.toHaveBeenCalled();
+      expect(del).not.toHaveBeenCalled();
+      expect(prisma.bomRevision.update).not.toHaveBeenCalled();
+    });
+  });
 });

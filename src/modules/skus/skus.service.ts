@@ -88,6 +88,10 @@ const MANH_GROUPS: ManhGroup[] = [ManhGroup.SAT];
 // không còn được ghi tiếp.
 const DETAIL_GROUPS: DetailGroup[] = [DetailGroup.DAY_SON];
 
+/** Lý do ghi vào review khi tài khoản định mức "Mở lại để sửa" mã đã duyệt (reopenForEdit) - FE hiện cạnh nhãn "Đang sửa lại". */
+export const REOPEN_REASON =
+  'Mở lại để sửa mã đã duyệt - bản đang dùng vẫn chạy tới khi Sếp duyệt bản mới';
+
 /** Lưới an toàn cho $transaction ghi định mức (updateManhQuota/updateDetailQuota) - cao hơn
  *  mặc định 5000ms của Prisma vì replacePieces/replaceConsumableLines/replaceAccessoryItems
  *  vẫn còn round-trip theo số piece/segment dù đã batch phần đọc (xem fetchMaterialsOrThrow,
@@ -99,6 +103,8 @@ const QUOTA_TRANSACTION_TIMEOUT_MS = 15_000;
 interface ReconstructedQuota {
   manhData: unknown;
   detailQuota: unknown;
+  /** Đang sửa lại mã đã duyệt (xem SkusService.reopenForEdit / isReopened) - gán ở cuối reconstructQuotaBatch. */
+  reopened?: boolean;
 }
 
 function groupBy<T>(items: T[], keyFn: (item: T) => string): Map<string, T[]> {
@@ -1214,6 +1220,146 @@ export class SkusService {
     return this.toResponseDtoWithQuota(updated);
   }
 
+  // ─── Mở lại SKU đã duyệt để sửa, duyệt lại từ đầu (15/12/2026) ──────────────────────────
+
+  /**
+   * Nhân giao anh Đức (tài khoản định mức) thêm màu / sửa định mức mã ĐÃ DUYỆT. Trước đây chỉ Admin ghi đè được (không
+   * qua duyệt). Nay tài khoản định mức tự "Mở lại để sửa" 1 nhánh (mảnh hoặc chi tiết), sửa, rồi KHSX + Sếp duyệt lại:
+   * - Lần mở đầu (SKU đang APPROVED): sao bản ACTIVE sang 1 bản DRAFT mới (forkForAdminOverride - bản cũ VẪN ACTIVE tới khi
+   *   Sếp duyệt), SKU về IN_PROGRESS. Mọi nơi dùng định mức (lệnh SX, mua hàng, cắt sắt, bán hàng) đọc bản ACTIVE theo sản
+   *   phẩm nên vẫn chạy số cũ suốt lúc sửa. Sếp duyệt -> approve() kích hoạt bản DRAFT, bản cũ RETIRED (lệnh đang ghim giữ
+   *   số cũ, QLSX "Nạp lại định mức" nếu muốn số mới) - đúng đường SKU mới.
+   * - Nhánh được mở: quyết định duyệt -> REJECTED (lý do REOPEN_REASON) + bỏ mốc forward. Đây đúng là trạng thái màn định
+   *   mức đã cho sửa + nộp lại (như bị KHSX trả về), nên FE không cần luồng nhập mới. Nhánh kia giữ APPROVED + forward -
+   *   không phải duyệt lại thứ không đổi; KHSX duyệt + xác nhận lại nhánh vừa sửa là đủ 2 nhánh -> gửi Sếp.
+   * - Đang sửa lại rồi (bản DRAFT sao ra còn đó) mà muốn mở nốt nhánh kia: chỉ đổi review nhánh đó, không sao thêm bản.
+   */
+  async reopenForEdit(id: string, track: 'manh' | 'detail'): Promise<SkuResponseDto> {
+    const pf = await this.findOneOrThrow(id);
+    const label = track === 'manh' ? 'Định mức mảnh' : 'Định mức chi tiết';
+    if (pf.origin === 'PRODUCTION_CONFIRM') {
+      throw new BadRequestException('SKU tự tạo khi duyệt lệnh không mở lại được - mở lại SKU gốc');
+    }
+    const reviews = track === 'manh' ? pf.manhReviews : pf.detailReviews;
+    if (!this.isAllApproved(reviews, track === 'manh' ? MANH_GROUPS : DETAIL_GROUPS)) {
+      throw new ConflictException(
+        `${label} của SKU ${pf.mfgProduct.factoryCode} chưa ở trạng thái đã duyệt - sửa thẳng ở màn định mức, không cần mở lại`,
+      );
+    }
+    const wasApproved = pf.status === PlanFormStatus.APPROVED;
+    if (!wasApproved && !(await this.isReopened(pf))) {
+      throw new ConflictException(
+        `SKU ${pf.mfgProduct.factoryCode} chưa duyệt xong lần nào - nhờ KHSX từ chối nhánh cần sửa thay vì mở lại`,
+      );
+    }
+
+    const updated = await this.prisma.$transaction(async (tx) => {
+      // Guard đúng trạng thái vừa đọc ngay trong câu ghi (2 lần mở cùng lúc / Sếp duyệt cùng lúc -> 1 bên 409).
+      const { count } = await tx.planForm.updateMany({
+        where: { id: pf.id, status: pf.status },
+        data: {
+          status: PlanFormStatus.IN_PROGRESS,
+          ...(track === 'manh' ? { manhForwardedAt: null } : { detailForwardedAt: null }),
+        },
+      });
+      if (count === 0) {
+        throw new ConflictException(
+          `SKU ${pf.mfgProduct.factoryCode} vừa được 1 thao tác khác đổi trạng thái - tải lại trang rồi thử lại`,
+        );
+      }
+      if (wasApproved) {
+        const own = await tx.bomRevision.findFirst({ where: { sourcePlanFormId: pf.id } });
+        if (!own || own.status !== BomRevisionStatus.ACTIVE) {
+          throw new ConflictException(
+            `SKU ${pf.mfgProduct.factoryCode} đã duyệt nhưng bản định mức của nó không còn là bản đang dùng (${own?.status ?? 'không có'}) - không mở lại được, nhờ IT kiểm tra`,
+          );
+        }
+        await this.bomRevisionsService.forkForAdminOverride(tx, own.id, pf.id);
+      }
+      const decision = {
+        status: ReviewDecision.REJECTED,
+        reason: REOPEN_REASON,
+        reviewedAt: new Date(),
+      };
+      if (track === 'manh') {
+        await tx.planFormManhReview.updateMany({ where: { planFormId: pf.id }, data: decision });
+      } else {
+        await tx.planFormDetailReview.updateMany({ where: { planFormId: pf.id }, data: decision });
+      }
+      return tx.planForm.findUniqueOrThrow({ where: { id: pf.id }, include: PLAN_FORM_INCLUDE });
+    });
+    await this.recordHistory(pf.id, 'sku.reopened', label);
+    // Sếp đang có việc "duyệt SKU" của mã này (mở lại lúc đang chờ Sếp) thì việc đó không còn.
+    if (!wasApproved) await this.resolveSkuNotifications(pf.id, ['SKU_SENT_TO_BOSS']);
+    return this.toResponseDtoWithQuota(updated);
+  }
+
+  /**
+   * "Huỷ sửa lại": bỏ bản DRAFT sao ra lúc mở lại, SKU về APPROVED với đúng định mức đang dùng (bản ACTIVE chưa từng bị
+   * đụng). Cả 2 nhánh về APPROVED + có mốc forward. Gọi được lúc đang sửa hoặc đang chờ Sếp duyệt bản sửa.
+   */
+  async cancelReopen(id: string): Promise<SkuResponseDto> {
+    const pf = await this.findOneOrThrow(id);
+    if (pf.status === PlanFormStatus.APPROVED || !(await this.isReopened(pf))) {
+      throw new ConflictException(
+        `SKU ${pf.mfgProduct.factoryCode} không ở trạng thái đang sửa lại mã đã duyệt - không có gì để huỷ`,
+      );
+    }
+    const now = new Date();
+    const updated = await this.prisma.$transaction(async (tx) => {
+      // Ghi trạng thái TRƯỚC (khoá dòng) - Sếp duyệt bản sửa cùng lúc thì 1 trong 2 bên 409.
+      const { count } = await tx.planForm.updateMany({
+        where: { id: pf.id, status: pf.status },
+        data: {
+          status: PlanFormStatus.APPROVED,
+          manhForwardedAt: pf.manhForwardedAt ?? now,
+          detailForwardedAt: pf.detailForwardedAt ?? now,
+          manhDraft: Prisma.JsonNull,
+          manhDraftSavedAt: null,
+          manhDraftSavedBy: null,
+          detailDraft: Prisma.JsonNull,
+          detailDraftSavedAt: null,
+          detailDraftSavedBy: null,
+        },
+      });
+      if (count === 0) {
+        throw new ConflictException(
+          `SKU ${pf.mfgProduct.factoryCode} vừa được 1 thao tác khác đổi trạng thái - tải lại trang rồi thử lại`,
+        );
+      }
+      await this.bomRevisionsService.discardReopenDraft(tx, pf.id, pf.mfgProductId);
+      const approved = { status: ReviewDecision.APPROVED, reason: null, reviewedAt: now };
+      await tx.planFormManhReview.updateMany({ where: { planFormId: pf.id }, data: approved });
+      await tx.planFormDetailReview.updateMany({ where: { planFormId: pf.id }, data: approved });
+      return tx.planForm.findUniqueOrThrow({ where: { id: pf.id }, include: PLAN_FORM_INCLUDE });
+    });
+    await this.recordHistory(pf.id, 'sku.reopen_cancelled');
+    await this.resolveSkuNotifications(pf.id, [
+      'SKU_MANH_QUOTA_SUBMITTED',
+      'SKU_DETAIL_QUOTA_SUBMITTED',
+      'SKU_SENT_TO_BOSS',
+      'SKU_REJECTED_BY_BOSS',
+    ]);
+    return this.toResponseDtoWithQuota(updated);
+  }
+
+  /** Đang "sửa lại mã đã duyệt": SKU chưa APPROVED, sở hữu 1 bản DRAFT, và sản phẩm vẫn có bản ACTIVE (bản đang dùng -
+   *  SKU mới chưa duyệt lần nào thì không có). Bản ACTIVE lúc đó không thuộc PlanForm nào (fork đã chuyển quyền sở hữu). */
+  private async isReopened(pf: PlanFormWithRefs): Promise<boolean> {
+    if (pf.status === PlanFormStatus.APPROVED) return false;
+    const [draft, active] = await Promise.all([
+      this.prisma.bomRevision.findFirst({
+        where: { sourcePlanFormId: pf.id, status: BomRevisionStatus.DRAFT },
+        select: { id: true },
+      }),
+      this.prisma.bomRevision.findFirst({
+        where: { mfgProductId: pf.mfgProductId, status: BomRevisionStatus.ACTIVE },
+        select: { id: true },
+      }),
+    ]);
+    return draft != null && active != null;
+  }
+
   // ─── Ghi định mức quan hệ thật (Việc 2) ──────────────────────────────────────
 
   /**
@@ -2232,6 +2378,27 @@ export class SkusService {
     });
     const ownByPlanFormId = new Map(ownRevisions.map((r) => [r.sourcePlanFormId!.toString(), r]));
 
+    // Đang sửa lại mã đã duyệt = SKU chưa APPROVED sở hữu bản DRAFT trong khi sản phẩm vẫn có bản ACTIVE (bản đang dùng).
+    const reopenCandidates = pfs.filter(
+      (p) =>
+        p.status !== PlanFormStatus.APPROVED &&
+        ownByPlanFormId.get(p.id.toString())?.status === BomRevisionStatus.DRAFT,
+    );
+    const reopenedIds = new Set<string>();
+    if (reopenCandidates.length) {
+      const actives = await this.prisma.bomRevision.findMany({
+        where: {
+          mfgProductId: { in: [...new Set(reopenCandidates.map((p) => p.mfgProductId))] },
+          status: BomRevisionStatus.ACTIVE,
+        },
+        select: { mfgProductId: true },
+      });
+      const activeProducts = new Set(actives.map((r) => r.mfgProductId.toString()));
+      for (const p of reopenCandidates) {
+        if (activeProducts.has(p.mfgProductId.toString())) reopenedIds.add(p.id.toString());
+      }
+    }
+
     const fallbackCandidates = pfs.filter(
       (p) => !ownByPlanFormId.has(p.id.toString()) && p.origin === 'PRODUCTION_CONFIRM',
     );
@@ -2521,6 +2688,10 @@ export class SkusService {
       });
     }
 
+    for (const id of reopenedIds) {
+      const q = result.get(id);
+      if (q) q.reopened = true;
+    }
     return result;
   }
 
@@ -2659,6 +2830,7 @@ export class SkusService {
       origin: pf.origin,
       manhData: quota.manhData,
       detailQuota: quota.detailQuota,
+      reopened: quota.reopened ?? false,
       manhDraft: pf.manhDraft,
       manhDraftSavedAt: pf.manhDraftSavedAt,
       manhDraftSavedBy: pf.manhDraftSavedBy,
