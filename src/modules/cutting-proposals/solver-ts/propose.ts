@@ -253,7 +253,7 @@ export async function propose(body: ProposeRequest): Promise<ProposeResponse> {
   const autoScan = Boolean(body.auto_scan ?? false);
   const stopOnFirst = Boolean(body.stop_on_first ?? false);
   const timeLimitSec = Math.max(5, toFloat(body.time_limit_seconds ?? 480, 480));
-  // 01/12/2026 (Nhân 30/11: lượt đặt 20 s/loại chạy hơn 4 phút, I64 16 phút không dừng): time_limit_seconds chỉ là trần TỪNG lần
+  // 01/12/2026 (Quản lý 30/11: lượt đặt 20 s/loại chạy hơn 4 phút, I64 16 phút không dừng): time_limit_seconds chỉ là trần TỪNG lần
   // giải; mỗi loại sắt nay có thêm quỹ CỨNG = MATERIAL_BUDGET_FACTOR × time_limit (đủ cho chuỗi giải lại 1 + 3 + 6 lần) - hết quỹ
   // thì dừng loại sắt đó, báo "hết thời gian". Gửi material_budget_seconds để đặt số khác.
   // Loại sắt từ HEAVY_MATERIAL_MIN_SIZES cỡ đoạn trở lên được quỹ gấp đôi (máy chủ 1 CPU chậm hơn máy dev nhiều).

@@ -305,7 +305,7 @@ export class MaterialYieldIssuesService {
         );
       }
 
-      // 07/12/2026 (anh Nhân chốt gộp xuất + nhận, cả Sắt La / thanh nhôm): chỉ còn xuất qua phiếu XK có ảnh chữ ký người
+      // 07/12/2026 (Quản lý chốt gộp xuất + nhận, cả Sắt La / thanh nhôm): chỉ còn xuất qua phiếu XK có ảnh chữ ký người
       // nhận -> ghi ĐÃ NHẬN ngay, số nhận = số xuất, không người nhận riêng (receivedById trống) - cùng cách vật tư Hàn/Sơn
       // (MaterialIssuesService, 18/11). Ai ký nhận trên phiếu chịu trách nhiệm khi thiếu. Đợt cũ còn ISSUED vẫn nhận bằng receive().
       const issue = await tx.materialYieldIssue.create({

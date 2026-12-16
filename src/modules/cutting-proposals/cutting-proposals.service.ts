@@ -918,7 +918,7 @@ export class CuttingProposalsService implements OnApplicationBootstrap {
       options.solverTimeLimitSecondsOverride = dto.solverTimeLimitSecondsOverride;
     }
     const wantedQty = parseWantedQuantities(dto.quantities, itemIds);
-    // Luồng mới 08/12/2026 (anh Nhân 15:33 + 16:04): QLSX tính KHÔNG theo xưởng, ưu tiên MC Tự động cho cả 2 xưởng. QLSX chọn MC Laser
+    // Luồng mới 08/12/2026 (Quản lý 15:33 + 16:04): QLSX tính KHÔNG theo xưởng, ưu tiên MC Tự động cho cả 2 xưởng. QLSX chọn MC Laser
     // (trường hợp đặc biệt; hoặc để mặc định mà máy mặc định có Laser) thì phần mềm hiểu là Xưởng Phú An - xưởng có máy Laser - và tính
     // luôn theo xưởng đó (trừ tồn kho Phôi Phú An). Lượt KHSX "chọn xưởng -> tính lại" (reworkForWorkshop) gửi kèm workshopId.
     if (dto.workshopId == null) {
@@ -1428,7 +1428,7 @@ export class CuttingProposalsService implements OnApplicationBootstrap {
   }
 
   /**
-   * Tính cắt nháp đợt 5 (anh Nhân 07/12/2026 câu 6; 08/12 câu 2 "đã duyệt" là QLSX duyệt): khách huỷ dòng đơn / đổi số bộ thì nháp CHƯA
+   * Tính cắt nháp đợt 5 (Quản lý 07/12/2026 câu 6; 08/12 câu 2 "đã duyệt" là QLSX duyệt): khách huỷ dòng đơn / đổi số bộ thì nháp CHƯA
    * tạo lệnh có dòng đó tự huỷ (kể cả lượt đang tính), thay vì bắt Sales nhờ QLSX xoá trước. Chỉ huỷ nháp không còn dùng được: dòng đã
    * huỷ, hoặc số bộ của dòng lệch phần đã tính (isQuantityStale - nháp làm ít hơn số bộ vẫn giữ khi dòng còn đủ phần đã tính).
    * Lệnh đã tạo nhưng Sếp chưa duyệt: Sales vẫn bị chặn như cũ; lệnh Sếp đã duyệt: Huỷ lệnh theo SKU rồi tạo lệnh mới.
@@ -1460,7 +1460,7 @@ export class CuttingProposalsService implements OnApplicationBootstrap {
   }
 
   /**
-   * Luồng mới 08/12/2026 (anh Nhân 16:04, câu 2b): phương án QLSX tính bằng MC Tự động chưa có xưởng; KHSX chọn xưởng thì phần mềm
+   * Luồng mới 08/12/2026 (Quản lý 16:04, câu 2b): phương án QLSX tính bằng MC Tự động chưa có xưởng; KHSX chọn xưởng thì phần mềm
    * TÍNH LẠI đúng tổ hợp đó (cùng SKU, cùng số bộ, cùng chế độ cắt) theo xưởng KHSX chọn - trừ đoạn tồn + cây lẻ của kho Phôi xưởng đó,
    * không để mua dư. Phương án cũ (chưa có xưởng) bị thay. Chỉ phương án đã có xưởng mới tạo lệnh được (ProductionInvoicesService).
    * Lượt mới ghi người bấm = KHSX (KHSX nhận tin khi tính xong).
@@ -1535,8 +1535,8 @@ export class CuttingProposalsService implements OnApplicationBootstrap {
   }
 
   /**
-   * Gói 1 (anh Nhân 08/12/2026, câu 2a): KHSX thấy phương án QLSX tính chưa ổn  /**
-   * Gói 1 (anh Nhân 08/12/2026, câu 2a): KHSX thấy phương án QLSX tính chưa ổn (hao cao, sai máy, sai chiều dài cây) thì bấm "Trả lại"
+   * Gói 1 (Quản lý 08/12/2026, câu 2a): KHSX thấy phương án QLSX tính chưa ổn  /**
+   * Gói 1 (Quản lý 08/12/2026, câu 2a): KHSX thấy phương án QLSX tính chưa ổn (hao cao, sai máy, sai chiều dài cây) thì bấm "Trả lại"
    * kèm lý do: nháp huỷ (SKU về danh sách chờ của QLSX), lý do ghi vào solverOptions.returnReason, QLSX đã tính nhận tin để tính lại.
    */
   async returnBatchSolve(id: string, reason: string, actorUserId: string): Promise<void> {
@@ -2039,7 +2039,7 @@ export class CuttingProposalsService implements OnApplicationBootstrap {
   }
 
   /**
-   * Tính cắt nháp đợt 4 (anh Nhân 07/12/2026): "1 SKU chỉ ở 1 nháp chờ duyệt". Dòng đơn đã tách (làm ít hơn số bộ) thì phần
+   * Tính cắt nháp đợt 4 (Quản lý 07/12/2026): "1 SKU chỉ ở 1 nháp chờ duyệt". Dòng đơn đã tách (làm ít hơn số bộ) thì phần
    * còn lại chỉ được tính / lên lệnh khi phần trước KHÔNG còn nằm ở lệnh chờ duyệt (đã duyệt, bị từ chối trả về, hoặc đã huỷ).
    * `ignoreInvoiceId`: lệnh đang tạo (các dòng vừa chuyển vào) - không tính là "phần khác".
    */
@@ -2228,7 +2228,7 @@ export class CuttingProposalsService implements OnApplicationBootstrap {
         data: { status: CuttingProposalStatus.SUPERSEDED },
       });
     }
-    // Nháp tính trước 08/12/2026 còn giữ đoạn từ lúc tính: gắn phần giữ đó sang PI. Tạo lệnh KHÔNG giữ thêm đoạn nào nữa (anh Nhân
+    // Nháp tính trước 08/12/2026 còn giữ đoạn từ lúc tính: gắn phần giữ đó sang PI. Tạo lệnh KHÔNG giữ thêm đoạn nào nữa (Quản lý
     // 08/12/2026 câu 1: giữ hết sắt MỘT lần lúc Sếp duyệt) - approve() -> allocateSegmentStockUse giữ phần còn thiếu.
     if (this.segmentStock && isSegmentStockEnabled()) {
       await this.segmentStock.attachProposalHolds(tx, cuttingProposalId, invoiceId);
@@ -2289,7 +2289,7 @@ export class CuttingProposalsService implements OnApplicationBootstrap {
         );
       }
     }
-    // Tính cắt nháp câu 4 (anh Nhân 07/12/2026): tồn đổi trong lúc chờ duyệt thì CHẶN duyệt. Trước đây thiếu cây lẻ chỉ lộ ra
+    // Tính cắt nháp câu 4 (Quản lý 07/12/2026): tồn đổi trong lúc chờ duyệt thì CHẶN duyệt. Trước đây thiếu cây lẻ chỉ lộ ra
     // trong approve() SAU khi lệnh đã APPROVED (finalizePreSolvedProposal chỉ báo Admin).
     await this.assertPreSolvedStockStillAvailable(cuttingProposalId, invoiceId);
     return {
@@ -2300,7 +2300,7 @@ export class CuttingProposalsService implements OnApplicationBootstrap {
   }
 
   /**
-   * Tính cắt nháp câu 4 (anh Nhân 07/12/2026: "tồn đổi trong lúc chờ duyệt: chặn duyệt, báo tính lại"). CHỈ ĐỌC, không khoá:
+   * Tính cắt nháp câu 4 (Quản lý 07/12/2026: "tồn đổi trong lúc chờ duyệt: chặn duyệt, báo tính lại"). CHỈ ĐỌC, không khoá:
    * cây lẻ (chiều dài khác chiều dài mua) và đoạn tồn mà phương án tính trước đã dùng còn đủ ở kho Phôi của xưởng làm lệnh không.
    * Cùng công thức với approve() (barsByStockLength + getAvailableQty; đoạn = đã giữ cho phương án + dư chưa ai giữ). Cây chiều
    * dài mua không chặn - thiếu thì approve() mua thêm. Gọi khi QLSX gửi Sếp (truyền xưởng QLSX chọn) và trước khi Sếp duyệt.
@@ -4824,7 +4824,7 @@ export class CuttingProposalsService implements OnApplicationBootstrap {
         }
       }
       // Chế độ 2 máy: đoạn phải DẬP lỗ oval (định mức có bước DAP) của chính lượt này -> kiểu cắt có đoạn đó đi MC Laser nguyên
-      // kiểu (Nhân 01/12 câu 2a). Đục lỗ (bước khoan) không tính.
+      // kiểu (Quản lý 01/12 câu 2a). Đục lỗ (bước khoan) không tính.
       const laserSizesByMaterialBody: Record<string, number[]> = {};
       if (splitMode && job.stockDemand && job.stockDemand.entries.length > 0) {
         const info = await loadSegmentProcessInfo(
@@ -6236,7 +6236,7 @@ export class CuttingProposalsService implements OnApplicationBootstrap {
     ]);
     const use: SegmentStockUse[] = [];
     const usedBySpec = new Map<string, number>();
-    // Tính cắt nháp (anh Nhân 08/12/2026, câu 1): lượt tính TRƯỚC khi có lệnh KHÔNG giữ đoạn dư nữa (trước đây giữ ngay lúc tính -
+    // Tính cắt nháp (Quản lý 08/12/2026, câu 1): lượt tính TRƯỚC khi có lệnh KHÔNG giữ đoạn dư nữa (trước đây giữ ngay lúc tính -
     // nghiệp vụ 26/11 câu 4). Chỉ đọc số dư để trừ vào phương án; đoạn được giữ MỘT lần lúc Sếp duyệt (allocateSegmentStockUse). Hai
     // nháp cùng thấy một số dư: nháp nào Sếp duyệt trước lấy, nháp sau bị chặn gửi Sếp / duyệt (assertPreSolvedStockStillAvailable).
     for (const [k, n] of [...need.entries()].sort(([a], [b]) => a.localeCompare(b))) {
@@ -6315,7 +6315,7 @@ export class CuttingProposalsService implements OnApplicationBootstrap {
     const kept: SegmentStockUse[] = [];
     let short = 0;
     // Nháp tính trước 08/12/2026 đã giữ đoạn ngay lúc tính (gắn sang PI khi tạo lệnh) - chỉ giữ thêm phần còn thiếu. Nháp từ 08/12
-    // không giữ gì lúc tính (anh Nhân câu 1) nên ở đây giữ toàn bộ.
+    // không giữ gì lúc tính (Quản lý câu 1) nên ở đây giữ toàn bộ.
     const heldLogs = await tx.segmentReservationLog.findMany({
       where: {
         refType: CUTTING_PROPOSAL_SEGMENT_REF,
@@ -6674,7 +6674,7 @@ export class CuttingProposalsService implements OnApplicationBootstrap {
     chosen: SolverMachine | 'laser_tu_dong' | null | undefined,
   ): MachineSolverParams {
     const machine = chosen ?? config.solverMachine ?? SolverMachine.laser;
-    // Chế độ 2 máy (Nhân 01/12 câu 7a): mọi kiểu cắt tính theo lưỡi / tề đầu MC Tự động, kèm tham số bó để
+    // Chế độ 2 máy (Quản lý 01/12 câu 7a): mọi kiểu cắt tính theo lưỡi / tề đầu MC Tự động, kèm tham số bó để
     // bộ giải chia kiểu cắt sang bó / cắt tay / Laser sau khi giải.
     if (machine === SolverMachine.tu_dong || machine === 'laser_tu_dong') {
       return {

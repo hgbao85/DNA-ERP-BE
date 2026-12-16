@@ -13,7 +13,7 @@ import {
 } from 'class-validator';
 import { SolverOverrideDto } from '../../production-invoices/dto/solver-override.dto';
 
-/** Tính cắt nháp đợt 4 (07/12/2026, anh Nhân câu 3 "cho chọn ít hơn số bộ"): số bộ muốn làm đợt này của 1 SKU. */
+/** Tính cắt nháp đợt 4 (07/12/2026, quản lý câu 3 "cho chọn ít hơn số bộ"): số bộ muốn làm đợt này của 1 SKU. */
 export class CuttingBatchItemQuantityDto {
   @ApiProperty({
     description: 'ProductionInvoiceItem.id - phải nằm trong productionInvoiceItemIds',

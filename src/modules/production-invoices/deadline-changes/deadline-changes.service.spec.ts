@@ -324,7 +324,7 @@ describe('DeadlineChangesService', () => {
     });
   });
 
-  describe('file Kế hoạch SX (planFile - Nhân trả lời 09/12, Câu 5 + 9)', () => {
+  describe('file Kế hoạch SX (planFile - Quản lý trả lời 09/12, Câu 5 + 9)', () => {
     const late = { itemId: '21', newValues: { 'stage.PACKAGING': '2026-12-03' } };
 
     it('đóng gói sau hạn giao: đường thường → ERROR; planFile → APPLY kèm cảnh báo "Trễ hạn X ngày"', async () => {

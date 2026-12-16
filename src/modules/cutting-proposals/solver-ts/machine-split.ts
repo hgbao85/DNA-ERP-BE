@@ -1,5 +1,5 @@
 /**
- * Chia việc MC Laser / MC Tự động SAU khi giải (01/12/2026, Nhân chốt ý 3 tối 30/11 + 10 câu trả lời 01/12).
+ * Chia việc MC Laser / MC Tự động SAU khi giải (01/12/2026, quản lý chốt ý 3 tối 30/11 + 10 câu trả lời 01/12).
  *
  * Chế độ máy 'laser_tu_dong' (xưởng có đủ 2 máy - Phú An): bộ giải tính như MC Laser (cắt từng cây, theo
  * lưỡi / tề đầu MC Tự động - câu 7a) ra các kiểu cắt và số cây mỗi kiểu, rồi hàm này chia từng kiểu:

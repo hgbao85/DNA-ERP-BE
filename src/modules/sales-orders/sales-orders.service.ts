@@ -640,7 +640,7 @@ export class SalesOrdersService {
    * Huỷ lệnh câu 2 (nghiệp vụ 24/11/2026): khách huỷ hẳn thì Sales tự huỷ dòng đơn (huỷ lệnh SX chỉ huỷ phần sản xuất, đơn bán
    * vẫn sinh dòng SKU mới). Chỉ huỷ được khi: chưa xuất bộ nào, không còn lệnh sản xuất sống (có thì KHSX đề nghị huỷ lệnh
    * trước, Sếp duyệt), không nằm trong booking chưa huỷ. Dòng SKU chưa gom của dòng này gắn cancelledAt để KHSX hết thấy ở Gom
-   * đợt cắt. Tính cắt nháp đợt 5 (anh Nhân 07/12/2026 câu 6): dòng đang nằm trong nháp chưa tạo lệnh thì nháp tự huỷ (trước đây
+   * đợt cắt. Tính cắt nháp đợt 5 (Quản lý 07/12/2026 câu 6): dòng đang nằm trong nháp chưa tạo lệnh thì nháp tự huỷ (trước đây
    * chặn, bắt KHSX bỏ lượt tính trước).
    */
   async cancelItem(
@@ -864,7 +864,7 @@ export class SalesOrdersService {
           `Dòng ${item.mfgProduct.factoryCode} vừa được KHSX gom vào lệnh sản xuất - không thể sửa số lượng nữa`,
         );
       }
-      // Tính cắt nháp đợt 5 (anh Nhân 07/12/2026 câu 6): nháp chưa tạo lệnh không còn khớp số mới thì tự huỷ.
+      // Tính cắt nháp đợt 5 (Quản lý 07/12/2026 câu 6): nháp chưa tạo lệnh không còn khớp số mới thì tự huỷ.
       if (this.cuttingProposals) {
         cancelledDrafts.push(
           ...(await this.cuttingProposals.cancelStaleDraftsForSalesInTx(

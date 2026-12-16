@@ -85,7 +85,7 @@ export class WorkshopWarehouseResolver {
 
   /**
    * Xưởng CẤP vật tư (mua, nhận, giữ chỗ, tồn cho bộ giải) của 1 xưởng: Phú Tài -> Phú An; xưởng thường -> chính nó. Câu 2a + 8a anh
-   * Nhân 14/12/2026: sắt / que hàn của lệnh Phú Tài về kho Phú An; sắt sang Phú Tài bằng phiếu chuyển kho của lệnh, que hàn xuất thẳng.
+   * Quản lý 14/12/2026: sắt / que hàn của lệnh Phú Tài về kho Phú An; sắt sang Phú Tài bằng phiếu chuyển kho của lệnh, que hàn xuất thẳng.
    */
   async supplyWorkshopIdOf(workshopId: bigint | null): Promise<bigint | null> {
     if (workshopId == null) return null;

@@ -312,7 +312,7 @@ export class BookingLoadService {
     const loc = await resolveLocationByToken(this.prisma, dto.locationToken, {
       warehouseId: wh.id,
     });
-    // Lượt 6 (Nhân chốt 30/11/2026 câu 15): ô gợi ý chỉ là gợi ý - quét ô khác cũng được, miễn ô có hàng đúng SKU + lệnh/PO của
+    // Lượt 6 (Quản lý chốt 30/11/2026 câu 15): ô gợi ý chỉ là gợi ý - quét ô khác cũng được, miễn ô có hàng đúng SKU + lệnh/PO của
     // dòng booking (takeLocationStock khớp đúng bộ ba, sai thì 409). expectedLocationId FE cũ còn gửi thì bỏ qua.
     const items = await loadItems(this.prisma, [line.productionInvoiceItemId]);
     const item = items.get(line.productionInvoiceItemId.toString())!;

@@ -1,5 +1,5 @@
 /**
- * File Kế hoạch SX của KHSX (Nhân trả lời 9 câu ngày 09/12/2026, "cách A"): phần mềm đọc thẳng file Kế hoạch SX Nhân ký (FE đọc file, gửi
+ * File Kế hoạch SX của KHSX (Quản lý trả lời 9 câu ngày 09/12/2026, "cách A"): phần mềm đọc thẳng file Kế hoạch SX quản lý ký (FE đọc file, gửi
  * lưới chữ - xem `PlanFileInput`), tìm lệnh theo số LSX, CHỈ đổi ngày mốc; xưởng / số bộ / màu / PO / hạn giao lệch thì chỉ báo (Câu 4).
  * Kiểm luật + ghi dùng lại lõi `DeadlineChangesPort` với `planFile: true`: trễ hạn giao chỉ cảnh báo (Câu 5), dòng đã duyệt đổi thẳng
  * không chờ Sếp (Câu 9), lệnh đã bắt đầu sản xuất / đang chờ Sếp duyệt lại vẫn bị bỏ qua kèm lý do (Câu 8, 1.3).

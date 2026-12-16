@@ -21,10 +21,10 @@
 export const ORDER_VIOLATION_BLOCKS = true;
 
 /**
- * File Kế hoạch SX của KHSX (Nhân trả lời 9 câu ngày 09/12/2026, file `docs/cau-hoi-tai-file-ke-hoach-sx-2026-12-09.docx` ở repo FE).
+ * File Kế hoạch SX của KHSX (Quản lý trả lời 9 câu ngày 09/12/2026, file `docs/cau-hoi-tai-file-ke-hoach-sx-2026-12-09.docx` ở repo FE).
  * CHỈ áp cho đường tải file Kế hoạch SX (`planFile`), form "Sửa thời hạn" và file Excel do phần mềm xuất giữ luật 06/11:
  *  Câu 5 = b: mốc sản xuất sau hạn giao KHÔNG chặn dòng, chỉ cảnh báo "Trễ hạn X ngày" (các cặp mốc khác ngược thứ tự vẫn chặn).
- *  Câu 9 = b: file Nhân đã ký coi như đã duyệt - dòng Sếp đã duyệt cũng đổi thẳng, không gom lô chờ Sếp duyệt lại; Sếp nhận thông báo
+ *  Câu 9 = b: file quản lý đã ký coi như đã duyệt - dòng Sếp đã duyệt cũng đổi thẳng, không gom lô chờ Sếp duyệt lại; Sếp nhận thông báo
  *        PLAN_FILE_APPLIED (kèm danh sách lệnh trễ hạn).
  * Hai câu này đổi luật Sếp chốt 06/11 - Sếp đã đồng ý ngày 09/12/2026. Muốn quay về luật cũ thì tắt 2 công tắc dưới.
  */
@@ -202,7 +202,7 @@ export interface DeadlineImportPreview {
 
 /**
  * Nội dung file Kế hoạch SX do FE đọc (thư viện xlsx) rồi gửi lên: mỗi sheet là lưới chữ theo dòng (dòng 1 của file = `rows[0]`). FE đổi ô
- * kiểu ngày của Excel thành chữ `dd/mm/yyyy`. Lý do FE đọc: exceljs ở BE không mở được file Nhân gửi (ảnh chữ ký ghi không có tiền tố `xdr:`).
+ * kiểu ngày của Excel thành chữ `dd/mm/yyyy`. Lý do FE đọc: exceljs ở BE không mở được file quản lý gửi (ảnh chữ ký ghi không có tiền tố `xdr:`).
  */
 export interface PlanFileInput {
   fileName: string;

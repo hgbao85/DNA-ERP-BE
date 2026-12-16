@@ -636,7 +636,7 @@ export class SteelIssuesService {
   /**
    * Phần ghi TRONG transaction (caller mở transaction) - không gửi thông báo, xem afterCreate().
    *
-   * `receivedOnIssue` (07/12/2026, anh Nhân chốt "gộp xuất sắt và nhận sắt"): xuất theo phiếu XK đã bắt buộc ảnh phiếu có chữ ký
+   * `receivedOnIssue` (07/12/2026, quản lý chốt "gộp xuất sắt và nhận sắt"): xuất theo phiếu XK đã bắt buộc ảnh phiếu có chữ ký
    * người nhận, ai ký người đó chịu khi thiếu - nên đợt sắt ghi luôn ĐÃ NHẬN đủ số cây, tổ Phôi cắt được ngay, không còn bước quét
    * "Khu nhận sắt". receivedById để trống (người nhận là người ký trên ảnh phiếu, không phải tài khoản trong hệ thống). Đợt xuất cũ
    * còn ISSUED vẫn nhận bằng receive() như trước.

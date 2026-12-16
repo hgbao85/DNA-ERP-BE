@@ -62,7 +62,7 @@ const PERSON = { select: { firstName: true, lastName: true, username: true } } a
 const asc = (a: bigint, b: bigint) => (a < b ? -1 : a > b ? 1 : 0);
 
 /**
- * Đếm đầu kỳ kho Thành phẩm + hàng "chưa rõ PO" (lượt 6c, 02/12/2026 - Nhân 30/11 C17a, câu 10b; 02/12 câu 1-5). Công tắc chung
+ * Đếm đầu kỳ kho Thành phẩm + hàng "chưa rõ PO" (lượt 6c, 02/12/2026 - Quản lý 30/11 C17a, câu 10b; 02/12 câu 1-5). Công tắc chung
  * VI_TRI_KHO_ENABLED.
  *  - Thủ kho đếm (ô, SKU, số bộ): biết lệnh -> vào thẳng tồn ô (phần vượt số "đã đóng gói chưa cất ô" ghi "đóng gói đầu kỳ");
  *    không biết -> "chưa rõ PO" (FgUnassignedStock), báo Sales ngay (câu 4a). Nhập nhiều lần, "Chốt đầu kỳ" thì khoá kho.
@@ -368,7 +368,7 @@ export class FgOpeningService {
     const hereQty = new Map(
       stillHere.map((s) => [`${s.locationId}:${s.productionInvoiceItemId}`, s.qty]),
     );
-    // Góp ý Nhân 03/12: 2 lệnh cùng 1 PO (GG-11, GG-12 cùng US142) nhìn như nhau nếu chỉ ghi PO - kèm số lệnh.
+    // Góp ý quản lý 03/12: 2 lệnh cùng 1 PO (GG-11, GG-12 cùng US142) nhìn như nhau nếu chỉ ghi PO - kèm số lệnh.
     const items = await loadItems(
       this.prisma,
       recent.map((a) => a.productionInvoiceItemId),

@@ -284,7 +284,7 @@ export class ProductionInvoicesController {
   }
 
   /** Phần A: KHSX bấm "Đã kiểm" phương án cắt sau khi lệnh đổi xưởng - tắt cờ, không tự tính lại. 08/12/2026: gói 1 từng chuyển
-   *  việc này sang QLSX xưởng mới, anh Bảo chốt giữ cho KHSX như cũ. */
+   *  việc này sang QLSX xưởng mới, IT chốt giữ cho KHSX như cũ. */
   @Post(':id/cutting-recheck/confirm')
   @RequirePermissions(UPDATE)
   @RequireRole(BUSINESS_ROLES.PRODUCTION_PLANNER, DEFAULT_ROLES.ADMIN)

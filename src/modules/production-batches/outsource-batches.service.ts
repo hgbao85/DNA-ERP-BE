@@ -49,7 +49,7 @@ const HISTORY_LIMIT = 20;
 const PRODUCTION_WAREHOUSE_CODE = 'PRODUCTION';
 
 /**
- * Xưởng gia công ngoài - Phú Tài (14/12/2026, anh Nhân trả lời 10 câu file cau-hoi-nhan-phu-tai-2026-12-14.docx):
+ * Xưởng gia công ngoài - Phú Tài (14/12/2026, quản lý trả lời 10 câu file cau-hoi-nhan-phu-tai-2026-12-14.docx):
  *  - 4b: Phú Tài CHỈ nhập số khung hàn xong theo từng lệnh (không công nhân / máy / báo cắt trên phần mềm). Tài khoản Phú Tài =
  *    thủ kho (WAREHOUSE_STAFF) có kho đang làm là 1 kho của xưởng gia công ngoài (Kho Hàn / Phôi Phú Tài) - chỉ thấy lệnh xưởng đó.
  *  - 5a: KHÔNG qua KCS Phôi; mỗi lần nhập là 1 lô gửi KCS ngay (AWAITING_QC) - KCS của mình chấm 1 lần khi khung về (lô Hàn của

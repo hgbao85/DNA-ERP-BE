@@ -82,7 +82,7 @@ export async function loadAssemblyProgress(
 }
 
 /**
- * Hàng gỗ/sofa (12/12/2026, Nhân câu 6a): chuyền kiểm mỗi mảnh không vượt số bộ thủ kho đã báo LẮP XONG × số mảnh / bộ. Áp cho
+ * Hàng gỗ/sofa (12/12/2026, quản lý câu 6a): chuyền kiểm mỗi mảnh không vượt số bộ thủ kho đã báo LẮP XONG × số mảnh / bộ. Áp cho
  * MỌI mảnh (gỗ lẫn sắt) của SKU có mảnh gỗ. SKU không có mảnh gỗ: không chặn (Infinity).
  */
 export function assemblyReadyCap(

@@ -47,7 +47,7 @@ export interface SegmentTargetsResult {
 const nonNeg = (n: number): number => (Number.isFinite(n) && n > 0 ? n : 0);
 
 /**
- * Thứ tự ưu tiên công đoạn khi 2 mã cùng số công đoạn tranh đoạn đã cắt (anh Nhân 07/12/2026: "xem cây sắt đó có công đoạn gia công
+ * Thứ tự ưu tiên công đoạn khi 2 mã cùng số công đoạn tranh đoạn đã cắt (Quản lý 07/12/2026: "xem cây sắt đó có công đoạn gia công
  * nào, thứ tự ưu tiên Khoan → Dập → Uốn"). Khoan = DUC_LO. Công đoạn khác xếp sau, theo thứ tự PROCESS_STEPS.
  */
 const STEP_PRIORITY: readonly SegmentSubStep[] = ['DUC_LO', 'DAP', 'UON'];

@@ -5,7 +5,7 @@ import {
   loadWoodRevisionIds,
 } from './assembly-progress.util';
 
-/** Hàng gỗ/sofa (12/12/2026, Nhân câu 6a): chuyền kiểm mỗi mảnh ≤ số bộ lắp xong × số mảnh / bộ. */
+/** Hàng gỗ/sofa (12/12/2026, quản lý câu 6a): chuyền kiểm mỗi mảnh ≤ số bộ lắp xong × số mảnh / bộ. */
 describe('assembly-progress.util', () => {
   it('SKU không có mảnh gỗ: không chặn', () => {
     expect(capReadyByAssembly(50, assemblyReadyCap(false, 0, 4))).toBe(50);

@@ -776,7 +776,7 @@ export class IssueSlipsService {
             continue;
           }
           if (p.kind === 'STEEL') {
-            // 07/12/2026 (anh Nhân chốt gộp xuất + nhận sắt): phiếu đã có ảnh chữ ký người nhận -> sắt ghi nhận luôn, Phôi cắt ngay.
+            // 07/12/2026 (Quản lý chốt gộp xuất + nhận sắt): phiếu đã có ảnh chữ ký người nhận -> sắt ghi nhận luôn, Phôi cắt ngay.
             const issue = await this.steelIssues.createInTx(tx, p.prepared, userId, key, {
               receivedOnIssue: true,
             });

@@ -31,7 +31,7 @@ export const PIECE_TRANSFER_LEAVES_FRAME = {
 /** Phiếu chuyển mảnh vào kho Sơn (chặng Hàn Phước An -> Sơn Phú An). */
 export const PIECE_TRANSFER_TO_PAINT = { toWarehouse: { kind: 'SON' as const } } as const;
 
-/** Mã xưởng trong số phiếu (anh/IT chốt 09/11/2026): Phú An = PA, Phước An = PHA; Phú Tài = PT (anh Nhân đồng ý 14/12/2026). */
+/** Mã xưởng trong số phiếu (anh/IT chốt 09/11/2026): Phú An = PA, Phước An = PHA; Phú Tài = PT (Quản lý đồng ý 14/12/2026). */
 const WORKSHOP_SHORT: Record<string, string> = { PHU_AN: 'PA', PHUOC_AN: 'PHA', PHU_TAI: 'PT' };
 const KIND_SHORT: Record<string, string> = {
   PHOI: 'PHOI',

@@ -3231,8 +3231,8 @@ describe('SteelIssuesService', () => {
     });
   });
 
-  // 2026-09-07 lần 2: viết lại hoàn toàn, đổi scope từ cutBundleId sang PI + vật tư (Sếp Trương
-  // Văn nghiệp vụ - công đoạn phụ làm SONG SONG, không cần biết đúng đợt cắt nào). catDone giờ tính
+  // 2026-09-07 lần 2: viết lại hoàn toàn, đổi scope từ cutBundleId sang PI + vật tư (quản lý,
+  // nghiệp vụ - công đoạn phụ làm SONG SONG, không cần biết đúng đợt cắt nào). catDone giờ tính
   // TỔNG cả PI (Σ mọi CutBundle của vật tư này), không còn giới hạn 1 đợt cắt cụ thể.
   describe('recordStepBatch (viết lại theo PI + vật tư, 2026-09-07 lần 2)', () => {
     const dto = {

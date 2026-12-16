@@ -1,5 +1,5 @@
 /**
- * Hạn chót chung cho MỌI bước giải của 1 loại sắt (01/12/2026, Nhân báo 30/11: #129 đặt 20 s/loại mà chạy hơn 4 phút chưa dừng,
+ * Hạn chót chung cho MỌI bước giải của 1 loại sắt (01/12/2026, quản lý báo 30/11: #129 đặt 20 s/loại mà chạy hơn 4 phút chưa dừng,
  * #128 tủ I64 chạy 16 phút không ra). Trước đây `time_limit_seconds` chỉ áp cho TỪNG lần giải HiGHS - một loại sắt còn giải lại
  * ×3, ×6 khi hết giờ, dò nhiều chiều dài, liệt kê kiểu cắt 2 lần, LP sinh cột tới 20 vòng × 30 s, giải phụ để viết lý do... nên
  * tổng thời gian không có trần. Nay optimizeOneMaterial đặt 1 hạn chót cho cả loại sắt; mọi chỗ gọi HiGHS / liệt kê kiểu cắt đọc

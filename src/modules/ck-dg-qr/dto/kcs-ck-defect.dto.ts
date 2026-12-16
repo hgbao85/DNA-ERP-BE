@@ -17,7 +17,7 @@ import { TransferCheckDefectHandling } from '../../../generated/prisma/client';
 const URL_OPTS = { protocols: ['https', 'http'], require_protocol: true };
 
 /**
- * Gói 1 đổi cách làm (anh Nhân 08/12/2026): KCS chuyền kiểm ghi mảnh lỗi ở màn riêng. Số lỗi = frameQty + weaveQty + bothQty
+ * Gói 1 đổi cách làm (Quản lý 08/12/2026): KCS chuyền kiểm ghi mảnh lỗi ở màn riêng. Số lỗi = frameQty + weaveQty + bothQty
  * (mảnh không đan chỉ có lỗi khung). Bắt buộc nguyên nhân + ≥1 ảnh.
  */
 export class RecordKcsCkDefectDto {
