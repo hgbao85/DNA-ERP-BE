@@ -14,8 +14,9 @@ export const FLOOR_WORKER_STAGES = ['PHOI', 'HAN', 'SON'] as const;
 export type FloorWorkerStage = (typeof FLOOR_WORKER_STAGES)[number];
 
 /**
- * Tổ của TÀI KHOẢN công nhân (24/11/2026, CK_DG_QR): 3 tổ trên + Chuyền kiểm, Đóng gói, KCS chuyền kiểm. 3 tổ mới chỉ tạo / đổi được
- * khi bật CK_DG_QR_ENABLED (kiểm ở FloorAdminService). FLOOR_WORKER_STAGES giữ nguyên cho mọi chỗ khác (tiến độ, thống kê, KCS).
+ * Tổ của TÀI KHOẢN công nhân (24/11/2026, CK_DG_QR): 3 tổ trên + Chuyền kiểm, Đóng gói, KCS chuyền kiểm. Từ 09/12 (CK / ĐG) và
+ * 16/12 (KCS chuyền kiểm) tạo / đổi được KHÔNG cần công tắc CK_DG_QR_ENABLED (FloorAdminService; CK / ĐG bắt kho thành phẩm).
+ * FLOOR_WORKER_STAGES giữ nguyên cho mọi chỗ khác (tiến độ, thống kê, KCS).
  */
 export const FLOOR_ACCOUNT_STAGES = [
   ...FLOOR_WORKER_STAGES,

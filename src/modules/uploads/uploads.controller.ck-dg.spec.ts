@@ -3,7 +3,7 @@ import type { AuthenticatedUser } from '../../common/interfaces/jwt-payload.inte
 import type { CloudinaryService } from './cloudinary.service';
 import { UploadsController } from './uploads.controller';
 
-/** CK_DG_QR (24/11/2026): công nhân chuyền kiểm / KCS chuyền kiểm (tài khoản PIN) chụp ảnh lỗi - chỉ khi bật công tắc. */
+/** CK_DG_QR (24/11/2026): công nhân chuyền kiểm / KCS chuyền kiểm (tài khoản PIN) chụp ảnh lỗi - CHUYEN_KIEM chỉ khi bật công tắc, KCS_CHUYEN_KIEM luôn được. */
 describe('UploadsController - ảnh lỗi chuyền kiểm (CK_DG_QR)', () => {
   const prev = process.env.CK_DG_QR_ENABLED;
   afterEach(() => {
@@ -26,6 +26,13 @@ describe('UploadsController - ảnh lỗi chuyền kiểm (CK_DG_QR)', () => {
     await expect(controller.uploadImage(undefined, worker('CHUYEN_KIEM'))).rejects.toBeInstanceOf(
       ForbiddenException,
     );
+  });
+
+  it('tắt công tắc: KCS chuyền kiểm vẫn qua bước chặn (thiếu file -> 400)', async () => {
+    delete process.env.CK_DG_QR_ENABLED;
+    await expect(
+      controller.uploadImage(undefined, worker('KCS_CHUYEN_KIEM')),
+    ).rejects.toBeInstanceOf(BadRequestException);
   });
 
   it('bật công tắc: chuyền kiểm / KCS chuyền kiểm qua bước chặn (thiếu file -> 400); tổ khác vẫn 403', async () => {

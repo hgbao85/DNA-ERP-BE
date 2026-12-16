@@ -174,7 +174,7 @@ describe('WorkQueueService', () => {
       where: { group: 'DAY_SON', status: null },
     });
     expect(prisma.productionInvoiceItem.count).toHaveBeenCalledWith({
-      where: { prodApprovalStatus: 'REJECTED' },
+      where: { prodApprovalStatus: 'REJECTED', productionInvoiceId: { not: null } },
     });
   });
 

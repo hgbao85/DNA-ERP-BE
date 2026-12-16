@@ -16,10 +16,12 @@ import {
   P1World,
   World,
   createHarness,
+  ensureRoleRow,
   expectNoServerFault,
   lockSql,
   msg,
   oneWinner,
+  purgeRoleRows,
   raceWith,
 } from './p1-kcs.fixture';
 
@@ -288,17 +290,31 @@ describe('Chuyền kiểm + Đóng gói QR (integration, real Postgres)', () => 
       ),
     ).toMatch(/CK_DG_QR_ENABLED/);
     // 09/12/2026 (CK / ĐG ghi tên): tạo công nhân Chuyền kiểm / Đóng gói KHÔNG cần công tắc quét nữa - nhưng bắt chọn kho thành phẩm;
-    // tổ KCS chuyền kiểm (đợt sau) vẫn chỉ khi bật CK_DG_QR_ENABLED.
-    const mkWorker = (stage: 'CHUYEN_KIEM' | 'KCS_CHUYEN_KIEM') =>
+    // tổ KCS chuyền kiểm tạo được kể cả khi tắt công tắc (không gắn kho thành phẩm).
+    const mkWorker = (
+      stage: 'CHUYEN_KIEM' | 'KCS_CHUYEN_KIEM',
+      username = w.code('ckx').toLowerCase(),
+    ) =>
       floorAdmin.createWorker({
-        username: w.code('ckx').toLowerCase(),
+        username,
         firstName: 'A',
         lastName: 'B',
         stage,
         password: `Mk-${crypto.randomUUID()}`,
       });
     expect(msg(await err(mkWorker('CHUYEN_KIEM')))).toMatch(/Chọn kho thành phẩm/);
-    expect(msg(await err(mkWorker('KCS_CHUYEN_KIEM')))).toMatch(/CK_DG_QR_ENABLED/);
+    // Tạo công nhân cần vai FLOOR_WORKER (DB thử không chắc đã seed): dựng tạm, xong xoá cứng cả user lẫn vai do test tạo.
+    // Tên đăng nhập lấy MỘT lần (w.code tăng số mỗi lần gọi) để phần xoá trúng đúng tài khoản vừa tạo.
+    const uname = w.code('ckx').toLowerCase();
+    const floorRole = await ensureRoleRow(h.prisma, 'FLOOR_WORKER');
+    try {
+      expect(await err(mkWorker('KCS_CHUYEN_KIEM', uname))).toBeNull();
+    } finally {
+      await h.prisma
+        .$executeRaw`DELETE FROM "user_roles" WHERE "userId" IN (SELECT "id" FROM "users" WHERE "username" = ${uname})`;
+      await h.prisma.$executeRaw`DELETE FROM "users" WHERE "username" = ${uname}`;
+      await purgeRoleRows(h.prisma, floorRole.created ? [floorRole.id] : []);
+    }
     // Bật công tắc: từ 09/12/2026 kho thành phẩm vẫn nhập tay được (không còn câu "không nhập tay đóng gói"); chỉ còn trần theo số
     // bộ đã qua KCS chuyền kiểm (ở đây 0 bộ) - câu chặn là câu trần, không phải câu khoá nhập tay.
     setFlag(true);

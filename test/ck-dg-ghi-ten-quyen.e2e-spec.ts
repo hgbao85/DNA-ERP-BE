@@ -214,7 +214,7 @@ describe('CK / ĐG ghi tên: Phần I - quyền, hợp đồng, kho bật / tắ
       ...over,
     });
 
-    it('AC4: QLSX tạo CK + ĐG gắn kho TP khi quét tắt -> 201, danh sách có mã + tên kho; thiếu kho / kho Phôi / kho ảo / KCS chuyền kiểm -> 400', async () => {
+    it('AC4: QLSX tạo CK + ĐG gắn kho TP khi quét tắt -> 201, danh sách có mã + tên kho; thiếu kho / kho Phôi / kho ảo -> 400; KCS chuyền kiểm -> 201', async () => {
       for (const stage of ['CHUYEN_KIEM', 'DONG_GOI']) {
         const body = newWorker({ stage });
         const res = await c.call('qlsx', 'post', '/floor/workers', body);
@@ -254,8 +254,12 @@ describe('CK / ĐG ghi tên: Phần I - quyền, hợp đồng, kho bật / tắ
         '/floor/workers',
         newWorker({ stage: 'KCS_CHUYEN_KIEM' }),
       );
-      expect(kcs.status).toBe(400);
-      expect(messageOf(kcs)).toContain('CK_DG_QR_ENABLED');
+      // Luật mới (16/12): tổ KCS chuyền kiểm tạo được kể cả khi tắt công tắc, KHÔNG gắn kho thành phẩm (bỏ qua fgWarehouseCode
+      // gửi kèm), kho về phoi-son-han như công nhân xưởng.
+      ok(kcs, 201);
+      const kcsW = dataOf<{ id: string; fgWarehouseCode: string | null }>(kcs);
+      c.trackUser(kcsW.id);
+      expect(kcsW.fgWarehouseCode).toBeNull();
     });
 
     it('AC5: đổi kho -> đăng xuất; sang Phôi -> kho về phoi-son-han; chỉ đổi tên giữ kho + phiên; form Admin không ghi đè kho', async () => {

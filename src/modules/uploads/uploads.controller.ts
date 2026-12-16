@@ -19,16 +19,16 @@ import { contentMatchesDeclaredType } from './file-signature.util';
 /**
  * B5 (17/11): tài khoản CHỈ là công nhân xưởng (đăng nhập PIN ở máy quét QR) không có màn nào upload - chặn để tài khoản
  * dùng chung trên xưởng không đẩy được file lên kho lưu trữ. Mọi vai trò nghiệp vụ khác giữ nguyên (KCS, kho, mua hàng,
- * Sales, định mức, KHSX, Admin... đều có màn upload).
+ * Sales, định mức, KHSX, Admin... đều có màn upload). Ngoại lệ:
+ * - KCS chuyền kiểm ghi mảnh lỗi (bắt buộc ≥ 1 ảnh, màn dùng cả khi công tắc CK_DG_QR_ENABLED tắt - sửa 16/12/2026) -> luôn tải
+ *   được ẢNH; tài liệu (PDF / Excel) chỉ khi bật công tắc như trước (màn KCS không dùng tài liệu).
+ * - Công nhân chuyền kiểm chụp ảnh lỗi bằng điện thoại (C1, 24/11/2026) -> chỉ khi bật công tắc.
  */
-/** CK_DG_QR (24/11/2026): công nhân chuyền kiểm / KCS chuyền kiểm chụp ảnh lỗi bằng điện thoại (C1) - chỉ khi bật công tắc. */
-const PHOTO_FLOOR_MFG_ROLES: readonly string[] = ['CHUYEN_KIEM', 'KCS_CHUYEN_KIEM'];
-
-function assertMayUpload(user: AuthenticatedUser | undefined): void {
+function assertMayUpload(user: AuthenticatedUser | undefined, kind: 'image' | 'document'): void {
   const roles = user?.roles ?? [];
-  if (isCkDgQrEnabled() && user?.mfgRole != null && PHOTO_FLOOR_MFG_ROLES.includes(user.mfgRole)) {
-    return;
-  }
+  const scanOn = isCkDgQrEnabled();
+  if (user?.mfgRole === 'KCS_CHUYEN_KIEM' && (kind === 'image' || scanOn)) return;
+  if (scanOn && user?.mfgRole === 'CHUYEN_KIEM') return;
   if (roles.length > 0 && roles.every((r) => r === BUSINESS_ROLES.FLOOR_WORKER)) {
     throw new ForbiddenException('Tài khoản công nhân xưởng không tải file lên được');
   }
@@ -69,7 +69,7 @@ export class UploadsController {
     @UploadedFile() file?: Express.Multer.File,
     @CurrentUser() user?: AuthenticatedUser,
   ): Promise<{ imageUrl: string }> {
-    assertMayUpload(user);
+    assertMayUpload(user, 'image');
     if (!file) {
       throw new BadRequestException('Thiếu file ảnh (field "file")');
     }
@@ -103,7 +103,7 @@ export class UploadsController {
     @UploadedFile() file?: Express.Multer.File,
     @CurrentUser() user?: AuthenticatedUser,
   ): Promise<{ fileUrl: string }> {
-    assertMayUpload(user);
+    assertMayUpload(user, 'document');
     if (!file) {
       throw new BadRequestException('Thiếu file (field "file")');
     }

@@ -114,10 +114,10 @@ describe('FloorAdminService - công nhân chuyền kiểm / đóng gói gắn kh
     expect(prisma.user.create).not.toHaveBeenCalled();
   });
 
-  it('KCS chuyền kiểm vẫn bị chặn khi công tắc quét tắt', async () => {
-    await expect(service.createWorker({ ...base, stage: 'KCS_CHUYEN_KIEM' })).rejects.toThrow(
-      /chưa bật/,
-    );
+  it('KCS chuyền kiểm tạo được kể cả khi công tắc quét tắt', async () => {
+    await expect(
+      service.createWorker({ ...base, stage: 'KCS_CHUYEN_KIEM' }),
+    ).resolves.toBeDefined();
   });
 
   it('Phôi / Hàn / Sơn: giữ kho phoi-son-han, không trả kho thành phẩm', async () => {

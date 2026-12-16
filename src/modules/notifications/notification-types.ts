@@ -2429,7 +2429,11 @@ const notificationTypeDefinitions = {
       parts.push('Lập phiếu ở "Xuất theo đơn hàng".');
       return parts.join(' ');
     },
-    link: () => ({ module: 'inbound_warehouse', page: 'xuat-kho' }),
+    link: (p: WorkshopMoveNeededParams & { warehouseCodes?: string[] }) => ({
+      module: 'inbound_warehouse',
+      page: 'xuat-kho',
+      ...(p.warehouseCodes?.[0] ? { params: { kho: p.warehouseCodes[0] } } : {}),
+    }),
     recipients: (p: WorkshopMoveNeededParams & { warehouseCodes: string[] }) => ({
       warehouseIds: p.warehouseCodes,
       warehouseScopeRoles: [BUSINESS_ROLES.WAREHOUSE_STAFF],

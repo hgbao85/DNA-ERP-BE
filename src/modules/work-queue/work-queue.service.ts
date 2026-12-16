@@ -103,7 +103,10 @@ export class WorkQueueService {
       set('khsxSkuReview', this.countKhsxSkuReview());
       set(
         'khsxProductionRejected',
-        this.prisma.productionInvoiceItem.count({ where: { prodApprovalStatus: 'REJECTED' } }),
+        // Chỉ dòng còn nằm trong lệnh (màn "Lệnh sản xuất mới" chỉ hiện các dòng này); dòng rời lệnh về Tối ưu cắt sắt.
+        this.prisma.productionInvoiceItem.count({
+          where: { prodApprovalStatus: 'REJECTED', productionInvoiceId: { not: null } },
+        }),
       );
     }
     if (has(BUSINESS_ROLES.SPEC_STEEL_STAFF)) {

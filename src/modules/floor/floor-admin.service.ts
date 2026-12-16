@@ -75,16 +75,9 @@ const FG_KINDS: readonly WorkstationKind[] = [
 const CK_DG_STAGES: readonly MfgStage[] = [MfgStage.CHUYEN_KIEM, MfgStage.DONG_GOI];
 
 /**
- * 09/12/2026 (CK / ĐG ghi tên): tổ Chuyền kiểm / Đóng gói tạo / đổi sang được KHÔNG cần công tắc quét (công nhân chỉ xem số, thủ kho
- * thành phẩm nhập thay). Riêng KCS chuyền kiểm (đợt sau) vẫn chỉ khi bật CK_DG_QR_ENABLED.
+ * Tổ công nhân gắn kho Thành phẩm (warehouseScope = mã kho): chỉ Chuyền kiểm / Đóng gói. Tạo / đổi sang mọi tổ (kể cả 2 tổ này -
+ * 09/12/2026 - và KCS chuyền kiểm - 16/12/2026, ghi mảnh lỗi kèm ảnh, không gắn kho) KHÔNG cần công tắc quét CK_DG_QR_ENABLED.
  */
-function assertAccountStageAllowed(stage: FloorAccountStage | undefined): void {
-  if (stage === 'KCS_CHUYEN_KIEM' && !isCkDgQrEnabled()) {
-    throw new BadRequestException('Tổ KCS chuyền kiểm chưa bật (CK_DG_QR_ENABLED)');
-  }
-}
-
-/** Tổ công nhân gắn kho Thành phẩm (warehouseScope = mã kho): chỉ Chuyền kiểm / Đóng gói. */
 const FG_WORKER_STAGES: readonly string[] = ['CHUYEN_KIEM', 'DONG_GOI'];
 const isFgStage = (stage: string | null | undefined): boolean =>
   !!stage && FG_WORKER_STAGES.includes(stage);
@@ -518,7 +511,6 @@ export class FloorAdminService {
   }
 
   async createWorker(dto: CreateFloorWorkerDto, userId?: string) {
-    assertAccountStageAllowed(dto.stage);
     const fgWarehouseCode = isFgStage(dto.stage)
       ? await this.assertFgWarehouseCode(dto.fgWarehouseCode)
       : null;
@@ -578,7 +570,6 @@ export class FloorAdminService {
   }
 
   async updateWorker(id: string, dto: UpdateFloorWorkerDto, userId?: string) {
-    assertAccountStageAllowed(dto.stage);
     const current = await this.findWorkerOrThrow(id, userId);
     // Kho thành phẩm: đổi sang / ở lại tổ CK / ĐG thì phải có kho; rời tổ CK / ĐG thì về kho phoi-son-han.
     const newStage: string | null = dto.stage ?? current.mfgRole;
