@@ -148,7 +148,7 @@ describe('plan-file.util', () => {
       });
     });
 
-    it('đóng gói trùng / trước thu mảnh đủ → lỗi dòng (Nhân: gõ nhầm)', () => {
+    it('đóng gói trùng / trước thu mảnh đủ → lỗi dòng (Quản lý: gõ nhầm)', () => {
       expect(readRowDates(cells({ packaging: '15/12' }), T12).errors).toEqual([
         'Đóng gói (15/12) trùng hoặc trước Thu mảnh đủ (15/12) – sửa file rồi tải lại',
       ]);

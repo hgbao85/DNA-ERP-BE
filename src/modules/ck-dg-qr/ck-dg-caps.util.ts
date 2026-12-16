@@ -109,7 +109,7 @@ export interface ReworkSplit {
 }
 
 /**
- * Lượt 5 (Nhân chốt 30/11/2026): KCS chuyền kiểm chấm "làm lại" phải ghi rõ bao nhiêu lỗi khung / lỗi đan / lỗi cả hai (chỉ ghi số
+ * Lượt 5 (Quản lý chốt 30/11/2026): KCS chuyền kiểm chấm "làm lại" phải ghi rõ bao nhiêu lỗi khung / lỗi đan / lỗi cả hai (chỉ ghi số
  * để theo dõi - chưa có phiếu trả hàng lỗi, xưởng tự xử lý ngoài phần mềm). Mảnh không đan chỉ có lỗi khung: không gửi thì tự lấy
  * hết là lỗi khung. Mảnh có đan mà làm lại > 0 thì bắt buộc gửi đủ 3 số. Trả { split } hoặc { error } (câu tiếng Việt).
  */

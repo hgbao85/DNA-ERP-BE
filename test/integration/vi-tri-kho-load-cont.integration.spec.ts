@@ -318,7 +318,7 @@ describe('Vị trí kho Thành phẩm + load cont (integration, real Postgres)',
     const shipped = await ship(b.id, [{ lineId: b.lines[0].id.toString(), qty: 2 }]);
     expect(shipped.status).toBe(BookingStatus.SHIPPED);
 
-    // Lượt 6 (Nhân chốt 30/11/2026 câu 16): xuất THIẾU -> thông báo BOOKING_SHIPPED tới cả nhóm Sales + KHSX (không chỉ người tạo).
+    // Lượt 6 (Quản lý chốt 30/11/2026 câu 16): xuất THIẾU -> thông báo BOOKING_SHIPPED tới cả nhóm Sales + KHSX (không chỉ người tạo).
     const roleUsers: string[] = [];
     const createdRoleIds: string[] = [];
     for (const name of ['SALES_STAFF', 'PRODUCTION_PLANNER']) {

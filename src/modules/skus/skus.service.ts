@@ -1223,7 +1223,7 @@ export class SkusService {
   // ─── Mở lại SKU đã duyệt để sửa, duyệt lại từ đầu (15/12/2026) ──────────────────────────
 
   /**
-   * Nhân giao anh Đức (tài khoản định mức) thêm màu / sửa định mức mã ĐÃ DUYỆT. Trước đây chỉ Admin ghi đè được (không
+   * Quản lý giao người nhập định mức (tài khoản định mức) thêm màu / sửa định mức mã ĐÃ DUYỆT. Trước đây chỉ Admin ghi đè được (không
    * qua duyệt). Nay tài khoản định mức tự "Mở lại để sửa" 1 nhánh (mảnh hoặc chi tiết), sửa, rồi KHSX + Sếp duyệt lại:
    * - Lần mở đầu (SKU đang APPROVED): sao bản ACTIVE sang 1 bản DRAFT mới (forkForAdminOverride - bản cũ VẪN ACTIVE tới khi
    *   Sếp duyệt), SKU về IN_PROGRESS. Mọi nơi dùng định mức (lệnh SX, mua hàng, cắt sắt, bán hàng) đọc bản ACTIVE theo sản
@@ -2174,7 +2174,7 @@ export class SkusService {
   }
 
   /**
-   * Vải sofa (12/12/2026, Nhân: "màu vải sofa chọn theo từng dòng đơn, như vải nệm"): mỗi màu vải khai thành 1 dòng "Gỗ / vải / mút"
+   * Vải sofa (12/12/2026, quản lý: "màu vải sofa chọn theo từng dòng đơn, như vải nệm"): mỗi màu vải khai thành 1 dòng "Gỗ / vải / mút"
    * ở mảnh gỗ (vật tư phân loại Vải nệm). Sau khi ghi đè mảnh: màu vải mới tự thêm vào tick CUSHION (Sales chọn 1 màu / dòng đơn,
    * màu khác bị loại ở mua hàng / xuất phụ kiện - bom-option.util); màu vừa bị xoá khỏi mọi dòng mảnh (và không là dòng nệm ở Phụ
    * kiện) thì gỡ tick - cùng chặn gỡ màu đang nằm trên dòng đơn chưa giao xong như replaceBomOptions. Không đụng tick vải nệm

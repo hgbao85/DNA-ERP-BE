@@ -6672,7 +6672,7 @@ describe('CuttingProposalsService', () => {
     });
   });
 
-  describe('Tính cắt nháp (anh Nhân 08/12/2026, câu 1): lượt tính trước PI không giữ đoạn dư', () => {
+  describe('Tính cắt nháp (Quản lý 08/12/2026, câu 1): lượt tính trước PI không giữ đoạn dư', () => {
     const prev = process.env.SEGMENT_STOCK_ENABLED;
     afterEach(() => {
       process.env.SEGMENT_STOCK_ENABLED = prev;

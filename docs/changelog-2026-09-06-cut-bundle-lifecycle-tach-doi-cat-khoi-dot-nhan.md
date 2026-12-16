@@ -17,8 +17,8 @@
 > ĐÃ XONG, không còn "đang chờ xác nhận" như ghi trước đó.
 >
 > Cập nhật 2026-09-07 (mục 14): bỏ ràng buộc THỨ TỰ công đoạn Phôi (Cắt/Uốn/Tán/...) - công đoạn
-> nào xong trước gửi KCS trước, không cần chờ công đoạn "trước" nó xong (quyết định Sếp Trương Văn
-> Quản lý). Vật tư thành phẩm ĐÃ XONG trọn vẹn (BE+FE+live-test); Sắt hoãn sang giai đoạn 2 vì định
+> nào xong trước gửi KCS trước, không cần chờ công đoạn "trước" nó xong (quyết định
+> quản lý). Vật tư thành phẩm ĐÃ XONG trọn vẹn (BE+FE+live-test); Sắt hoãn sang giai đoạn 2 vì định
 > mức (piece_bom) chưa khai processSteps nào trong dữ liệu thật.
 >
 > Cập nhật 2026-09-07 (mục 15): thêm màn "Ma trận mảnh × công đoạn" cho VTTP (đề xuất UX trước đó) -

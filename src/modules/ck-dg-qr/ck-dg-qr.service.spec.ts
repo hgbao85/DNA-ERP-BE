@@ -362,7 +362,7 @@ describe('CkDgQrService', () => {
   });
 });
 
-/** Hàng gỗ/sofa (12/12/2026, Nhân câu 6a): màn quét tem chuyền kiểm hiện "Hiện có" đã chặn theo số bộ lắp xong. */
+/** Hàng gỗ/sofa (12/12/2026, quản lý câu 6a): màn quét tem chuyền kiểm hiện "Hiện có" đã chặn theo số bộ lắp xong. */
 describe('CkDgQrService.transferCheckDetail - hàng gỗ', () => {
   const groupBy = (rows: unknown[]) => jest.fn().mockResolvedValue(rows);
   const mk = (needsGo: boolean, sets: number) =>

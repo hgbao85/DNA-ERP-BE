@@ -33,7 +33,7 @@ import {
 const DAY_MS = 86_400_000;
 
 /**
- * Hàng gỗ/sofa (11/12/2026, Nhân trả lời câu 2a ngày 11/12): THỦ KHO báo số bộ lắp ráp xong mỗi ngày; lắp xong mới sang chuyền
+ * Hàng gỗ/sofa (11/12/2026, quản lý trả lời câu 2a ngày 11/12): THỦ KHO báo số bộ lắp ráp xong mỗi ngày; lắp xong mới sang chuyền
  * kiểm. Ghi theo dòng lệnh (ProductionInvoiceItem), trần = số bộ của lệnh xưởng. Chỉ SKU có mảnh gỗ (BomPiece.needsGo) mới báo.
  * 12/12/2026: thêm trần số bộ đủ mảnh đã về kho thành phẩm (assembly-piece-cap.util) - mảnh gỗ KCS đạt vào kho Gỗ rồi chuyển sang.
  */

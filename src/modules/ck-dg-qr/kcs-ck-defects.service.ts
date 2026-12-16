@@ -22,7 +22,7 @@ const personName = (u: Person): string | null =>
   u ? `${u.lastName} ${u.firstName}`.trim() || u.username : null;
 
 /**
- * Gói 1 đổi cách làm (anh Nhân 08/12/2026, câu 2 hỏi lại; user chốt 1a/2a/3a + bắt buộc ảnh + KCS tự huỷ dòng nhầm): KCS chuyền kiểm
+ * Gói 1 đổi cách làm (Quản lý 08/12/2026, câu 2 hỏi lại; user chốt 1a/2a/3a + bắt buộc ảnh + KCS tự huỷ dòng nhầm): KCS chuyền kiểm
  * ghi mảnh lỗi ở màn riêng, KHÔNG phụ thuộc công tắc quét CK_DG_QR. Thủ kho thành phẩm chỉ nhập số đạt (TransferCheckResult).
  * - Số lỗi TÁCH RIÊNG số đạt, không giữ chỗ "Hiện có" (mảnh sửa tại chỗ / làm lại xong quay về thì thủ kho nhập đạt); chỉ chặn 1 lần
  *   ghi ≤ số chưa qua kiểm (Hiện có − đã kiểm đạt) - cùng khoá `transfer-check:<item>:<mảnh>` với thủ kho.

@@ -28,7 +28,7 @@ export const PIECE_MATERIAL_LINE_GROUPS = [
   'RIVET',
   'PLASTIC_BUTTON',
   'FINISHED_COMPONENT',
-  /** Hàng gỗ/sofa (12/12/2026, Nhân câu 11b): gỗ / vải / mút khai THEO TỪNG MẢNH gỗ - vật tư nhóm "Vật tư khác" (OTHER).
+  /** Hàng gỗ/sofa (12/12/2026, quản lý câu 11b): gỗ / vải / mút khai THEO TỪNG MẢNH gỗ - vật tư nhóm "Vật tư khác" (OTHER).
    *  Chỉ dùng cho mảnh có needsGo=true. */
   'WOOD',
 ] as const;

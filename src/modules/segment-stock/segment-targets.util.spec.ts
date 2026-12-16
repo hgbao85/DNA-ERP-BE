@@ -300,7 +300,7 @@ describe('computeSegmentTargets - review IT 26/11 mục 3.1, 3.4', () => {
   });
 });
 
-describe('computeSegmentTargets - ưu tiên Khoan → Dập → Uốn (anh Nhân 07/12/2026)', () => {
+describe('computeSegmentTargets - ưu tiên Khoan → Dập → Uốn (Quản lý 07/12/2026)', () => {
   it('cùng 1 công đoạn tranh đoạn đã cắt: Khoan lấy trước, rồi Dập, Uốn sau cùng', () => {
     const r = computeSegmentTargets({
       cutPassedQty: 15,

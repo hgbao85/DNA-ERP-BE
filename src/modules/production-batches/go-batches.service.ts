@@ -56,7 +56,7 @@ export function isGoKeeper(actor: GoKeeperActor): boolean {
 }
 
 /**
- * Tổ gỗ (12/12/2026, anh Nhân trả lời 11-12/12): mảnh gỗ (BomPiece.needsGo - mặt bàn gỗ, chân gỗ, nệm...) do tổ gỗ ở xưởng Phú An
+ * Tổ gỗ (12/12/2026, quản lý trả lời 11-12/12): mảnh gỗ (BomPiece.needsGo - mặt bàn gỗ, chân gỗ, nệm...) do tổ gỗ ở xưởng Phú An
  * làm, không qua Phôi / Hàn / Sơn. THỦ KHO GỖ nhập số mảnh tổ gỗ làm xong theo từng lệnh + mảnh - mỗi lần nhập là 1 lô
  * ProductionBatch stage GO gửi KCS ngay (AWAITING_QC, không có bước "Lưu đợt" / "Chốt"). KCS chấm qua route chấm lô có sẵn
  * (QcReviewsService.reviewProductionBatch): đạt thì ghi mảnh vào kho Gỗ (ProductionBatchesService.postPieceOutputIfFinal), lỗi /

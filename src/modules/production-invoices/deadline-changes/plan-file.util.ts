@@ -1,5 +1,5 @@
 /**
- * File Kế hoạch SX của KHSX (Nhân trả lời 9 câu ngày 09/12/2026) - hàm THUẦN: đọc lưới chữ của file thành dòng lệnh + ngày mốc, tìm lệnh
+ * File Kế hoạch SX của KHSX (Quản lý trả lời 9 câu ngày 09/12/2026) - hàm THUẦN: đọc lưới chữ của file thành dòng lệnh + ngày mốc, tìm lệnh
  * theo số LSX, so cột lệch. Không truy cập DB.
  *
  * Bố cục (bản chốt 30/11): mỗi tháng 1 sheet tên dạng "T12-2026", dòng tiêu đề có ô "Lệnh", mỗi lệnh 1 dòng. Đọc cột theo TÊN cột (Câu 1.1)
@@ -275,7 +275,7 @@ export function readRowDates(
   }
   const delivery = parsed.get('delivery');
   if (delivery?.kind === 'ok') out.delivery = delivery.days[0];
-  // Câu 6.1 (Nhân: gõ nhầm): đóng gói ngày đầu trùng / trước Thu mảnh đủ → lỗi dòng, KHSX sửa file rồi tải lại.
+  // Câu 6.1 (Quản lý: gõ nhầm): đóng gói ngày đầu trùng / trước Thu mảnh đủ → lỗi dòng, KHSX sửa file rồi tải lại.
   const packStart = out.explicit['stage.PACKAGING_START'];
   const weaving = out.explicit['stage.WEAVING'];
   if (packStart && weaving && packStart <= weaving) {

@@ -13,7 +13,7 @@ import { KcsCkDefectsService } from './kcs-ck-defects.service';
 const floor = (action: PermissionAction) => ({ module: PERMISSION_MODULES.FLOOR_REPORT, action });
 
 /**
- * Gói 1 đổi cách làm (anh Nhân 08/12/2026): KCS chuyền kiểm (tài khoản PIN, mfgRole KCS_CHUYEN_KIEM) ghi mảnh lỗi ở màn /floor khi
+ * Gói 1 đổi cách làm (Quản lý 08/12/2026): KCS chuyền kiểm (tài khoản PIN, mfgRole KCS_CHUYEN_KIEM) ghi mảnh lỗi ở màn /floor khi
  * phần công nhân quét (CK_DG_QR) đang tắt - khác `ck-dg/kcs/*` (chỉ chạy khi bật công tắc). Xem KcsCkDefectsService.
  */
 @ApiTags('KCS chuyền kiểm - ghi lỗi')

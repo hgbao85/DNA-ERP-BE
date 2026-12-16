@@ -85,7 +85,7 @@ interface PlanSources {
 }
 
 /**
- * Phụ kiện theo lệnh (12/12/2026, anh Nhân: "phụ kiện của hàng sắt (ốc vít, bulon…) cũng lập phiếu xuất theo lệnh"; hàng
+ * Phụ kiện theo lệnh (12/12/2026, quản lý: "phụ kiện của hàng sắt (ốc vít, bulon…) cũng lập phiếu xuất theo lệnh"; hàng
  * gỗ / sofa thủ kho Phụ kiện xuất gỗ / vải / mút theo lệnh). Cùng khuôn PackagingIssuesService - chỉ ghi qua phiếu XK (dòng
  * ACCESSORY, IssueSlipsService: prepareIssue lúc lập + assertStockForSlip; createInTx lúc xác nhận có ảnh ký).
  *

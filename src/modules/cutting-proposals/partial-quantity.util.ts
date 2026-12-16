@@ -2,7 +2,7 @@ import { BadRequestException } from '@nestjs/common';
 import { parseBigIntId } from '../../common/utils/parse-bigint-id.util';
 
 /**
- * Tính cắt nháp đợt 4 (07/12/2026, anh Nhân câu 3 "cho chọn ít hơn số bộ"): lượt tính có thể làm ÍT HƠN số bộ của dòng lệnh
+ * Tính cắt nháp đợt 4 (07/12/2026, quản lý câu 3 "cho chọn ít hơn số bộ"): lượt tính có thể làm ÍT HƠN số bộ của dòng lệnh
  * chưa gom. Số bộ chọn nằm ở CuttingProposalItem.quantity (bộ giải đọc từ đó); SKU làm ít hơn được ghi thêm vào
  * CuttingProposal.solverOptions.partialQuantities ({ [ProductionInvoiceItem.id]: số bộ }) để:
  *   - cổng "lỗi thời" không coi chênh số bộ (dòng 100, nháp 60) là Sales đã sửa số;

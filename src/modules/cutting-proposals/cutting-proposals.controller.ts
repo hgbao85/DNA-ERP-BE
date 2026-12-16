@@ -158,7 +158,7 @@ export class CuttingProposalsController {
    * đang tick TRƯỚC khi có lệnh sản xuất. Trả ngay proposal CALCULATING, tính nền; kết quả không tự
    * duyệt - KHSX tạo lệnh sản xuất từ đó qua POST /production-invoices/merge | items/:id/claim-solo.
    */
-  // Gói 1 (anh Nhân 08/12/2026, câu 1a): chỉ QLSX tính / xoá / huỷ lượt tính trước-PI; KHSX thôi tính.
+  // Gói 1 (Quản lý 08/12/2026, câu 1a): chỉ QLSX tính / xoá / huỷ lượt tính trước-PI; KHSX thôi tính.
   @Post('cutting-batch-solve')
   @RequirePermissions(CREATE)
   @RequireRole(BUSINESS_ROLES.PRODUCTION_MANAGER)
@@ -194,7 +194,7 @@ export class CuttingProposalsController {
     return this.cuttingProposalsService.cancelBatchSolve(id, userId);
   }
 
-  /** Luồng mới 08/12/2026 (anh Nhân câu 2b): KHSX chọn xưởng cho phương án MC Tự động chưa có xưởng -> phần mềm tính lại theo xưởng. */
+  /** Luồng mới 08/12/2026 (Quản lý câu 2b): KHSX chọn xưởng cho phương án MC Tự động chưa có xưởng -> phần mềm tính lại theo xưởng. */
   @Post('cutting-batch-solves/:id/rework-for-workshop')
   @RequirePermissions(CREATE)
   @RequireRole(BUSINESS_ROLES.PRODUCTION_PLANNER)

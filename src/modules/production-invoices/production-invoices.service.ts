@@ -2185,7 +2185,7 @@ export class ProductionInvoicesService implements OnModuleInit {
       [item.id],
       this.resolveWorkshopParamForBoss(pi.items, workshopId),
     );
-    // Tính cắt nháp câu 4 (anh Nhân 07/12/2026): tồn đổi từ lúc tính nháp (cây lẻ / đoạn tồn bị lệnh khác lấy) thì chặn ngay lúc
+    // Tính cắt nháp câu 4 (Quản lý 07/12/2026): tồn đổi từ lúc tính nháp (cây lẻ / đoạn tồn bị lệnh khác lấy) thì chặn ngay lúc
     // QLSX gửi Sếp - kiểm theo đúng xưởng QLSX vừa chọn (kho Phôi của xưởng đó).
     await this.assertPreSolvedStockForSend(pi.id, workshop.id);
 
@@ -2540,7 +2540,7 @@ export class ProductionInvoicesService implements OnModuleInit {
       targets.map((it) => it.id),
       this.resolveWorkshopParamForBoss(pi.items, workshopId),
     );
-    // Tính cắt nháp câu 4 (anh Nhân 07/12/2026): tồn đổi từ lúc tính nháp (cây lẻ / đoạn tồn bị lệnh khác lấy) thì chặn ngay lúc
+    // Tính cắt nháp câu 4 (Quản lý 07/12/2026): tồn đổi từ lúc tính nháp (cây lẻ / đoạn tồn bị lệnh khác lấy) thì chặn ngay lúc
     // QLSX gửi Sếp - kiểm theo đúng xưởng QLSX vừa chọn (kho Phôi của xưởng đó).
     await this.assertPreSolvedStockForSend(pi.id, workshop.id);
 
@@ -2609,7 +2609,7 @@ export class ProductionInvoicesService implements OnModuleInit {
   }
 
   /**
-   * Luồng mới 08/12/2026 (anh Nhân duyệt): bỏ bước QLSX duyệt lệnh - KHSX nhập số LSX, chọn kho thành phẩm rồi gửi THẲNG
+   * Luồng mới 08/12/2026 (Quản lý duyệt): bỏ bước QLSX duyệt lệnh - KHSX nhập số LSX, chọn kho thành phẩm rồi gửi THẲNG
    * Sếp. Xưởng đã chốt từ phương án cắt (MC Laser = Phú An, MC Tự động thì KHSX chọn xưởng rồi tính lại) nên ở đây chỉ
    * đọc lại xưởng của dòng lệnh; gửi xưởng khác xưởng đang giữ -> 400 (đổi xưởng thì tính lại phương án).
    * Nhận SKU chưa gửi / bị trả lại / còn kẹt "chờ QLSX" (gửi theo luồng cũ trước ngày đổi). Cả lượt hoặc không gì cả.
@@ -3816,7 +3816,7 @@ export class ProductionInvoicesService implements OnModuleInit {
         }),
       ]);
     const kcsByPiece = new Map(kcsDefects.map((d) => [d.pieceId.toString(), d._sum.qty ?? 0]));
-    // Hàng gỗ/sofa (12/12/2026, Nhân câu 6a): "Hiện có" chặn theo số bộ lắp xong.
+    // Hàng gỗ/sofa (12/12/2026, quản lý câu 6a): "Hiện có" chặn theo số bộ lắp xong.
     const hasWood = bomPieces.some((bp) => bp.needsGo);
     const assembledSets = hasWood
       ? ((await loadAssembledSetsByItem(this.prisma, [item.id])).get(item.id.toString()) ?? 0)
@@ -4078,7 +4078,7 @@ export class ProductionInvoicesService implements OnModuleInit {
           where: { productionInvoiceItemId: item.id, pieceId: pieceBigId },
           _sum: { checkedQty: true },
         }),
-        // Hàng gỗ/sofa (12/12/2026, Nhân câu 6a): lắp xong mới sang chuyền kiểm.
+        // Hàng gỗ/sofa (12/12/2026, quản lý câu 6a): lắp xong mới sang chuyền kiểm.
         loadAssemblyPieceCap(tx, {
           itemId: item.id,
           bomRevisionId: productionOrder.bomRevisionId,

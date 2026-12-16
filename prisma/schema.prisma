@@ -927,7 +927,7 @@ model Customer {
   contactName  String?
   note         String?
   createdAt    DateTime @default(now())
-  /// Sales phụ trách khách (lượt 6c, 02/12/2026, Nhân câu 3b): chỉ Sales này gán hàng "chưa rõ PO" cho PO của khách. NULL = chưa
+  /// Sales phụ trách khách (lượt 6c, 02/12/2026, quản lý câu 3b): chỉ Sales này gán hàng "chưa rõ PO" cho PO của khách. NULL = chưa
   /// khai -> mọi Sales gán được.
   salesOwnerId String?
 
@@ -2030,7 +2030,7 @@ model Workshop {
   paintWorkshopId BigInt?
   sortOrder       Int                  @default(0)
   isActive        Boolean              @default(true)
-  /// Phú Tài (14/12/2026, anh Nhân trả lời 10 câu): xưởng GIA CÔNG NGOÀI - cắt + hàn theo phương án của mình, giao khung về Kho Sơn
+  /// Phú Tài (14/12/2026, quản lý trả lời 10 câu): xưởng GIA CÔNG NGOÀI - cắt + hàn theo phương án của mình, giao khung về Kho Sơn
   /// Phú An. Không có công nhân / máy trên phần mềm: 1 tài khoản (User.workshopId = xưởng này) chỉ nhập số khung hàn xong theo lệnh,
   /// KHÔNG qua KCS Phôi; KCS của mình chấm 1 lần khi khung về (tính là KCS Hàn). Xem src/modules/outsource.
   isOutsourced    Boolean              @default(false)
@@ -2173,7 +2173,7 @@ enum TransferCheckDefectHandling {
   REWORK
 }
 
-/// Gói 1 đổi cách làm (anh Nhân 08/12/2026, câu 2 hỏi lại): KCS chuyền kiểm ghi mảnh lỗi ở màn riêng, dùng được khi phần công nhân
+/// Gói 1 đổi cách làm (Quản lý 08/12/2026, câu 2 hỏi lại): KCS chuyền kiểm ghi mảnh lỗi ở màn riêng, dùng được khi phần công nhân
 /// quét (CK_DG_QR) tắt; thủ kho thành phẩm chỉ nhập số đạt (TransferCheckResult). Số lỗi TÁCH RIÊNG số đạt (1a), ghi lúc nào cũng được
 /// (3a), không giữ chỗ "Hiện có" (mảnh sửa / làm lại xong quay về thủ kho nhập đạt) - chỉ chặn số lỗi 1 lần ghi ≤ số chưa qua kiểm.
 /// Bắt buộc ≥1 ảnh. Tách lỗi khung / đan / cả hai như KCS chấm đợt (chốt 30/11; mảnh không đan = lỗi khung). Chỉ thêm dòng; ghi nhầm
@@ -4854,7 +4854,7 @@ model PackagingIssue {
   @@map("packaging_issues")
 }
 
-/// Xuất phụ kiện theo lệnh (12/12/2026, anh Nhân chốt: "phụ kiện của hàng sắt (ốc vít, bulon…) cũng lập phiếu xuất theo
+/// Xuất phụ kiện theo lệnh (12/12/2026, quản lý chốt: "phụ kiện của hàng sắt (ốc vít, bulon…) cũng lập phiếu xuất theo
 /// lệnh"; hàng gỗ / sofa thủ kho Phụ kiện xuất gỗ / vải / mút theo lệnh). Mirror PackagingIssue nhưng định mức gồm
 /// BomAccessoryItem kind=ACCESSORY (theo bộ) + PieceMaterialItem của mảnh gỗ (BomPiece.needsGo, vật tư nhóm OTHER) - xem
 /// AccessoryIssuesService. Chỉ ghi qua phiếu XK (IssueSlipLine kind ACCESSORY) lúc xác nhận xuất; không có gate Chuyền kiểm.
@@ -5605,7 +5605,7 @@ model LocationStock {
   @@map("location_stocks")
 }
 
-/// Đếm đầu kỳ kho Thành phẩm theo kho (lượt 6c, 02/12/2026; Nhân 30/11 câu 10b + C17a): thủ kho nhập dần nhiều lần, bấm "Chốt đầu
+/// Đếm đầu kỳ kho Thành phẩm theo kho (lượt 6c, 02/12/2026; quản lý 30/11 câu 10b + C17a): thủ kho nhập dần nhiều lần, bấm "Chốt đầu
 /// kỳ" thì khoá (closedAt); chỉ Admin mở lại. 1 dòng / kho, tạo ở lần nhập đầu tiên.
 model FgOpeningCount {
   id          BigInt    @id @default(autoincrement())
@@ -5647,7 +5647,7 @@ model FgOpeningLine {
   @@map("fg_opening_lines")
 }
 
-/// Hàng "chưa rõ PO" đang nằm ở ô (lượt 6c): chỉ biết SKU. Không load cont được (Nhân câu 1a) tới khi Sales gán PO.
+/// Hàng "chưa rõ PO" đang nằm ở ô (lượt 6c): chỉ biết SKU. Không load cont được (Quản lý câu 1a) tới khi Sales gán PO.
 model FgUnassignedStock {
   id           BigInt   @id @default(autoincrement())
   locationId   BigInt

@@ -966,7 +966,7 @@ export interface BookingShippedNotificationParams {
   createdById: string;
 }
 
-/** Lượt 6c (02/12/2026, Nhân câu 4a): thủ kho đếm đầu kỳ ra hàng "chưa rõ PO" - báo Sales vào gán. */
+/** Lượt 6c (02/12/2026, quản lý câu 4a): thủ kho đếm đầu kỳ ra hàng "chưa rõ PO" - báo Sales vào gán. */
 export interface FgUnassignedStockNotificationParams {
   warehouseName: string;
   locationCode: string;
@@ -2286,7 +2286,7 @@ const notificationTypeDefinitions = {
     notifyActor: true,
   } satisfies NotificationTypeDef<CuttingSolveNotificationParams>,
 
-  /** Gói 1 đổi cách làm (anh Nhân 08/12/2026): QLSX tính xong phương án dùng được -> báo mọi KHSX có phương án chờ tạo lệnh. */
+  /** Gói 1 đổi cách làm (Quản lý 08/12/2026): QLSX tính xong phương án dùng được -> báo mọi KHSX có phương án chờ tạo lệnh. */
   CUTTING_DRAFT_READY: {
     category: 'ACTION_REQUIRED',
     severity: 'INFO',
@@ -2335,7 +2335,7 @@ const notificationTypeDefinitions = {
     notifyActor: true,
   } satisfies NotificationTypeDef<CuttingSolveNotificationParams>,
 
-  /** Gói 1 (anh Nhân 08/12/2026, câu 2a): KHSX "Trả lại" phương án QLSX tính kèm lý do - báo QLSX đã tính để tính lại. */
+  /** Gói 1 (Quản lý 08/12/2026, câu 2a): KHSX "Trả lại" phương án QLSX tính kèm lý do - báo QLSX đã tính để tính lại. */
   CUTTING_DRAFT_RETURNED: {
     category: 'ACTION_REQUIRED',
     severity: 'WARNING',
@@ -2777,7 +2777,7 @@ const notificationTypeDefinitions = {
       page: 'gom-cat',
       params: { focus: `PI_CODE:${rawPiCode(p)}` },
     }),
-    // 08/12/2026: anh Bảo chốt giữ KHSX kiểm (gói 1 từng chuyển sang QLSX xưởng mới).
+    // 08/12/2026: IT chốt giữ KHSX kiểm (gói 1 từng chuyển sang QLSX xưởng mới).
     recipients: () => ({
       roles: [BUSINESS_ROLES.PRODUCTION_PLANNER],
     }),
@@ -2823,7 +2823,7 @@ const notificationTypeDefinitions = {
       // KHSX không vào được màn Booking của Sales - mở Thống kê kế hoạch.
       alternatives: [{ module: 'production_plan', page: 'thongke' }],
     }),
-    // Lượt 6 (Nhân chốt 30/11/2026 câu 16): load xong mà thiếu thì báo thêm CẢ nhóm Sales + KHSX (thùng lẻ cần xếp booking sau /
+    // Lượt 6 (Quản lý chốt 30/11/2026 câu 16): load xong mà thiếu thì báo thêm CẢ nhóm Sales + KHSX (thùng lẻ cần xếp booking sau /
     // lên kế hoạch bù); xuất đủ thì chỉ báo người tạo booking như cũ.
     recipients: (p: BookingShippedNotificationParams): RecipientCriteria => ({
       userIds: [p.createdById],

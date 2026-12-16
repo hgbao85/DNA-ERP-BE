@@ -113,7 +113,7 @@ export interface ProposeRequest {
   laser_min_tail_mm?: number | string;
   /**
    * Chế độ 2 máy 'laser_tu_dong' (01/12/2026): các chiều dài đoạn (mm) phải DẬP lỗ oval theo từng loại sắt (khoá như
-   * bundle_factors_by_material). Kiểu cắt có đoạn này đi MC Laser nguyên kiểu (Nhân câu 2a).
+   * bundle_factors_by_material). Kiểu cắt có đoạn này đi MC Laser nguyên kiểu (Quản lý câu 2a).
    */
   laser_sizes_by_material?: Record<string, Array<number | string>>;
 }

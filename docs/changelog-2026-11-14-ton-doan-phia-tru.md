@@ -69,7 +69,7 @@ công tắc tắt thì Hàn / Sơn trừ đoạn y như cũ, đổi xưởng kh�
   transaction trừ đoạn commit, 1 thông báo / đợt (dedupeKey theo đợt), QLSX xưởng khác tự bị bỏ (piCode), tiêu đề hiện số LSX.
   Bấm vào mở tab "Sổ báo vượt đoạn". Tự đóng khi QLSX đóng hết dòng của đợt.
 - KHSX: tab "Sổ báo vượt đoạn" chỉ xem (Giám đốc đã có ở MfgApp).
-- Ý 3 (cộng dần sau mỗi lần KCS đạt) khớp code đã có. Ý 1 (mã đoạn) Sang đang đề xuất lại với quản lý.
+- Ý 3 (cộng dần sau mỗi lần KCS đạt) khớp code đã có. Ý 1 (mã đoạn) IT đang đề xuất lại với quản lý.
 
 ## Thử bật công tắc trên bản sao DB local (14/11)
 
