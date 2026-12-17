@@ -1,3 +1,5 @@
+import { BadRequestException } from '@nestjs/common';
+
 /**
  * Mã quy cách sắt (13/11/2026, quy tắc chia sắt cho máy cắt của Sếp): `V<cạnh>` (sắt vuông),
  * `H<a>-<b>`
@@ -119,6 +121,34 @@ export function findSteelSpecsOutsideBundleTable(
     if (!labels.includes(label)) labels.push(label);
   }
   return labels;
+}
+
+/**
+ * Dựng `bundle_factors_by_material` (khoá = Material.id) từ bảng số cây/bó theo quy cách - DÙNG CHUNG cho lượt tính thật và các
+ * lượt ước tính (17/12/2026, lỗi Q1: ước tính thiếu khoá này nên loại sắt cần 7-12 cây bị ép mua đủ 1 bó chung).
+ * - Quy cách có trong bảng -> gửi hệ số của quy cách.
+ * - Ngoài bảng: chế độ 2 máy (`splitMode`) -> `null` (cắt từng cây, đi MC Laser); MC Tự động thuần -> không gửi khoá;
+ *   nếu thêm `blockMissing` thì ném BadRequest (lượt tính thật).
+ * Bảng rỗng -> {}.
+ */
+export function buildBundleFactorsByMaterial(
+  materials: Array<{ id: bigint | number | string; name: string | null; spec: string | null }>,
+  bundleFactorsBySpec: Record<string, number[]>,
+  options: { splitMode: boolean; blockMissing: boolean },
+): Record<string, number[] | null> {
+  const out: Record<string, number[] | null> = {};
+  if (Object.keys(bundleFactorsBySpec).length === 0) return out;
+  if (options.blockMissing && !options.splitMode) {
+    const missing = findSteelSpecsOutsideBundleTable(materials, bundleFactorsBySpec);
+    if (missing.length > 0) throw new BadRequestException(bundleSpecMissingMessage(missing));
+  }
+  for (const m of materials) {
+    const specKey = steelSpecKey(m.name, m.spec);
+    const factors = specKey ? bundleFactorsBySpec[specKey] : undefined;
+    if (factors) out[m.id.toString()] = factors;
+    else if (options.splitMode) out[m.id.toString()] = null;
+  }
+  return out;
 }
 
 /**

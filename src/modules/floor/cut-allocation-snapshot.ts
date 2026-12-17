@@ -323,7 +323,9 @@ function indexPatterns(
       materialId: line.materialId.toString(),
       line,
       pattern: pat,
+      // Bỏ đoạn 0 chiếc/cây (17/12/2026, lỗi Q3): dữ liệu cũ đã lưu có thể còn đoạn countPerBar = 0.
       segments: pat.segments
+        .filter((s) => s.countPerBar > 0)
         .map((s) => ({
           cutLengthMm: Number(s.segmentSpec.cutLengthMm),
           countPerBar: s.countPerBar,

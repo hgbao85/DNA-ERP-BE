@@ -2131,11 +2131,11 @@ describe('CuttingProposalsService', () => {
       prisma.cuttingProposalLine.create.mockResolvedValue({ id: 50n });
     });
 
-    it('EXACT_CHECK_CACHE_VERSION = 3: khoá DB kết quả kiểm nhanh đổi so với phiên bản 2 (luật laze đoạn cuối)', () => {
+    it('EXACT_CHECK_CACHE_VERSION = 4: khoá DB kết quả kiểm nhanh đổi so với phiên bản 3 (Q1: số cây/bó theo loại sắt)', () => {
       const priv = service as unknown as PrivateParts;
       const sha = (s: string) => createHash('sha256').update(s).digest('hex');
-      expect(priv.exactCheckDbKey('k')).toBe(sha('3|k'));
-      expect(priv.exactCheckDbKey('k')).not.toBe(sha('2|k'));
+      expect(priv.exactCheckDbKey('k')).toBe(sha('4|k'));
+      expect(priv.exactCheckDbKey('k')).not.toBe(sha('3|k'));
     });
 
     it('mọi lượt tính chính thức gửi laser_min_tail_mm đúng cấu hình (cả MC Laser lẫn MC Tự động)', async () => {

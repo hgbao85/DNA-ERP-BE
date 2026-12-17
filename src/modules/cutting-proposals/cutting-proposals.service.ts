@@ -90,10 +90,10 @@ import {
 import { computeSteelNetRequirement, type SteelNetRequirement } from './steel-net-requirement.util';
 import {
   bundleSpecMissingMessage,
+  buildBundleFactorsByMaterial,
   findSteelSpecsOutsideBundleTable,
   parseBundleFactorsBySpec,
   parseMachineByWorkshop,
-  steelSpecKey,
 } from './steel-spec-key.util';
 import {
   CuttingBatchLevelDto,
@@ -185,8 +185,10 @@ const EXACT_CHECK_CACHE_TTL_MS = 30 * 60_000;
  *  từ cây chuẩn ra hai phía - kết quả kiểm nhanh tính theo luật cũ phải bị bỏ.
  * v3 (13/11/2026): luật laze "đoạn cuối > 10 cm" (laser_min_tail_mm) - kiểu cắt từng cây đổi nên
  * kết quả cũ phải bị bỏ.
+ * v4 (17/12/2026): lỗi Q1 - ước tính (khối "Đợt đang chọn", kiểm bù chip) của MC Tự động chưa gửi số cây/bó RIÊNG theo loại sắt
+ * (bundle_factors_by_material) nên chip/gợi ý đã lưu ép mua đủ 1 bó chung (hao 14-51 %) - phải bỏ.
  */
-const EXACT_CHECK_CACHE_VERSION = 3;
+const EXACT_CHECK_CACHE_VERSION = 4;
 /** TTL bản ghi DB: khoá đã gồm MỌI tham số bài toán nên kết quả không đổi theo thời gian - TTL chỉ để bảng không phình mãi. */
 const EXACT_CHECK_DB_TTL_MS = 7 * 24 * 60 * 60_000;
 /** Dọn bản ghi quá hạn tối đa mỗi chừng này (kèm lần ghi), khỏi thêm cron. */
@@ -394,6 +396,8 @@ export interface MachineSolverParams {
      * tắt. Bộ giải chỉ áp cho cắt từng cây.
      */
     laser_min_tail_mm?: number;
+    /** Số cây/bó RIÊNG theo loại sắt (khoá = Material.id); null = cắt từng cây. Chỉ có ở MC Tự động / 2 máy. */
+    bundle_factors_by_material?: Record<string, number[] | null>;
   };
 }
 
@@ -3025,6 +3029,11 @@ export class CuttingProposalsService implements OnApplicationBootstrap {
       demand: Map<number, number>,
       stockLengths: number[],
     ) => {
+      const machineBody = this.estimateMachineBody(
+        config,
+        machineParams,
+        materialById.get(materialId),
+      );
       const key = this.exactCheckKey(
         materialId,
         demand,
@@ -3033,7 +3042,7 @@ export class CuttingProposalsService implements OnApplicationBootstrap {
         config.solverMaxSurplus,
         trimMm,
         kerfMm,
-        machineParams.body,
+        machineBody,
       );
       const known = (await this.lookupExactChecks([key])).get(key);
       if (known) return known;
@@ -3046,7 +3055,7 @@ export class CuttingProposalsService implements OnApplicationBootstrap {
         config.solverMaxSurplus,
         trimMm,
         kerfMm,
-        machineParams.body,
+        machineBody,
         Math.min(EXACT_CHECK_DEEP_TIMEOUT_MS, remainingMs()),
       );
       // Chỉ lưu DB kết quả giải trọn (không hết giờ) - xem `complete` ở verifyExactStandaloneWaste.
@@ -3178,7 +3187,7 @@ export class CuttingProposalsService implements OnApplicationBootstrap {
             demand,
             stockLengths,
             {
-              ...machineParams.body,
+              ...this.estimateMachineBody(config, machineParams, material),
               trim_start: trimMm,
               blade_width: kerfMm,
               max_waste_percentage: thresholdPct,
@@ -3216,7 +3225,7 @@ export class CuttingProposalsService implements OnApplicationBootstrap {
             demand,
             stockLengths,
             {
-              ...machineParams.body,
+              ...this.estimateMachineBody(config, machineParams, material),
               trim_start: trimMm,
               blade_width: kerfMm,
               max_waste_percentage: 100,
@@ -3388,6 +3397,7 @@ export class CuttingProposalsService implements OnApplicationBootstrap {
       demand: Map<number, number>;
       stockLengths: number[];
       thresholdPct: number;
+      machineBody: MachineSolverParams['body'];
     }[] = [];
 
     const dtoItems = items.map((item) => {
@@ -3451,7 +3461,14 @@ export class CuttingProposalsService implements OnApplicationBootstrap {
             });
             // Lượt thường cũng tra nhớ tới 12 cỡ: ô đã được kiểm bù trước đó phải hiện xanh/đỏ ngay.
             if (demand.size > 0 && demand.size <= EXACT_CHECK_DEEP_MAX_SIZES) {
-              verifyTargets.push({ dto, materialId, demand, stockLengths, thresholdPct });
+              verifyTargets.push({
+                dto,
+                materialId,
+                demand,
+                stockLengths,
+                thresholdPct,
+                machineBody: this.estimateMachineBody(config, machineParams, material),
+              });
             }
             return dto;
           })
@@ -3470,7 +3487,6 @@ export class CuttingProposalsService implements OnApplicationBootstrap {
         config.solverMaxSurplus,
         trimMm,
         kerfMm,
-        machineParams.body,
         deepVerify,
       );
       for (const dtoItem of dtoItems) {
@@ -4813,15 +4829,13 @@ export class CuttingProposalsService implements OnApplicationBootstrap {
           select: { id: true, name: true, spec: true },
         });
         // Chế độ 2 máy: quy cách ngoài bảng không chặn - loại sắt đó đi MC Laser hết (null = cắt từng cây).
-        const missing = findSteelSpecsOutsideBundleTable(specMaterials, bundleFactorsBySpec);
-        if (missing.length > 0 && !splitMode)
-          throw new BadRequestException(bundleSpecMissingMessage(missing));
-        for (const m of specMaterials) {
-          const specKey = steelSpecKey(m.name, m.spec);
-          const factors = specKey ? bundleFactorsBySpec[specKey] : undefined;
-          if (factors) bundleFactorsByMaterialBody[m.id.toString()] = factors;
-          else if (splitMode) bundleFactorsByMaterialBody[m.id.toString()] = null;
-        }
+        Object.assign(
+          bundleFactorsByMaterialBody,
+          buildBundleFactorsByMaterial(specMaterials, bundleFactorsBySpec, {
+            splitMode,
+            blockMissing: true,
+          }),
+        );
       }
       // Chế độ 2 máy: đoạn phải DẬP lỗ oval (định mức có bước DAP) của chính lượt này -> kiểu cắt có đoạn đó đi MC Laser nguyên
       // kiểu (Quản lý 01/12 câu 2a). Đục lỗ (bước khoan) không tính.
@@ -5918,11 +5932,12 @@ export class CuttingProposalsService implements OnApplicationBootstrap {
       demand: Map<number, number>;
       stockLengths: number[];
       thresholdPct: number;
+      /** Thân máy của RIÊNG loại sắt này (kèm số cây/bó theo quy cách) - xem estimateMachineBody. */
+      machineBody: MachineSolverParams['body'];
     }[],
     maxSurplus: number,
     trimMm: number,
     kerfMm: number,
-    machineBody: MachineSolverParams['body'],
     deep = false,
   ): Promise<void> {
     const deadline = Date.now() + EXACT_CHECK_DEEP_BATCH_BUDGET_MS;
@@ -5936,7 +5951,7 @@ export class CuttingProposalsService implements OnApplicationBootstrap {
         maxSurplus,
         trimMm,
         kerfMm,
-        machineBody,
+        target.machineBody,
       ),
     }));
     const apply = (target: (typeof targets)[number], result: ExactCheckResult) => {
@@ -5984,7 +5999,7 @@ export class CuttingProposalsService implements OnApplicationBootstrap {
             maxSurplus,
             trimMm,
             kerfMm,
-            machineBody,
+            target.machineBody,
             timeoutMs,
           ).then((r) => {
             // Chỉ lưu DB kết quả giải trọn (không hết giờ) - xem `complete` ở verifyExactStandaloneWaste.
@@ -6699,6 +6714,30 @@ export class CuttingProposalsService implements OnApplicationBootstrap {
   }
 
   /**
+   * Thân máy cho lượt ƯỚC TÍNH 1 loại sắt (17/12/2026, lỗi Q1): `machineParams.body` + số cây/bó RIÊNG của đúng loại sắt này
+   * (`bundle_factors_by_material`, chỉ MC Tự động / 2 máy và khi bảng theo quy cách có dữ liệu) - giống lượt tính thật để ước tính
+   * không ép mua đủ 1 bó chung. Quy cách ngoài bảng KHÔNG chặn: MC Tự động thuần không gửi khoá, 2 máy gửi null.
+   */
+  private estimateMachineBody(
+    config: Pick<SystemConfig, 'solverBundleFactorsBySpec'>,
+    machineParams: MachineSolverParams,
+    material: { id: bigint; name: string | null; spec: string | null } | undefined,
+  ): MachineSolverParams['body'] {
+    const splitMode = machineParams.machine === 'laser_tu_dong';
+    if (!material || (machineParams.machine !== SolverMachine.tu_dong && !splitMode)) {
+      return machineParams.body;
+    }
+    const factors = buildBundleFactorsByMaterial(
+      [material],
+      parseBundleFactorsBySpec(config.solverBundleFactorsBySpec),
+      { splitMode, blockMissing: false },
+    );
+    return Object.keys(factors).length > 0
+      ? { ...machineParams.body, bundle_factors_by_material: factors }
+      : machineParams.body;
+  }
+
+  /**
    * Chiều dài cây áp cho MỘT quy cách: ưu tiên lựa chọn của đợt (KHSX chọn trên màn "Tối ưu cắt
    * sắt", `ProductionInvoice.solverStockLengthsByMaterial`), không có thì rơi về chiều dài chuẩn
    * của công ty (`SystemConfig.solverStockLengths`).
@@ -7014,6 +7053,8 @@ export class CuttingProposalsService implements OnApplicationBootstrap {
           const segmentRows: Prisma.CuttingProposalPatternSegmentCreateManyInput[] = [];
           for (const [index, pattern] of patterns.entries()) {
             for (const segment of pattern.pieces_breakdown ?? []) {
+              // Đoạn 0 chiếc/cây (17/12/2026, lỗi Q3) không phải đoạn của kiểu cắt - không lưu, khỏi hiện "× 0" ở màn/phiếu.
+              if (!(segment.count > 0)) continue;
               const segmentSpecId = segmentSpecLookup.get(`${item.material}:${segment.size}`);
               if (!segmentSpecId) {
                 continue; // shouldn't happen - solver only ever echoes sizes we sent it
