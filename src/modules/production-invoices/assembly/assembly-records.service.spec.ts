@@ -6,6 +6,7 @@ import { AssemblyRecordsService } from './assembly-records.service';
 
 jest.mock('../../../common/utils/floor-gate.util', () => ({
   assertItemNotCancelled: jest.fn().mockResolvedValue(undefined),
+  assertItemSkuRunning: jest.fn().mockResolvedValue(undefined),
   assertPiHasActiveFloor: jest.fn().mockResolvedValue(undefined),
 }));
 jest.mock('../../../common/utils/advisory-lock.util', () => ({

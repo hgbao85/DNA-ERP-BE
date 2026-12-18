@@ -12,10 +12,14 @@ import type { PrismaTx } from '../../prisma/prisma.service';
  * (2026-08-31) - MỌI hành động ghi trên xưởng (xuất sắt/vật tư, báo sản lượng, KCS duyệt, và các
  * công đoạn sau này như Đan/Chuyền kiểm/Đóng gói) đều phải qua gate này trước khi ghi bất cứ gì.
  *
- * Quy tắc PI-level xuyên suốt: chỉ cần ÍT NHẤT 1 SKU bất kỳ trong PI đang
- * ProductionOrder.floorStage=ACTIVE là đủ - KHÔNG bắt buộc CHÍNH SKU/order đang thao tác phải
- * ACTIVE (Phôi cắt sắt/gộp PI chung cho mọi SKU trong đó, không tách được theo từng SKU - cùng lý
- * do PiListBoard bên FE gộp theo PI, xem components/sanxuat/core.tsx).
+ * Quy tắc 2 tầng (18/12/2026):
+ *  - Tầng LỆNH (PI): PI phải có ÍT NHẤT 1 SKU đang ProductionOrder.floorStage=ACTIVE (QLSX đã bấm "Bắt đầu", chưa dừng / kết thúc).
+ *  - Tầng SKU: việc ghi MỚI gắn với 1 SKU (production order) chỉ được làm khi chính SKU đó ACTIVE - tạm dừng 1 SKU của lệnh gộp
+ *    thì xưởng không báo thêm cho SKU đó dù SKU khác của lệnh vẫn chạy. Các hàm đi từ SKU (assertItemPiHasActiveFloor / ...Locked /
+ *    assertOrderPiHasActiveFloor) kiểm cả 2 tầng theo mặc định; chỗ gọi thuộc diện miễn (KCS chấm việc đã làm, trả / nhận lại vật
+ *    tư, ký nhận phiếu đã xuất) truyền `{ skuGate: false }`. Nguyên tắc: chặn việc MỚI, cho HOÀN TẤT việc đã phát sinh.
+ *  - Phôi cắt chung PI nhưng mỗi đợt cắt đã gắn đúng 1 SKU (CutBundle.productionOrderId từ 21/09/2026) nên báo cắt cũng chặn theo SKU
+ *    (assertOrderSkuRunning).
  *
  * ĐỘC LẬP với ProductionOrder.status (vẫn RELEASED ngay khi Sếp duyệt như cũ, mua vật tư/xuất sắt
  * kích hoạt tự động không chờ QLSX) - xem enum ProductionOrderFloorStage (schema.prisma) tại sao 2
@@ -67,23 +71,90 @@ export async function assertPiHasActiveFloor(
   }
 }
 
+/** Tuỳ chọn của các hàm cổng đi từ SKU. `skuGate: false` = chỗ gọi miễn kiểm riêng SKU (chỉ còn cổng cấp lệnh): KCS chấm việc đã làm,
+ *  trả / nhận lại vật tư, ký nhận phiếu đã xuất, nhập đan đã giao. */
+export interface FloorGateOptions {
+  skuGate?: boolean;
+}
+
+/** Câu 409 khi SKU không ở trạng thái chạy (PAUSED / PENDING / FINISHED). Mã SKU = factoryCode, số LSX = lsxCode (không có thì mã PI). */
+export function skuNotRunningMessage(
+  stage: ProductionOrderFloorStage,
+  skuCode: string,
+  lsx: string,
+): string {
+  if (stage === ProductionOrderFloorStage.PAUSED) {
+    return `SKU ${skuCode} của lệnh ${lsx} đang tạm dừng - QLSX bấm "Tiếp tục" rồi mới làm được.`;
+  }
+  if (stage === ProductionOrderFloorStage.PENDING) {
+    return `SKU ${skuCode} của lệnh ${lsx} chưa được QLSX bấm "Bắt đầu" - chưa làm được.`;
+  }
+  return `SKU ${skuCode} của lệnh ${lsx} đã "Kết thúc" - không ghi thêm được.`;
+}
+
+function assertSkuStageRunning(
+  stage: ProductionOrderFloorStage | null | undefined,
+  skuCode: string | null | undefined,
+  lsxCode: string | null | undefined,
+  piCode: string | null | undefined,
+): void {
+  if (stage == null || stage === ProductionOrderFloorStage.ACTIVE) return;
+  throw new ConflictException(
+    skuNotRunningMessage(stage, skuCode ?? '?', lsxCode ?? piCode ?? '?'),
+  );
+}
+
+/** Chỉ gọi khi SKU đã bị chặn (đường hiếm, giống assertPiHasActiveFloor): đọc nhãn (mã SKU, số LSX / mã PI) rồi ném 409. */
+async function throwSkuNotRunning(
+  prisma: PrismaTx,
+  productionInvoiceItemId: bigint,
+  stage: ProductionOrderFloorStage,
+): Promise<never> {
+  const item = await prisma.productionInvoiceItem.findUniqueOrThrow({
+    where: { id: productionInvoiceItemId },
+    select: {
+      lsxCode: true,
+      mfgProduct: { select: { factoryCode: true } },
+      productionInvoice: { select: { code: true } },
+    },
+  });
+  assertSkuStageRunning(
+    stage,
+    item.mfgProduct?.factoryCode,
+    item.lsxCode,
+    item.productionInvoice?.code,
+  );
+  throw new ConflictException('SKU này chưa chạy - chưa làm được.'); // không tới được (stage != ACTIVE)
+}
+
 /**
  * Cùng assertPiHasActiveFloor() nhưng đi từ productionInvoiceItemId (nơi gọi đã có sẵn
  * ProductionOrder trong tay - vd MaterialIssuesService/ProductionBatchesService.create() vừa
  * findOrderOrThrow() xong - dùng thẳng order.productionInvoiceItemId, KHÔNG fetch lại order) - tự
  * tra tiếp productionInvoiceItem -> PI rồi gọi hàm lõi ở trên.
+ *
+ * 18/12/2026: kiểm thêm CHÍNH SKU đó đang ACTIVE (cùng 1 truy vấn đọc dòng SKU) - xem `FloorGateOptions`.
  */
 export async function assertItemPiHasActiveFloor(
   prisma: PrismaTx,
   productionInvoiceItemId: bigint,
   actionLabel: string,
+  opts: FloorGateOptions = {},
 ): Promise<void> {
   const item = await prisma.productionInvoiceItem.findUniqueOrThrow({
     where: { id: productionInvoiceItemId },
-    select: { productionInvoiceId: true, cancelledAt: true },
+    select: {
+      productionInvoiceId: true,
+      cancelledAt: true,
+      productionOrder: { select: { floorStage: true } },
+    },
   });
   throwIfCancelled(item.cancelledAt, actionLabel);
   await assertPiHasActiveFloor(prisma, item.productionInvoiceId!, actionLabel);
+  const stage = item.productionOrder?.floorStage;
+  if (opts.skuGate !== false && stage != null && stage !== ProductionOrderFloorStage.ACTIVE) {
+    await throwSkuNotRunning(prisma, productionInvoiceItemId, stage);
+  }
 }
 
 /**
@@ -96,12 +167,112 @@ export async function assertOrderPiHasActiveFloor(
   prisma: PrismaTx,
   productionOrderId: bigint,
   actionLabel: string,
+  opts: FloorGateOptions = {},
 ): Promise<void> {
   const order = await prisma.productionOrder.findUniqueOrThrow({
     where: { id: productionOrderId },
     select: { productionInvoiceItemId: true },
   });
-  await assertItemPiHasActiveFloor(prisma, order.productionInvoiceItemId, actionLabel);
+  await assertItemPiHasActiveFloor(prisma, order.productionInvoiceItemId, actionLabel, opts);
+}
+
+/**
+ * Chỉ kiểm CHÍNH SKU (lệnh sản xuất) đang ACTIVE, không kiểm cổng cấp lệnh - cho chỗ gọi đã có cổng PI riêng (steel-issues báo cắt /
+ * công đoạn chi tiết, floor-scan, chuyền kiểm, đóng gói...) và nay phải chặn thêm theo SKU. `allowCutContinued`: SKU đã huỷ mà QLSX cho
+ * cắt tiếp (isCutContinuedForOrder) vẫn qua.
+ */
+export async function assertOrderSkuRunning(
+  prisma: PrismaTx,
+  productionOrderId: bigint,
+  opts: { allowCutContinued?: boolean } = {},
+): Promise<void> {
+  const order = await prisma.productionOrder.findUniqueOrThrow({
+    where: { id: productionOrderId },
+    select: { floorStage: true, productionInvoiceItemId: true },
+  });
+  if (order.floorStage === ProductionOrderFloorStage.ACTIVE) return;
+  if (opts.allowCutContinued && (await isCutContinuedForOrder(prisma, productionOrderId))) return;
+  await throwSkuNotRunning(prisma, order.productionInvoiceItemId, order.floorStage);
+}
+
+/** Như assertOrderSkuRunning() nhưng đi từ dòng SKU (productionInvoiceItemId) - cho nơi gọi đã có cổng cấp lệnh riêng. */
+export async function assertItemSkuRunning(
+  prisma: PrismaTx,
+  productionInvoiceItemId: bigint,
+): Promise<void> {
+  const item = await prisma.productionInvoiceItem.findUniqueOrThrow({
+    where: { id: productionInvoiceItemId },
+    select: { productionOrder: { select: { floorStage: true } } },
+  });
+  const stage = item.productionOrder?.floorStage;
+  if (stage != null && stage !== ProductionOrderFloorStage.ACTIVE) {
+    await throwSkuNotRunning(prisma, productionInvoiceItemId, stage);
+  }
+}
+
+/** Như assertOrderSkuRunning() nhưng khoá dòng lệnh (FOR UPDATE) trong transaction ghi - QLSX bấm "Tạm dừng" đúng lúc không lọt. */
+export async function assertOrderSkuRunningLocked(
+  tx: PrismaTx,
+  productionOrderId: bigint,
+  opts: { allowCutContinued?: boolean } = {},
+): Promise<void> {
+  const rows = await tx.$queryRaw<
+    {
+      floorStage: ProductionOrderFloorStage;
+      lsxCode: string | null;
+      factoryCode: string | null;
+      code: string | null;
+    }[]
+  >`
+    SELECT po."floorStage", pii."lsxCode", mp."factoryCode", inv."code"
+    FROM "production_orders" po
+    JOIN "production_invoice_items" pii ON po."productionInvoiceItemId" = pii."id"
+    JOIN "mfg_products" mp ON mp."id" = po."mfgProductId"
+    LEFT JOIN "production_invoices" inv ON inv."id" = pii."productionInvoiceId"
+    WHERE po."id" = ${productionOrderId}
+    FOR UPDATE OF po
+  `;
+  const row = rows[0];
+  if (!row || row.floorStage === ProductionOrderFloorStage.ACTIVE) return;
+  if (opts.allowCutContinued && (await isCutContinuedForOrder(tx, productionOrderId))) return;
+  assertSkuStageRunning(row.floorStage, row.factoryCode, row.lsxCode, row.code);
+}
+
+interface LockedOrderRow {
+  id?: bigint;
+  productionInvoiceItemId?: bigint;
+  floorStage: ProductionOrderFloorStage;
+  status: ProductionOrderStatus;
+  lsxCode?: string | null;
+  factoryCode?: string | null;
+  code?: string | null;
+}
+
+/** Khoá (FOR UPDATE) mọi dòng lệnh của PI và kiểm cổng cấp lệnh; trả các dòng đã khoá để nơi gọi kiểm thêm theo SKU. */
+async function lockPiOrdersAndAssertActive(
+  tx: PrismaTx,
+  productionInvoiceId: bigint,
+  actionLabel: string,
+): Promise<LockedOrderRow[]> {
+  const rows = await tx.$queryRaw<LockedOrderRow[]>`
+    SELECT po."id", po."productionInvoiceItemId", po."floorStage", po."status",
+           pii."lsxCode", mp."factoryCode", inv."code"
+    FROM "production_orders" po
+    JOIN "production_invoice_items" pii ON po."productionInvoiceItemId" = pii."id"
+    JOIN "mfg_products" mp ON mp."id" = po."mfgProductId"
+    JOIN "production_invoices" inv ON inv."id" = pii."productionInvoiceId"
+    WHERE pii."productionInvoiceId" = ${productionInvoiceId}
+    FOR UPDATE OF po
+  `;
+  if (!rows.some((r) => r.floorStage === ProductionOrderFloorStage.ACTIVE)) {
+    if (allOrdersCancelled(rows.map((r) => r.status))) {
+      throw new ConflictException(allCancelledMessage(actionLabel));
+    }
+    throw new ConflictException(
+      `PI ${productionInvoiceId} chưa có SKU nào được QLSX bấm "Bắt đầu" (hoặc đã "Kết thúc") - chưa/không thể ${actionLabel}`,
+    );
+  }
+  return rows;
 }
 
 /**
@@ -126,40 +297,36 @@ export async function assertPiHasActiveFloorLocked(
   tx: PrismaTx,
   productionInvoiceId: bigint,
   actionLabel: string,
+  /** 18/12/2026: có `skuOrderId` thì kiểm thêm đúng SKU đó đang ACTIVE trên dòng vừa khoá (không đọc thêm). */
+  opts: { skuOrderId?: bigint } = {},
 ): Promise<void> {
-  const rows = await tx.$queryRaw<
-    { floorStage: ProductionOrderFloorStage; status: ProductionOrderStatus }[]
-  >`
-    SELECT po."floorStage", po."status"
-    FROM "production_orders" po
-    JOIN "production_invoice_items" pii ON po."productionInvoiceItemId" = pii."id"
-    WHERE pii."productionInvoiceId" = ${productionInvoiceId}
-    FOR UPDATE OF po
-  `;
-  if (!rows.some((r) => r.floorStage === ProductionOrderFloorStage.ACTIVE)) {
-    if (allOrdersCancelled(rows.map((r) => r.status))) {
-      throw new ConflictException(allCancelledMessage(actionLabel));
-    }
-    throw new ConflictException(
-      `PI ${productionInvoiceId} chưa có SKU nào được QLSX bấm "Bắt đầu" (hoặc đã "Kết thúc") - chưa/không thể ${actionLabel}`,
-    );
+  const rows = await lockPiOrdersAndAssertActive(tx, productionInvoiceId, actionLabel);
+  if (opts.skuOrderId != null) {
+    const row = rows.find((r) => r.id === opts.skuOrderId);
+    if (row) assertSkuStageRunning(row.floorStage, row.factoryCode, row.lsxCode, row.code);
   }
 }
 
 /** Cùng assertItemPiHasActiveFloorLocked() nhưng đi từ productionInvoiceItemId - xem
- *  assertItemPiHasActiveFloor() (bản không khoá) để biết khi nào dùng dạng nào. */
+ *  assertItemPiHasActiveFloor() (bản không khoá) để biết khi nào dùng dạng nào.
+ *  18/12/2026: kiểm thêm CHÍNH SKU ACTIVE trên dòng lệnh vừa khoá (cùng truy vấn khoá, không đọc thêm). */
 export async function assertItemPiHasActiveFloorLocked(
   tx: PrismaTx,
   productionInvoiceItemId: bigint,
   actionLabel: string,
+  opts: FloorGateOptions = {},
 ): Promise<void> {
   const item = await tx.productionInvoiceItem.findUniqueOrThrow({
     where: { id: productionInvoiceItemId },
     select: { productionInvoiceId: true },
   });
-  await assertPiHasActiveFloorLocked(tx, item.productionInvoiceId!, actionLabel);
+  const rows = await lockPiOrdersAndAssertActive(tx, item.productionInvoiceId!, actionLabel);
   // Đọc lại SAU khi đã khoá dòng lệnh: lượt duyệt huỷ khoá cùng dòng (FOR UPDATE) nên tới đây đã thấy kết quả huỷ nếu có.
   await assertItemNotCancelled(tx, productionInvoiceItemId, actionLabel);
+  if (opts.skuGate !== false) {
+    const row = rows.find((r) => r.productionInvoiceItemId === productionInvoiceItemId);
+    if (row) assertSkuStageRunning(row.floorStage, row.factoryCode, row.lsxCode, row.code);
+  }
 }
 
 // ─── Huỷ lệnh theo SKU - đợt 1 (23/11/2026) ─────────────────────────────────────────────────────────────────────────────

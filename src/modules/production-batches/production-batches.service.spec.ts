@@ -652,7 +652,10 @@ describe('ProductionBatchesService', () => {
       );
       expect(prisma.productionInvoiceItem.findUniqueOrThrow).toHaveBeenCalledWith({
         where: { id: 20n },
-        select: { productionInvoiceId: true, cancelledAt: true },
+        select: expect.objectContaining({
+          productionInvoiceId: true,
+          cancelledAt: true,
+        }) as unknown,
       });
       expect(prisma.productionOrder.findFirst).toHaveBeenCalledWith({
         where: {
@@ -664,8 +667,47 @@ describe('ProductionBatchesService', () => {
       expect(prisma.productionBatch.create).not.toHaveBeenCalled();
     });
 
-    it('cho phép báo khi PI có ÍT NHẤT 1 SKU ACTIVE, kể cả khi KHÔNG PHẢI chính order này', async () => {
+    // 18/12/2026 (B-P10-L4): tạm dừng riêng 1 SKU của lệnh gộp -> không báo sản lượng mới cho SKU đó, SKU khác của PI vẫn chạy.
+    const pausedSkuRow = (floorStage: string) => ({
+      productionInvoiceId: 500n,
+      cancelledAt: null,
+      lsxCode: 'MY-313',
+      mfgProduct: { factoryCode: 'GHE-X' },
+      productionInvoice: { code: 'PI-9' },
+      productionOrder: { floorStage },
+    });
+
+    it('ném ConflictException câu "đang tạm dừng" khi SKU này PAUSED dù PI còn SKU khác ACTIVE', async () => {
+      prisma.productionOrder.findFirst.mockResolvedValue({ id: 999n });
+      prisma.productionInvoiceItem.findUniqueOrThrow.mockResolvedValue(pausedSkuRow('PAUSED'));
+
+      await expect(service.create('1', dto, 'user-han', null, null)).rejects.toThrow(
+        'SKU GHE-X của lệnh MY-313 đang tạm dừng - QLSX bấm "Tiếp tục" rồi mới làm được.',
+      );
+      expect(prisma.productionBatch.create).not.toHaveBeenCalled();
+    });
+
+    it('KCS gửi / chốt phần đã báo của SKU PAUSED vẫn qua (miễn kiểm theo SKU)', async () => {
+      prisma.productionOrder.findFirst.mockResolvedValue({ id: 999n });
+      prisma.productionInvoiceItem.findUniqueOrThrow.mockResolvedValue(pausedSkuRow('PAUSED'));
+      prisma.productionBatch.findUnique.mockResolvedValue({ ...batchRow, status: 'OPEN' });
+      prisma.productionBatch.findUniqueOrThrow.mockResolvedValue({
+        ...batchRow,
+        status: 'AWAITING_QC',
+      });
+
+      await expect(
+        service.finishProductionBatch('700', 'kcs-1', 'HAN', null, { notifyKcs: false }),
+      ).resolves.toBeDefined();
+    });
+
+    it('cho phép báo khi chính SKU ACTIVE (PI có thêm SKU khác cũng ACTIVE)', async () => {
       prisma.productionOrder.findFirst.mockResolvedValue({ id: 999n }); // SKU khác trong cùng PI
+      prisma.productionInvoiceItem.findUniqueOrThrow.mockResolvedValue({
+        productionInvoiceId: 500n,
+        cancelledAt: null,
+        productionOrder: { floorStage: 'ACTIVE' }, // chính SKU này đang chạy
+      });
       prisma.productionBatch.create.mockResolvedValue(batchRow);
 
       await expect(service.create('1', dto, 'user-han', null, null)).resolves.toBeDefined();

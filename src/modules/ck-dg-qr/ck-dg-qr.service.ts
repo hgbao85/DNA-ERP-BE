@@ -24,7 +24,11 @@ import type { AppClsStore } from '../../common/interfaces/cls-store.interface';
 import { WOVEN_TRANSFER_RECEIVED } from '../woven-stock/woven-stock.service';
 import type { AuthenticatedUser } from '../../common/interfaces/jwt-payload.interface';
 import { lockBusinessKey } from '../../common/utils/advisory-lock.util';
-import { assertItemNotCancelled, assertPiHasActiveFloor } from '../../common/utils/floor-gate.util';
+import {
+  assertItemNotCancelled,
+  assertItemSkuRunning,
+  assertPiHasActiveFloor,
+} from '../../common/utils/floor-gate.util';
 import { loadLenhDisplayCodes } from '../../common/utils/lenh-code.util';
 import { parseBigIntId } from '../../common/utils/parse-bigint-id.util';
 import { writeAuditLog } from '../../prisma/extensions/audit-log.extension';
@@ -229,6 +233,7 @@ export class CkDgQrService {
     const item = await this.loadScopedItem(ws, dto.itemId);
     await assertPiHasActiveFloor(this.prisma, item.productionInvoiceId, 'báo chuyền kiểm');
     await assertItemNotCancelled(this.prisma, item.id, 'báo chuyền kiểm');
+    await assertItemSkuRunning(this.prisma, item.id); // 18/12/2026: SKU tạm dừng / chưa chạy thì không báo thêm
     const pieceId = parseBigIntId(dto.pieceId);
     const bomPiece = await this.prisma.bomPiece.findUnique({
       where: { bomRevisionId_pieceId: { bomRevisionId: item.order.bomRevisionId, pieceId } },

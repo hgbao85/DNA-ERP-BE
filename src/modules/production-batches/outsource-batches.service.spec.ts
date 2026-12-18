@@ -139,6 +139,21 @@ describe('OutsourceBatchesService', () => {
     });
   });
 
+  // 18/12/2026: nhập khung Phú Tài miễn kiểm theo SKU (hàng gia công đã làm xong, xe đã chở về) - SKU X PAUSED, SKU Y ACTIVE vẫn nhập được.
+  it('nhập khung cho SKU đang tạm dừng (PI còn SKU khác ACTIVE) -> vẫn qua', async () => {
+    (prisma.productionInvoiceItem as Record<string, jest.Mock>).findUniqueOrThrow.mockResolvedValue(
+      {
+        productionInvoiceId: 140n,
+        cancelledAt: null,
+        lsxCode: 'MY-313',
+        mfgProduct: { factoryCode: 'GHE-X' },
+        productionOrder: { floorStage: 'PAUSED' },
+      },
+    );
+    await service.report('129', { pieceId: '341', qty: 6 }, 'u-pt', PT_KEEPER, 'k-paused');
+    expect((prisma.productionBatch as Record<string, jest.Mock>).create).toHaveBeenCalled();
+  });
+
   it('chặn vượt số cần: cần 10, đã nhập 4 -> nhập 7 bị chặn', async () => {
     await expect(
       service.report('129', { pieceId: '341', qty: 7 }, 'u-pt', PT_KEEPER),

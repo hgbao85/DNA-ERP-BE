@@ -15,6 +15,7 @@ import {
 } from '../../../common/utils/assembly-progress.util';
 import {
   assertItemNotCancelled,
+  assertItemSkuRunning,
   assertPiHasActiveFloor,
 } from '../../../common/utils/floor-gate.util';
 import { vnDayKey, vnDayStart } from '../../../common/utils/floor-stats.util';
@@ -144,6 +145,7 @@ export class AssemblyRecordsService {
     }
     await assertItemNotCancelled(this.prisma, item.id, 'báo lắp ráp');
     await assertPiHasActiveFloor(this.prisma, item.productionInvoiceId!, 'báo lắp ráp');
+    await assertItemSkuRunning(this.prisma, item.id); // 18/12/2026: chặn theo SKU
     const assembledAt = this.resolveAssembledAt(dto.assembledOn);
 
     await this.prisma.$transaction(async (tx) => {

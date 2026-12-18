@@ -21,6 +21,7 @@ import { lockBusinessKey } from '../../common/utils/advisory-lock.util';
 import {
   assertItemPiHasActiveFloor,
   assertItemPiHasActiveFloorLocked,
+  type FloorGateOptions,
 } from '../../common/utils/floor-gate.util';
 import { parseBigIntId } from '../../common/utils/parse-bigint-id.util';
 import { isCancelledOrder } from '../../common/utils/cancelled-order.util';
@@ -174,10 +175,16 @@ export class MaterialIssuesService {
     productionOrderId: string,
     dto: CreateMaterialIssueDto,
     warehouseScope: string | null,
+    gate: FloorGateOptions = {},
   ): Promise<PreparedMaterialIssue> {
     this.assertConsumableStage(dto.stage);
     const order = await this.findOrderOrThrow(productionOrderId);
-    await assertItemPiHasActiveFloor(this.prisma, order.productionInvoiceItemId, 'xuất vật tư');
+    await assertItemPiHasActiveFloor(
+      this.prisma,
+      order.productionInvoiceItemId,
+      'xuất vật tư',
+      gate,
+    );
     const materialBigId = parseBigIntId(dto.materialId);
     // Đợt 7 (chia 9 kho): vật tư Hàn của lệnh xưởng Phước An xuất từ kho Hàn Phước An.
     const piItem = await this.prisma.productionInvoiceItem.findUniqueOrThrow({
@@ -200,6 +207,7 @@ export class MaterialIssuesService {
     p: PreparedMaterialIssue,
     issuedById: string,
     idempotencyKey?: string,
+    gate: FloorGateOptions = {},
   ): Promise<MaterialIssueRow> {
     const { order, materialBigId, warehouse, dto } = p;
     // Khoá advisory theo (H2 fix) - resolvePlannedQty/sumIssued/create trước đây đọc-rồi-ghi
@@ -209,7 +217,12 @@ export class MaterialIssuesService {
     // pg_advisory_xact_lock qua lockBusinessKey() - xem comment ở đó.
     {
       await lockBusinessKey(tx, `material-issue:${order.id}:${dto.stage}:${materialBigId}`);
-      await assertItemPiHasActiveFloorLocked(tx, order.productionInvoiceItemId, 'xuất vật tư');
+      await assertItemPiHasActiveFloorLocked(
+        tx,
+        order.productionInvoiceItemId,
+        'xuất vật tư',
+        gate,
+      );
 
       const plannedQty = await this.resolvePlannedQty(
         tx,
@@ -348,6 +361,7 @@ export class MaterialIssuesService {
       this.prisma,
       issue.productionOrder.productionInvoiceItemId,
       'xác nhận nhận vật tư',
+      { skuGate: false }, // ký nhận phiếu ĐÃ xuất trước khi dừng - không chặn theo SKU (18/12/2026)
     );
 
     const issuedQty = issue.issuedQty.toNumber();

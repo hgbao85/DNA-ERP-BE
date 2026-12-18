@@ -38,11 +38,13 @@ export class KcsCkDefectsService {
     private readonly notifications: NotificationsService,
   ) {}
 
-  /** Lệnh đang chạy (đã Bắt đầu) có mảnh đã về chuyền kiểm mà chưa qua kiểm hết - KCS chọn lệnh / SKU / mảnh để ghi lỗi. */
+  /** Lệnh đang chạy hoặc tạm dừng (KCS vẫn chấm việc đã làm, 18/12/2026) có mảnh đã về chuyền kiểm mà chưa qua kiểm hết - KCS chọn lệnh / SKU / mảnh để ghi lỗi. */
   async listOpenItems() {
     const orders = await this.prisma.productionOrder.findMany({
       where: {
-        floorStage: ProductionOrderFloorStage.ACTIVE,
+        floorStage: {
+          in: [ProductionOrderFloorStage.ACTIVE, ProductionOrderFloorStage.PAUSED],
+        },
         productionInvoiceItem: { cancelledAt: null, productionInvoiceId: { not: null } },
       },
       select: {

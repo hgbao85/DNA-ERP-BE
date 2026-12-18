@@ -180,8 +180,8 @@ export class SkusController {
     BUSINESS_ROLES.SPEC_ACCESSORY_PACKAGING_STAFF,
     DEFAULT_ROLES.ADMIN,
   )
-  cancelReopen(@Param('id') id: string) {
-    return this.skusService.cancelReopen(id);
+  cancelReopen(@Param('id') id: string, @CurrentUser('id') actorUserId: string) {
+    return this.skusService.cancelReopen(id, actorUserId);
   }
 
   @Post(':id/approve-parts')

@@ -685,6 +685,7 @@ export class ProductionBatchesService {
         this.prisma,
         batch.productionOrder.productionInvoiceItemId,
         gateLabel,
+        { skuGate: false }, // gửi KCS phần đã báo: hoàn tất việc đã phát sinh, không chặn theo SKU (18/12/2026)
       );
     }
     if (batch.reportedQty <= 0) {
@@ -1069,7 +1070,9 @@ export class ProductionBatchesService {
     const kcsOnCancelled =
       opts.allowCancelled === true && (await isOrderCancelledById(this.prisma, order.id));
     if (!kcsOnCancelled) {
-      await assertItemPiHasActiveFloor(this.prisma, order.productionInvoiceItemId, gateLabel);
+      await assertItemPiHasActiveFloor(this.prisma, order.productionInvoiceItemId, gateLabel, {
+        skuGate: false, // gửi KCS phần đã báo: không chặn theo SKU (18/12/2026)
+      });
     }
     const pieceBigId = parseBigIntId(dto.pieceId);
 
@@ -1077,7 +1080,9 @@ export class ProductionBatchesService {
       async (tx) => {
         await lockBusinessKey(tx, `piece-step-bundle:${order.id}:${pieceBigId}:${dto.step}`);
         if (!kcsOnCancelled) {
-          await assertItemPiHasActiveFloorLocked(tx, order.productionInvoiceItemId, gateLabel);
+          await assertItemPiHasActiveFloorLocked(tx, order.productionInvoiceItemId, gateLabel, {
+            skuGate: false,
+          });
         }
         // Câu chung khi không còn lần báo nào chưa chấm (vừa được chốt bởi bên kia) - dùng mã mảnh, không id thô.
         const noPendingMessage = async (): Promise<string> => {

@@ -175,7 +175,10 @@ describe('KcsCkDefectsService', () => {
     const r = await service.listOpenItems();
     expect(prisma.productionOrder.findMany).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: expect.objectContaining({ floorStage: ProductionOrderFloorStage.ACTIVE }) as object,
+        // 18/12/2026: KCS chấm việc đã làm nên SKU tạm dừng vẫn hiện trong danh sách chọn.
+        where: expect.objectContaining({
+          floorStage: { in: [ProductionOrderFloorStage.ACTIVE, ProductionOrderFloorStage.PAUSED] },
+        }) as object,
       }),
     );
     expect(r.map((i) => i.productionInvoiceItemId)).toEqual(['70']);

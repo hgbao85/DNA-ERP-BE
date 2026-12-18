@@ -157,6 +157,10 @@ function buildSteelPrisma(world: World) {
       ]),
     ),
     findFirst: jest.fn().mockResolvedValue({ id: SKU_A }),
+    // 18/12/2026: cổng theo SKU đọc dòng lệnh - mặc định SKU đang chạy.
+    findUniqueOrThrow: jest
+      .fn()
+      .mockResolvedValue({ floorStage: 'ACTIVE', productionInvoiceItem: null }),
     findUnique: jest
       .fn()
       .mockImplementation((a: { where: { id: bigint } }) =>

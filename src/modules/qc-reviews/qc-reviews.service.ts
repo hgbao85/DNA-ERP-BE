@@ -1179,7 +1179,10 @@ export class QcReviewsService {
     }
     // Câu 4 (24/11/2026): lô của SKU đã huỷ KCS vẫn chấm nốt - bỏ cổng xưởng.
     if (!(await isOrderCancelledById(this.prisma, batch.productionOrderId))) {
-      await assertOrderPiHasActiveFloor(this.prisma, batch.productionOrderId, 'duyệt KCS');
+      // KCS chấm việc đã làm: không chặn theo SKU tạm dừng (18/12/2026), chỉ cổng cấp lệnh.
+      await assertOrderPiHasActiveFloor(this.prisma, batch.productionOrderId, 'duyệt KCS', {
+        skuGate: false,
+      });
     }
 
     const shortQty = dto.shortQty ?? 0;
@@ -1363,6 +1366,7 @@ export class QcReviewsService {
         this.prisma,
         bundle.productionOrderId,
         'duyệt KCS công đoạn',
+        { skuGate: false }, // KCS chấm việc đã làm (18/12/2026)
       );
     }
 

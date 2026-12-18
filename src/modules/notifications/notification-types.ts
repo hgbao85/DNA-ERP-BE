@@ -184,6 +184,10 @@ export interface SkuNotificationParams {
   productName: string;
   reason?: string;
   hasSalesOrder?: boolean;
+  /** SKU_REOPEN_CANCELLED: nhánh bị huỷ sửa lại ("Định mức mảnh" / "Định mức chi tiết"); thiếu thì ghi chung "Định mức". */
+  trackLabel?: string;
+  /** SKU_REOPEN_CANCELLED: true = chỉ báo KHSX (bản sửa mới ở bước KHSX duyệt, chưa tới Sếp). */
+  skipBoss?: boolean;
 }
 
 const skuLabel = (p: SkuNotificationParams) => `${p.factoryCode} – ${p.productName}`;
@@ -1097,6 +1101,26 @@ const notificationTypeDefinitions = {
     message: () => 'KHSX đã gửi - cả định mức mảnh và chi tiết đã xong.',
     link: () => ({ module: 'boss', page: 'cho-duyet' }),
     recipients: skuNeedsQuotaRecipients(BUSINESS_ROLES.BOSS),
+  } satisfies NotificationTypeDef<SkuNotificationParams>,
+
+  /** Huỷ "Mở lại để sửa" (POST .../reopen/cancel): việc duyệt bản sửa của KHSX / Sếp tự biến mất nên báo cho họ biết.
+   *  Tin thông tin, không gửi người bấm. `skipBoss` = chỉ KHSX (bản sửa chưa tới Sếp). */
+  SKU_REOPEN_CANCELLED: {
+    category: 'INFO',
+    severity: 'INFO',
+    entityType: 'SKU',
+    title: (p: SkuNotificationParams) => `Đã rút bản sửa định mức: ${p.factoryCode}`,
+    message: (p: SkuNotificationParams) =>
+      `${p.trackLabel ?? 'Định mức'} huỷ sửa lại - định mức đang dùng giữ nguyên, không cần duyệt nữa.`,
+    // Sếp mở về Tổng hợp chờ duyệt; KHSX (không vào được phân hệ Sếp) mở về Kế hoạch SX › Duyệt SKU.
+    link: () => ({
+      module: 'boss',
+      page: 'cho-duyet',
+      alternatives: [{ module: 'production_plan', page: 'duyet-sku' }],
+    }),
+    recipients: (p: SkuNotificationParams) => ({
+      roles: [...(p.skipBoss ? [] : [BUSINESS_ROLES.BOSS]), BUSINESS_ROLES.PRODUCTION_PLANNER],
+    }),
   } satisfies NotificationTypeDef<SkuNotificationParams>,
 
   /** Sếp duyệt cuối (POST .../approve) - báo lại cho mọi bên đã góp tay (KHSX + 2 role Spec).

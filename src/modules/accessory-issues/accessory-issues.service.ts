@@ -12,6 +12,7 @@ import { lockBusinessKey } from '../../common/utils/advisory-lock.util';
 import {
   assertItemPiHasActiveFloor,
   assertItemPiHasActiveFloorLocked,
+  type FloorGateOptions,
 } from '../../common/utils/floor-gate.util';
 import { parseBigIntId } from '../../common/utils/parse-bigint-id.util';
 import { NOT_CANCELLED_ORDER } from '../../common/utils/cancelled-order.util';
@@ -107,9 +108,15 @@ export class AccessoryIssuesService {
     productionOrderId: string,
     dto: { materialId: string; issuedQty: number; note?: string },
     warehouseScope: string | null,
+    gate: FloorGateOptions = {},
   ): Promise<PreparedAccessoryIssue> {
     const order = await this.findOrderOrThrow(productionOrderId);
-    await assertItemPiHasActiveFloor(this.prisma, order.productionInvoiceItemId, 'xuất phụ kiện');
+    await assertItemPiHasActiveFloor(
+      this.prisma,
+      order.productionInvoiceItemId,
+      'xuất phụ kiện',
+      gate,
+    );
     const materialBigId = parseBigIntId(dto.materialId);
     // Báo sớm lúc lập phiếu nếu vật tư không thuộc định mức phụ kiện của lệnh (trần số lượng kiểm lại lúc xác nhận).
     await this.plannedQtyOrThrow(this.prisma, order, materialBigId);
@@ -154,6 +161,7 @@ export class AccessoryIssuesService {
     p: PreparedAccessoryIssue,
     issuedById: string,
     idempotencyKey?: string,
+    gate: FloorGateOptions = {},
   ): Promise<AccessoryIssueRow> {
     const { order, materialBigId, sourceWarehouse, issuedQty } = p;
     if (idempotencyKey) {
@@ -165,7 +173,12 @@ export class AccessoryIssuesService {
     }
     // Lần xuất đầu tiên của (lệnh, vật tư) chưa có dòng nào để FOR UPDATE - khoá advisory như đóng gói.
     await lockBusinessKey(tx, `accessory-issue:${order.id}:${materialBigId}`);
-    await assertItemPiHasActiveFloorLocked(tx, order.productionInvoiceItemId, 'xuất phụ kiện');
+    await assertItemPiHasActiveFloorLocked(
+      tx,
+      order.productionInvoiceItemId,
+      'xuất phụ kiện',
+      gate,
+    );
 
     const plannedQty = await this.plannedQtyOrThrow(tx, order, materialBigId);
     const issuedSoFar = round4(await this.sumIssued(tx, order.id, materialBigId));

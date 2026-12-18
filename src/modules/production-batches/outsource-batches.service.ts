@@ -279,7 +279,10 @@ export class OutsourceBatchesService {
     ) {
       throw new BadRequestException('Lệnh đã kết thúc hoặc đã huỷ - không nhập thêm được');
     }
-    await assertItemPiHasActiveFloor(this.prisma, order.productionInvoiceItemId, 'nhập khung');
+    // Nhập khung Phú Tài MIỄN kiểm theo SKU (người dùng chốt 18/12/2026): hàng gia công đã làm xong, xe đã chở về - như nhập đan.
+    await assertItemPiHasActiveFloor(this.prisma, order.productionInvoiceItemId, 'nhập khung', {
+      skuGate: false,
+    });
     const bomPiece = await this.prisma.bomPiece.findUnique({
       where: { bomRevisionId_pieceId: { bomRevisionId: order.bomRevisionId, pieceId } },
       include: { piece: { select: { name: true } } },
@@ -297,7 +300,9 @@ export class OutsourceBatchesService {
         async (tx) => {
           // Cùng khoá với KCS chấm lô (ProductionBatchesService.lockBatchKeysInTx).
           await lockBusinessKey(tx, `production-batch-open:${order.id}:${pieceId}:${stage}`);
-          await assertItemPiHasActiveFloorLocked(tx, order.productionInvoiceItemId, 'nhập khung');
+          await assertItemPiHasActiveFloorLocked(tx, order.productionInvoiceItemId, 'nhập khung', {
+            skuGate: false,
+          });
           const agg = await tx.productionBatch.aggregate({
             where: { productionOrderId: order.id, pieceId, stage },
             _sum: { reportedQty: true },

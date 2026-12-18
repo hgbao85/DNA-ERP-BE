@@ -3293,7 +3293,7 @@ describe('SkusService', () => {
       );
       prisma.planForm.findUniqueOrThrow.mockResolvedValue(planForm({ status: 'APPROVED' }));
 
-      await service.cancelReopen('5');
+      await service.cancelReopen('5', 'user-spec');
 
       expect(prisma.planForm.updateMany).toHaveBeenCalledWith({
         where: { id: 5n, status: 'IN_PROGRESS' },
@@ -3319,9 +3319,9 @@ describe('SkusService', () => {
       prisma.planForm.findUnique.mockResolvedValue(
         planForm({ status: 'APPROVED', ...approvedBoth }),
       );
-      await expect(service.cancelReopen('5')).rejects.toThrow(ConflictException);
+      await expect(service.cancelReopen('5', 'user-spec')).rejects.toThrow(ConflictException);
       prisma.planForm.findUnique.mockResolvedValue(planForm({ status: 'IN_PROGRESS' }));
-      await expect(service.cancelReopen('5')).rejects.toThrow(ConflictException);
+      await expect(service.cancelReopen('5', 'user-spec')).rejects.toThrow(ConflictException);
       expect(bomRevisionsService.discardReopenDraft).not.toHaveBeenCalled();
     });
 
@@ -3344,6 +3344,217 @@ describe('SkusService', () => {
         ),
       );
       expect((await service.findOne('5')).reopened).toBe(false);
+    });
+
+    // 18/12/2026 (lỗi 1 đợt 2): bảng thay đổi so với bản đang dùng + tin rút bản sửa.
+    describe('reopenDiff + tin SKU_REOPEN_CANCELLED', () => {
+      const ACTIVE = 10n;
+      const DRAFT = 11n;
+      type W = { bomRevisionId?: bigint | { in: bigint[] }; status?: string };
+      const forRevs = <T extends { bomRevisionId: bigint }>(rows: T[]) =>
+        jest.fn((args?: { where?: W }) => {
+          const w = args?.where?.bomRevisionId;
+          const ids = w === undefined ? null : typeof w === 'bigint' ? [w] : w.in;
+          return Promise.resolve(ids ? rows.filter((r) => ids.includes(r.bomRevisionId)) : rows);
+        });
+      const steel = (
+        id: bigint,
+        rev: bigint,
+        segId: bigint,
+        code: string,
+        cut: number,
+        qty: number,
+        steps: string[],
+      ) => ({
+        id,
+        bomRevisionId: rev,
+        pieceId: 1n,
+        segmentSpecId: segId,
+        qtyPerPiece: qty,
+        processSteps: steps,
+        note: null,
+        segmentSpec: {
+          materialId: segId,
+          cutLengthMm: cut,
+          material: { code, name: `Sắt ${code}`, spec: null, unit: 'cây' },
+        },
+      });
+      const piece = (id: bigint, rev: bigint) => ({
+        id,
+        bomRevisionId: rev,
+        pieceId: 1n,
+        qtyPerUnit: 1,
+        needsHan: false,
+        needsSon: false,
+        needsGo: false,
+        piece: { name: 'Khung' },
+      });
+      const accessory = (id: bigint, rev: bigint, qty: number) => ({
+        id,
+        bomRevisionId: rev,
+        materialId: 31n,
+        kind: 'PACKAGING',
+        spec: null,
+        qtyPerUnit: { toNumber: () => qty },
+        material: {
+          code: 'NHAN-KT',
+          name: 'Nhãn khóa thùng',
+          spec: null,
+          unit: 'cái',
+          detailKind: null,
+          materialGroupId: 904n,
+        },
+      });
+
+      /** PlanForm 5 đang sửa lại: bản ACTIVE 10 (không thuộc PF nào) + bản DRAFT 11 của PF 5. */
+      const mockReopened = (status: string, extra: Record<string, unknown> = {}) => {
+        prisma.planForm.findUnique.mockResolvedValue(planForm({ status, ...extra }));
+        prisma.planForm.findUniqueOrThrow.mockResolvedValue(planForm({ status: 'APPROVED' }));
+        prisma.bomRevision.findMany.mockImplementation(
+          (args: { where: { status?: string; sourcePlanFormId?: unknown } }) =>
+            Promise.resolve(
+              args.where.status === 'ACTIVE'
+                ? [{ mfgProductId: 2n }]
+                : [{ id: DRAFT, sourcePlanFormId: 5n, status: 'DRAFT', mfgProductId: 2n }],
+            ),
+        );
+        prisma.bomRevision.findFirst.mockImplementation((args: { where: { status?: string } }) =>
+          Promise.resolve(args.where.status === 'DRAFT' ? { id: DRAFT } : { id: ACTIVE }),
+        );
+      };
+
+      it('findOne nhánh MANH: dòng đổi số, dòng bỏ, dòng thêm (item đọc được, công đoạn đúng thứ tự)', async () => {
+        mockReopened('IN_PROGRESS');
+        prisma.bomPiece.findMany = forRevs([piece(1n, ACTIVE), piece(2n, DRAFT)]);
+        prisma.pieceBom.findMany = forRevs([
+          steel(1n, ACTIVE, 100n, 'SAT-002', 450, 4, ['DAP', 'CAT']),
+          steel(2n, ACTIVE, 101n, 'SAT-003', 300, 2, []),
+          steel(3n, DRAFT, 100n, 'SAT-002', 450, 6, ['CAT', 'DAP']),
+          steel(4n, DRAFT, 102n, 'SAT-004', 200, 1, []),
+        ]);
+
+        const dto = await service.findOne('5');
+
+        expect(dto.reopenDiff?.activeRevisionId).toBe('10');
+        expect(dto.reopenDiff?.draftRevisionId).toBe('11');
+        expect(dto.reopenDiff?.lines.map((l) => ({ ...l }))).toEqual([
+          {
+            branch: 'MANH',
+            group: 'Khung',
+            item: 'SAT-002 Sắt SAT-002 · 450 mm · Cắt + Dập',
+            unit: 'cây',
+            oldQty: 4,
+            newQty: 6,
+          },
+          {
+            branch: 'MANH',
+            group: 'Khung',
+            item: 'SAT-003 Sắt SAT-003 · 300 mm · Trơn',
+            unit: 'cây',
+            oldQty: 2,
+            newQty: null,
+          },
+          {
+            branch: 'MANH',
+            group: 'Khung',
+            item: 'SAT-004 Sắt SAT-004 · 200 mm · Trơn',
+            unit: 'cây',
+            oldQty: null,
+            newQty: 1,
+          },
+        ]);
+      });
+
+      it('findOne nhánh DETAIL: dòng thêm (oldQty null) và dòng bỏ (newQty null); dòng giữ nguyên không có mặt', async () => {
+        mockReopened('WAITING_BOSS_APPROVAL');
+        const other = (id: bigint, rev: bigint, materialId: bigint) => ({
+          ...accessory(id, rev, 3),
+          materialId,
+          kind: 'ACCESSORY',
+          material: {
+            ...accessory(id, rev, 3).material,
+            code: `PK-${materialId}`,
+            name: 'Phụ kiện',
+          },
+        });
+        prisma.bomAccessoryItem.findMany = forRevs([
+          accessory(1n, ACTIVE, 1),
+          accessory(2n, DRAFT, 1), // giữ nguyên
+          other(3n, ACTIVE, 40n), // bị bỏ
+          other(4n, DRAFT, 41n), // mới thêm
+        ]);
+
+        const dto = await service.findOne('5');
+
+        const lines = (dto.reopenDiff?.lines ?? []).map((l) => ({ ...l }));
+        expect(lines).toEqual([
+          {
+            branch: 'DETAIL',
+            group: 'Phụ kiện',
+            item: 'PK-40 Phụ kiện',
+            unit: 'cái',
+            oldQty: 3,
+            newQty: null,
+          },
+          {
+            branch: 'DETAIL',
+            group: 'Phụ kiện',
+            item: 'PK-41 Phụ kiện',
+            unit: 'cái',
+            oldQty: null,
+            newQty: 3,
+          },
+        ]);
+      });
+
+      it('huỷ lúc IN_PROGRESS có nhánh mảnh đã nộp KHSX -> chỉ báo KHSX (skipBoss), người bấm là actorId', async () => {
+        mockReopened('IN_PROGRESS', {
+          manhReviews: [{ group: 'SAT', status: null }],
+          detailReviews: [{ group: 'DAY_SON', status: 'REJECTED' }],
+        });
+
+        await service.cancelReopen('5', 'user-spec');
+
+        expect(notificationsService.emit).toHaveBeenCalledWith('SKU_REOPEN_CANCELLED', {
+          entityId: '5',
+          actorId: 'user-spec',
+          params: expect.objectContaining({
+            factoryCode: 'SKU-01',
+            trackLabel: 'Định mức mảnh',
+            skipBoss: true,
+          }) as unknown,
+        });
+      });
+
+      it('huỷ khi chưa gửi ai (IN_PROGRESS, không nhánh nào chờ KHSX) -> không phát tin', async () => {
+        mockReopened('IN_PROGRESS', {
+          manhReviews: [{ group: 'SAT', status: 'REJECTED' }],
+          detailReviews: [{ group: 'DAY_SON', status: 'APPROVED' }],
+        });
+
+        await service.cancelReopen('5', 'user-spec');
+
+        expect(notificationsService.emit).not.toHaveBeenCalled();
+      });
+
+      it('huỷ lúc chờ Sếp -> báo cả Giám đốc + KHSX (không skipBoss), nhãn nhánh suy từ bảng thay đổi', async () => {
+        mockReopened('WAITING_BOSS_APPROVAL', {
+          manhReviews: [{ group: 'SAT', status: 'APPROVED' }],
+          detailReviews: [{ group: 'DAY_SON', status: 'APPROVED' }],
+        });
+        prisma.bomAccessoryItem.findMany = forRevs([
+          accessory(1n, ACTIVE, 1),
+          accessory(2n, DRAFT, 2),
+        ]);
+
+        await service.cancelReopen('5', 'user-spec');
+
+        const call = notificationsService.emit.mock.calls.find(
+          (c: unknown[]) => c[0] === 'SKU_REOPEN_CANCELLED',
+        ) as [string, { params: { trackLabel?: string; skipBoss?: boolean } }];
+        expect(call[1].params.trackLabel).toBe('Định mức chi tiết');
+        expect(call[1].params.skipBoss).toBeUndefined();
+      });
     });
   });
 });

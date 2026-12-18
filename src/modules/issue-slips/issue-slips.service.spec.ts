@@ -1219,12 +1219,14 @@ describe('IssueSlipsService - phiếu xuất XK (Đợt 6, bản v8 YC4)', () =>
         '70',
         expect.objectContaining({ materialId: '20', issuedQty: 5 }),
         'vat-tu-tp',
+        { skuGate: false }, // xác nhận phiếu đã lập: miễn SKU tạm dừng (18/12/2026)
       );
       expect(packaging.createInTx).toHaveBeenCalledWith(
         prisma,
         expect.anything(),
         'u-pk',
         'issue-slip:9:line:31',
+        { skuGate: false },
       );
       expect(prisma.issueSlipLine.update).toHaveBeenCalledWith({
         where: { id: 31n },
@@ -1300,12 +1302,14 @@ describe('IssueSlipsService - phiếu xuất XK (Đợt 6, bản v8 YC4)', () =>
         '70',
         expect.objectContaining({ materialId: '21', issuedQty: 5 }),
         'vat-tu-tp',
+        { skuGate: false }, // xác nhận phiếu đã lập: miễn SKU tạm dừng (18/12/2026)
       );
       expect(accessory.createInTx).toHaveBeenCalledWith(
         prisma,
         expect.anything(),
         'u-pk',
         'issue-slip:9:line:33',
+        { skuGate: false },
       );
       expect(prisma.issueSlipLine.update).toHaveBeenCalledWith({
         where: { id: 33n },

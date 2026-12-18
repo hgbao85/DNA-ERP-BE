@@ -508,13 +508,70 @@ describe('MaterialIssuesService', () => {
       await expect(service.create('1', dto, 'user-1', null)).rejects.toThrow(ConflictException);
       expect(prisma.productionInvoiceItem.findUniqueOrThrow).toHaveBeenCalledWith({
         where: { id: 20n },
-        select: { productionInvoiceId: true, cancelledAt: true },
+        select: expect.objectContaining({
+          productionInvoiceId: true,
+          cancelledAt: true,
+        }) as unknown,
       });
       expect(prisma.materialIssue.create).not.toHaveBeenCalled();
     });
 
-    it('cho phép xuất khi PI có ÍT NHẤT 1 SKU ACTIVE, kể cả khi KHÔNG PHẢI chính order này', async () => {
+    // 18/12/2026 (B-P10-L4): lệnh gộp, PI còn SKU khác đang chạy nhưng CHÍNH SKU này tạm dừng -> chặn xuất vật tư mới.
+    it('ném ConflictException câu "đang tạm dừng" khi SKU này PAUSED dù PI còn SKU khác ACTIVE', async () => {
+      prisma.productionOrder.findFirst.mockResolvedValue({ id: 999n });
+      prisma.productionInvoiceItem.findUniqueOrThrow.mockResolvedValue({
+        productionInvoiceId: 500n,
+        cancelledAt: null,
+        lsxCode: 'MY-313',
+        mfgProduct: { factoryCode: 'GHE-X' },
+        productionInvoice: { code: 'PI-9' },
+        productionOrder: { floorStage: 'PAUSED' },
+      });
+
+      await expect(service.create('1', dto, 'user-1', null)).rejects.toThrow(
+        'SKU GHE-X của lệnh MY-313 đang tạm dừng - QLSX bấm "Tiếp tục" rồi mới làm được.',
+      );
+      expect(prisma.materialIssue.create).not.toHaveBeenCalled();
+    });
+
+    // 18/12/2026: xác nhận phiếu XK đã lập (IssueSlipsService) truyền skuGate:false; lập phiếu mới vẫn bị chặn (test trên).
+    it('prepareIssue với { skuGate: false } cho SKU PAUSED thì qua; không truyền thì 409', async () => {
+      prisma.productionOrder.findFirst.mockResolvedValue({ id: 999n });
+      prisma.productionInvoiceItem.findUniqueOrThrow.mockResolvedValue({
+        productionInvoiceId: 500n,
+        cancelledAt: null,
+        lsxCode: 'MY-313',
+        mfgProduct: { factoryCode: 'GHE-X' },
+        productionInvoice: { code: 'PI-9' },
+        productionOrder: { floorStage: 'PAUSED' },
+      });
+      await expect(service.prepareIssue('1', dto, null)).rejects.toThrow('đang tạm dừng');
+      await expect(service.prepareIssue('1', dto, null, { skuGate: false })).resolves.toBeDefined();
+    });
+
+    it('SKU PAUSED nhưng ký nhận phiếu ĐÃ xuất thì vẫn qua (miễn kiểm theo SKU)', async () => {
+      prisma.productionOrder.findFirst.mockResolvedValue({ id: 999n });
+      prisma.productionInvoiceItem.findUniqueOrThrow.mockResolvedValue({
+        productionInvoiceId: 500n,
+        cancelledAt: null,
+        lsxCode: 'MY-313',
+        mfgProduct: { factoryCode: 'GHE-X' },
+        productionInvoice: { code: 'PI-9' },
+        productionOrder: { floorStage: 'PAUSED' },
+      });
+      prisma.materialIssue.findUnique.mockResolvedValue(issueRow);
+      prisma.materialIssue.findUniqueOrThrow.mockResolvedValue(issueRow);
+
+      await expect(service.receive('100', {}, 'user-2', null)).resolves.toBeDefined();
+    });
+
+    it('cho phép xuất khi chính SKU ACTIVE (PI có thêm SKU khác cũng ACTIVE)', async () => {
       prisma.productionOrder.findFirst.mockResolvedValue({ id: 999n }); // SKU khác trong cùng PI
+      prisma.productionInvoiceItem.findUniqueOrThrow.mockResolvedValue({
+        productionInvoiceId: 500n,
+        cancelledAt: null,
+        productionOrder: { floorStage: 'ACTIVE' }, // chính SKU này đang chạy
+      });
       prisma.materialIssue.create.mockResolvedValue(issueRow);
 
       await expect(service.create('1', dto, 'user-1', null)).resolves.toBeDefined();

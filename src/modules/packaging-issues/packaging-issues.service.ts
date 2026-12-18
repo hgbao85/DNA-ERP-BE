@@ -17,6 +17,7 @@ import { lockBusinessKey } from '../../common/utils/advisory-lock.util';
 import {
   assertItemPiHasActiveFloor,
   assertItemPiHasActiveFloorLocked,
+  type FloorGateOptions,
 } from '../../common/utils/floor-gate.util';
 import { parseBigIntId } from '../../common/utils/parse-bigint-id.util';
 import { NOT_CANCELLED_ORDER } from '../../common/utils/cancelled-order.util';
@@ -186,12 +187,14 @@ export class PackagingIssuesService {
     productionOrderId: string,
     dto: CreatePackagingIssueDto,
     warehouseScope: string | null,
+    gate: FloorGateOptions = {},
   ): Promise<PreparedPackagingIssue> {
     const order = await this.findOrderOrThrow(productionOrderId);
     await assertItemPiHasActiveFloor(
       this.prisma,
       order.productionInvoiceItemId,
       'xuất vật tư đóng gói',
+      gate,
     );
     const materialBigId = parseBigIntId(dto.materialId);
     const piItem = await this.prisma.productionInvoiceItem.findUniqueOrThrow({
@@ -251,6 +254,7 @@ export class PackagingIssuesService {
     p: PreparedPackagingIssue,
     issuedById: string,
     idempotencyKey?: string,
+    gate: FloorGateOptions = {},
   ): Promise<PackagingIssueRow> {
     const { order, materialBigId, sourceWarehouse, dto } = p;
     {
@@ -261,6 +265,7 @@ export class PackagingIssuesService {
         tx,
         order.productionInvoiceItemId,
         'xuất vật tư đóng gói',
+        gate,
       );
 
       const item = await this.resolveAccessoryItem(tx, order.bomRevisionId, materialBigId);

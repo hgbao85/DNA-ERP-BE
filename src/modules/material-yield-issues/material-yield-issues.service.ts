@@ -23,6 +23,7 @@ import { lockBusinessKey } from '../../common/utils/advisory-lock.util';
 import {
   assertItemPiHasActiveFloor,
   assertItemPiHasActiveFloorLocked,
+  type FloorGateOptions,
 } from '../../common/utils/floor-gate.util';
 import { parseBigIntId } from '../../common/utils/parse-bigint-id.util';
 import { isCancelledOrder } from '../../common/utils/cancelled-order.util';
@@ -189,9 +190,15 @@ export class MaterialYieldIssuesService {
     productionOrderId: string,
     dto: CreateMaterialYieldIssueDto,
     warehouseScope: string | null,
+    gate: FloorGateOptions = {},
   ): Promise<PreparedMaterialYieldIssue> {
     const order = await this.findOrderOrThrow(productionOrderId);
-    await assertItemPiHasActiveFloor(this.prisma, order.productionInvoiceItemId, 'xuất vật tư');
+    await assertItemPiHasActiveFloor(
+      this.prisma,
+      order.productionInvoiceItemId,
+      'xuất vật tư',
+      gate,
+    );
     const materialBigId = parseBigIntId(dto.materialId);
     const material = await this.prisma.material.findUnique({
       where: { id: materialBigId },
@@ -230,6 +237,7 @@ export class MaterialYieldIssuesService {
     p: PreparedMaterialYieldIssue,
     issuedById: string,
     idempotencyKey?: string,
+    gate: FloorGateOptions = {},
   ): Promise<MaterialYieldIssueRow> {
     const { order, materialBigId, dto } = p;
     const material = { name: p.materialName };
@@ -239,7 +247,12 @@ export class MaterialYieldIssuesService {
       // lock sẽ có khe TOCTOU khi 2 người cùng xuất gần đồng thời, cùng idiom
       // MaterialIssuesService.create() (lockBusinessKey ở đó).
       await lockBusinessKey(tx, `material-yield-issue:${order.id}:${materialBigId}`);
-      await assertItemPiHasActiveFloorLocked(tx, order.productionInvoiceItemId, 'xuất vật tư');
+      await assertItemPiHasActiveFloorLocked(
+        tx,
+        order.productionInvoiceItemId,
+        'xuất vật tư',
+        gate,
+      );
 
       const requiredQty = await this.resolveRequiredQty(
         tx,
@@ -409,6 +422,7 @@ export class MaterialYieldIssuesService {
       this.prisma,
       issue.productionOrder.productionInvoiceItemId,
       'xác nhận nhận vật tư',
+      { skuGate: false }, // ký nhận phiếu ĐÃ xuất trước khi dừng - không chặn theo SKU (18/12/2026)
     );
 
     const issuedQty = issue.issuedQty.toNumber();

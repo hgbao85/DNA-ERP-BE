@@ -83,6 +83,8 @@ import {
 const PRODUCTION_WAREHOUSE_CODE = 'PRODUCTION';
 const STEEL_FAMILY = 'phoi-son-han';
 const round4 = (n: number) => Math.round(n * 10_000) / 10_000;
+// Xác nhận phiếu đã lập = hoàn tất việc đã phát sinh: miễn kiểm SKU tạm dừng (18/12/2026), chỉ còn cổng cấp lệnh. LẬP phiếu mới vẫn chặn.
+const CONFIRM_GATE = { skuGate: false } as const;
 const cleanUrls = (urls: string[]) => [...new Set(urls.map((u) => u.trim()).filter(Boolean))];
 
 const SLIP_INCLUDE = {
@@ -716,7 +718,13 @@ export class IssueSlipsService {
             continue;
           }
           if (p.kind === 'PACKAGING') {
-            const issue = await this.packaging.createInTx(tx, p.prepared, userId, key);
+            const issue = await this.packaging.createInTx(
+              tx,
+              p.prepared,
+              userId,
+              key,
+              CONFIRM_GATE,
+            );
             await tx.issueSlipLine.update({
               where: { id: p.lineId },
               data: { packagingIssueId: issue.id },
@@ -725,7 +733,13 @@ export class IssueSlipsService {
             continue;
           }
           if (p.kind === 'ACCESSORY') {
-            const issue = await this.accessoryOrThrow().createInTx(tx, p.prepared, userId, key);
+            const issue = await this.accessoryOrThrow().createInTx(
+              tx,
+              p.prepared,
+              userId,
+              key,
+              CONFIRM_GATE,
+            );
             await tx.issueSlipLine.update({
               where: { id: p.lineId },
               data: { accessoryIssueId: issue.id },
@@ -734,7 +748,13 @@ export class IssueSlipsService {
             continue;
           }
           if (p.kind === 'MATERIAL_YIELD') {
-            const issue = await this.materialYield.createInTx(tx, p.prepared, userId, key);
+            const issue = await this.materialYield.createInTx(
+              tx,
+              p.prepared,
+              userId,
+              key,
+              CONFIRM_GATE,
+            );
             await tx.issueSlipLine.update({
               where: { id: p.lineId },
               data: { materialYieldIssueId: issue.id },
@@ -786,7 +806,13 @@ export class IssueSlipsService {
             });
             steel.push(issue);
           } else if (p.kind === 'CONSUMABLE') {
-            const issue = await this.materialIssues.createInTx(tx, p.prepared, userId, key);
+            const issue = await this.materialIssues.createInTx(
+              tx,
+              p.prepared,
+              userId,
+              key,
+              CONFIRM_GATE,
+            );
             await tx.issueSlipLine.update({
               where: { id: p.lineId },
               data: { materialIssueId: issue.id },
@@ -1195,6 +1221,7 @@ export class IssueSlipsService {
         weavingPointId!,
         qty,
         scope,
+        CONFIRM_GATE,
       );
       return { lineId: line.id, kind: 'WEAVING_PIECE', prepared };
     }
@@ -1212,6 +1239,7 @@ export class IssueSlipsService {
         line.productionOrderId!.toString(),
         { materialId: materialId.toString(), issuedQty: qty, note: line.note ?? undefined },
         scope,
+        CONFIRM_GATE,
       );
       return { lineId: line.id, kind: 'PACKAGING', prepared };
     }
@@ -1220,6 +1248,7 @@ export class IssueSlipsService {
         line.productionOrderId!.toString(),
         { materialId: materialId.toString(), issuedQty: qty, note: line.note ?? undefined },
         scope,
+        CONFIRM_GATE,
       );
       return { lineId: line.id, kind: 'ACCESSORY', prepared };
     }
@@ -1228,6 +1257,7 @@ export class IssueSlipsService {
         line.productionOrderId!.toString(),
         { materialId: materialId.toString(), issuedQty: qty },
         scope,
+        CONFIRM_GATE,
       );
       return { lineId: line.id, kind: 'MATERIAL_YIELD', prepared };
     }
@@ -1239,6 +1269,7 @@ export class IssueSlipsService {
         weavingPointId!,
         qty,
         scope,
+        CONFIRM_GATE,
       );
       return { lineId: line.id, kind: 'WEAVING_MATERIAL', prepared };
     }
@@ -1257,6 +1288,7 @@ export class IssueSlipsService {
         line.productionOrderId!.toString(),
         { stage: line.stage!, materialId: materialId.toString(), issuedQty: qty },
         scope,
+        CONFIRM_GATE,
       );
       return { lineId: line.id, kind: 'CONSUMABLE', prepared };
     }

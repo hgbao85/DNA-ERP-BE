@@ -28,6 +28,11 @@ import {
   MATERIAL_GROUP_SYSTEM_KEYS,
   MaterialGroupSystemKey,
 } from '../../common/constants/material-group-system-keys.constant';
+import {
+  ProcessStepValue,
+  processStepLabel,
+  sortProcessSteps,
+} from '../../common/constants/process-steps.constant';
 import { DEFAULT_ROLES } from '../../common/constants/roles.constant';
 import { Paginated } from '../../common/dto/paginated-response.dto';
 import { PaginationQueryDto } from '../../common/dto/pagination-query.dto';
@@ -52,6 +57,7 @@ import { CreateSkuDto } from './dto/create-sku.dto';
 import { UpdateSkuDto } from './dto/update-sku.dto';
 import { UpdateContainerLoadDto } from './dto/update-container-load.dto';
 import { SkuResponseDto } from './dto/sku-response.dto';
+import { ReopenDiffDto, ReopenDiffLineDto } from './dto/sku-reopen-diff.dto';
 import {
   SkuDetailReviewResponseDto,
   SkuManhReviewResponseDto,
@@ -99,6 +105,165 @@ export const REOPEN_REASON =
  *  thường; nếu timeout vẫn xảy ra thường xuyên, cần tối ưu round-trip tiếp chứ không tăng số
  *  này thêm. */
 const QUOTA_TRANSACTION_TIMEOUT_MS = 15_000;
+
+// ─── "Thay đổi so với bản đang dùng" của SKU mở lại để sửa (reopenDiff) ───────────────────────────
+interface DiffEntry {
+  branch: 'MANH' | 'DETAIL';
+  group: string;
+  item: string;
+  unit: string | null;
+  qty: number;
+}
+interface QuotaLineLike {
+  materialId?: string;
+  materialCode?: string;
+  materialName?: string;
+  materialSpec?: string | null;
+  materialUnit?: string;
+  materialDetailKind?: string | null;
+  qtyPerUnit?: number;
+  qtyPerPiece?: number;
+  cutLengthMm?: number;
+  processSteps?: string[];
+}
+interface QuotaPieceLike {
+  pieceId?: string;
+  name?: string;
+  qtyPerUnit?: number;
+  steel?: QuotaLineLike[];
+  wire?: QuotaLineLike[];
+  nail?: QuotaLineLike[];
+  rivet?: QuotaLineLike[];
+  plasticButton?: QuotaLineLike[];
+  finishedComponent?: QuotaLineLike[];
+  wood?: QuotaLineLike[];
+  materialYields?: QuotaLineLike[];
+}
+const PIECE_MATERIAL_LISTS = [
+  'wire',
+  'nail',
+  'rivet',
+  'plasticButton',
+  'finishedComponent',
+  'wood',
+] as const;
+
+/** Công đoạn theo thứ tự nghiệp vụ (thứ tự tick trong DB không ổn định - tránh báo đổi giả). */
+const stepsText = (steps: string[] | undefined): string =>
+  steps && steps.length
+    ? sortProcessSteps(steps as ProcessStepValue[])
+        .map((s) => processStepLabel(s))
+        .join(' + ')
+    : '';
+
+/** "MÃ Tên vật tư" (+ quy cách nếu tên chưa có) - dòng đọc được cho bảng thay đổi. */
+function materialText(l: QuotaLineLike): string {
+  const base = `${l.materialCode ?? ''} ${l.materialName ?? ''}`.trim();
+  const spec = l.materialSpec?.trim();
+  return spec && !base.includes(spec) ? `${base} · ${spec}` : base;
+}
+
+/** Gom mọi dòng định mức (mảnh + chi tiết) của 1 phía thành map khoá -> dòng; cùng khoá thì cộng số lượng. */
+function collectQuotaEntries(manhData: unknown, detailQuota: unknown): Map<string, DiffEntry> {
+  const out = new Map<string, DiffEntry>();
+  const put = (key: string, entry: DiffEntry) => {
+    const cur = out.get(key);
+    if (cur) cur.qty += entry.qty;
+    else out.set(key, entry);
+  };
+
+  const pieces = (manhData as { pieces?: QuotaPieceLike[] } | null)?.pieces ?? [];
+  for (const p of pieces) {
+    const group = p.name ?? `Mảnh ${p.pieceId ?? ''}`.trim();
+    const pk = `M|${p.pieceId}`;
+    put(`${pk}|piece`, {
+      branch: 'MANH',
+      group,
+      item: 'Số lượng mảnh trên 1 bộ',
+      unit: 'mảnh',
+      qty: Number(p.qtyPerUnit ?? 0),
+    });
+    for (const s of p.steel ?? []) {
+      const steps = stepsText(s.processSteps) || 'Trơn';
+      put(`${pk}|S|${s.materialId}|${s.cutLengthMm}|${steps}`, {
+        branch: 'MANH',
+        group,
+        item: `${materialText(s)} · ${Number(s.cutLengthMm ?? 0).toLocaleString('vi-VN')} mm · ${steps}`,
+        unit: s.materialUnit ?? null,
+        qty: Number(s.qtyPerPiece ?? 0),
+      });
+    }
+    for (const listName of PIECE_MATERIAL_LISTS) {
+      for (const l of p[listName] ?? []) {
+        put(`${pk}|I|${listName}|${l.materialId}`, {
+          branch: 'MANH',
+          group,
+          item: materialText(l),
+          unit: l.materialUnit ?? null,
+          qty: Number(l.qtyPerPiece ?? 0),
+        });
+      }
+    }
+    for (const y of p.materialYields ?? []) {
+      const steps = stepsText(y.processSteps);
+      put(`${pk}|Y|${y.materialId}|${steps}`, {
+        branch: 'MANH',
+        group,
+        item: steps ? `${materialText(y)} · ${steps}` : materialText(y),
+        unit: y.materialUnit ?? null,
+        qty: Number(y.qtyPerPiece ?? 0),
+      });
+    }
+  }
+
+  const detail = (detailQuota ?? {}) as {
+    daySon?: QuotaLineLike[];
+    vatTuPhuKien?: QuotaLineLike[];
+    baoBiDongGoi?: QuotaLineLike[];
+  };
+  const putDetail = (lines: QuotaLineLike[] | undefined, defaultGroup: string) => {
+    for (const l of lines ?? []) {
+      const group = l.materialDetailKind === MaterialDetailKind.CUSHION ? 'Nệm' : defaultGroup;
+      put(`D|${group}|${l.materialId}|${l.materialSpec ?? ''}`, {
+        branch: 'DETAIL',
+        group,
+        item: materialText(l),
+        unit: l.materialUnit ?? null,
+        qty: Number(l.qtyPerUnit ?? 0),
+      });
+    }
+  };
+  putDetail(detail.daySon, 'Sơn');
+  putDetail(detail.vatTuPhuKien, 'Phụ kiện');
+  putDetail(detail.baoBiDongGoi, 'Bao bì');
+  return out;
+}
+
+/** So 2 phía: dòng thêm (oldQty null), dòng bỏ (newQty null), dòng đổi số lượng. MANH xếp trước DETAIL. */
+function diffQuotaEntries(
+  oldSide: Map<string, DiffEntry>,
+  newSide: Map<string, DiffEntry>,
+): ReopenDiffLineDto[] {
+  const lines: ReopenDiffLineDto[] = [];
+  const line = (e: DiffEntry, oldQty: number | null, newQty: number | null) =>
+    new ReopenDiffLineDto({
+      branch: e.branch,
+      group: e.group,
+      item: e.item,
+      unit: e.unit,
+      oldQty,
+      newQty,
+    });
+  for (const [key, o] of oldSide) {
+    const n = newSide.get(key);
+    if (!n) lines.push(line(o, o.qty, null));
+    else if (Math.abs(n.qty - o.qty) > 1e-9) lines.push(line(n, o.qty, n.qty));
+  }
+  for (const [key, n] of newSide) {
+    if (!oldSide.has(key)) lines.push(line(n, null, n.qty));
+  }
+  return lines.sort((a, b) => (a.branch === b.branch ? 0 : a.branch === 'MANH' ? -1 : 1));
+}
 
 interface ReconstructedQuota {
   manhData: unknown;
@@ -333,7 +498,53 @@ export class SkusService {
   }
 
   async findOne(id: string): Promise<SkuResponseDto> {
-    return this.toResponseDtoWithQuota(await this.findOneOrThrow(id));
+    const pf = await this.findOneOrThrow(id);
+    const quota = (await this.reconstructQuotaBatch([pf])).get(pf.id.toString())!;
+    const dto = this.toResponseDto(pf, quota);
+    // Bảng "thay đổi so với bản đang dùng" chỉ ở chi tiết (không thêm vào danh sách - tốn thêm truy vấn mỗi SKU).
+    dto.reopenDiff = quota.reopened ? await this.buildReopenDiff(pf, quota) : null;
+    return dto;
+  }
+
+  /**
+   * So bản ACTIVE (đang dùng) với bản DRAFT (bản sửa) của SKU đang mở lại để sửa. Dùng lại reconstructQuotaBatch để dựng 2 phía
+   * (cùng 1 bộ đọc với màn định mức) rồi so theo khoá dòng: đổi thuộc tính khác số lượng = bỏ dòng cũ + thêm dòng mới.
+   * `draftQuota` đã dựng sẵn thì truyền vào để khỏi đọc lại.
+   */
+  private async buildReopenDiff(
+    pf: PlanFormWithRefs,
+    draftQuota?: ReconstructedQuota,
+  ): Promise<ReopenDiffDto> {
+    const [draft, active] = await Promise.all([
+      this.prisma.bomRevision.findFirst({
+        where: { sourcePlanFormId: pf.id, status: BomRevisionStatus.DRAFT },
+        select: { id: true },
+      }),
+      this.prisma.bomRevision.findFirst({
+        where: { mfgProductId: pf.mfgProductId, status: BomRevisionStatus.ACTIVE },
+        select: { id: true },
+      }),
+    ]);
+    if (!draft || !active) {
+      return new ReopenDiffDto({
+        activeRevisionId: active?.id.toString() ?? null,
+        draftRevisionId: draft?.id.toString() ?? null,
+        lines: [],
+      });
+    }
+    const pfKey = pf.id.toString();
+    const newQuota = draftQuota ?? (await this.reconstructQuotaBatch([pf])).get(pfKey)!;
+    const oldQuota = (await this.reconstructQuotaBatch([pf], new Map([[pfKey, active]]))).get(
+      pfKey,
+    )!;
+    return new ReopenDiffDto({
+      activeRevisionId: active.id.toString(),
+      draftRevisionId: draft.id.toString(),
+      lines: diffQuotaEntries(
+        collectQuotaEntries(oldQuota.manhData, oldQuota.detailQuota),
+        collectQuotaEntries(newQuota.manhData, newQuota.detailQuota),
+      ),
+    });
   }
 
   /**
@@ -1298,13 +1509,15 @@ export class SkusService {
    * "Huỷ sửa lại": bỏ bản DRAFT sao ra lúc mở lại, SKU về APPROVED với đúng định mức đang dùng (bản ACTIVE chưa từng bị
    * đụng). Cả 2 nhánh về APPROVED + có mốc forward. Gọi được lúc đang sửa hoặc đang chờ Sếp duyệt bản sửa.
    */
-  async cancelReopen(id: string): Promise<SkuResponseDto> {
+  async cancelReopen(id: string, actorUserId: string): Promise<SkuResponseDto> {
     const pf = await this.findOneOrThrow(id);
     if (pf.status === PlanFormStatus.APPROVED || !(await this.isReopened(pf))) {
       throw new ConflictException(
         `SKU ${pf.mfgProduct.factoryCode} không ở trạng thái đang sửa lại mã đã duyệt - không có gì để huỷ`,
       );
     }
+    // Quyết định người nhận tin "đã rút bản sửa" TRƯỚC khi bỏ bản nháp (bản nháp còn mới so được nhánh nào bị sửa).
+    const notice = await this.reopenCancelNotice(pf);
     const now = new Date();
     const updated = await this.prisma.$transaction(async (tx) => {
       // Ghi trạng thái TRƯỚC (khoá dòng) - Sếp duyệt bản sửa cùng lúc thì 1 trong 2 bên 409.
@@ -1340,7 +1553,51 @@ export class SkusService {
       'SKU_SENT_TO_BOSS',
       'SKU_REJECTED_BY_BOSS',
     ]);
+    if (notice) {
+      await this.notifySku(
+        'SKU_REOPEN_CANCELLED',
+        pf.id,
+        { ...this.skuParams(pf), ...notice },
+        actorUserId,
+      );
+    }
     return this.toResponseDtoWithQuota(updated);
+  }
+
+  /**
+   * Ai cần biết bản sửa bị rút (việc duyệt của họ tự biến mất):
+   * - Đang chờ Sếp (WAITING_BOSS_APPROVAL): Giám đốc + KHSX.
+   * - Đang sửa (IN_PROGRESS) mà có nhánh đã nộp cho KHSX duyệt (review chưa có quyết định): chỉ KHSX.
+   * - Chưa gửi ai: không báo (null).
+   * `trackLabel` = nhánh bị sửa; chờ Sếp thì suy từ bảng thay đổi (cả 2 nhánh / không suy được -> "Định mức").
+   */
+  private async reopenCancelNotice(
+    pf: PlanFormWithRefs,
+  ): Promise<Pick<SkuNotificationParams, 'trackLabel' | 'skipBoss'> | null> {
+    const manhSent = pf.manhReviews.some((r) => r.status == null);
+    const detailSent = pf.detailReviews.some((r) => r.status == null);
+    const labelOf = (manh: boolean, detail: boolean) =>
+      manh && !detail ? 'Định mức mảnh' : detail && !manh ? 'Định mức chi tiết' : 'Định mức';
+    if (pf.status === PlanFormStatus.IN_PROGRESS) {
+      if (!manhSent && !detailSent) return null;
+      return { trackLabel: labelOf(manhSent, detailSent), skipBoss: true };
+    }
+    if (pf.status !== PlanFormStatus.WAITING_BOSS_APPROVAL) return null;
+    try {
+      const diff = await this.buildReopenDiff(pf);
+      return {
+        trackLabel: labelOf(
+          diff.lines.some((l) => l.branch === 'MANH'),
+          diff.lines.some((l) => l.branch === 'DETAIL'),
+        ),
+      };
+    } catch (error) {
+      // Tin chỉ là thông tin: lỗi so bảng thay đổi không được chặn việc huỷ.
+      this.logger.error(
+        `Failed to build reopen diff for notice (planForm ${pf.id}): ${(error as Error).message}`,
+      );
+      return {};
+    }
   }
 
   /** Đang "sửa lại mã đã duyệt": SKU chưa APPROVED, sở hữu 1 bản DRAFT, và sản phẩm vẫn có bản ACTIVE (bản đang dùng -
@@ -2369,6 +2626,8 @@ export class SkusService {
    */
   private async reconstructQuotaBatch(
     pfs: PlanFormWithRefs[],
+    /** Ép đọc đúng 1 bản định mức cho PlanForm (key = id PlanForm) thay vì bản nó sở hữu - dùng đọc bản ACTIVE để so (reopenDiff). */
+    revisionOverride?: Map<string, { id: bigint }>,
   ): Promise<Map<string, ReconstructedQuota>> {
     const result = new Map<string, ReconstructedQuota>();
     if (pfs.length === 0) return result;
@@ -2412,7 +2671,7 @@ export class SkusService {
 
     const revisionByPlanFormId = new Map<string, { id: bigint } | undefined>();
     for (const pf of pfs) {
-      const own = ownByPlanFormId.get(pf.id.toString());
+      const own = revisionOverride?.get(pf.id.toString()) ?? ownByPlanFormId.get(pf.id.toString());
       if (own) {
         revisionByPlanFormId.set(pf.id.toString(), own);
       } else if (pf.origin === 'PRODUCTION_CONFIRM') {

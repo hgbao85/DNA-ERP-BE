@@ -37,7 +37,11 @@ import {
   type FgKeeperActor,
 } from './fg-keeper.util';
 import { nextProductionInvoiceCode } from '../../common/utils/production-invoice-code.util';
-import { assertPiHasActiveFloor, assertItemNotCancelled } from '../../common/utils/floor-gate.util';
+import {
+  assertPiHasActiveFloor,
+  assertItemNotCancelled,
+  assertItemSkuRunning,
+} from '../../common/utils/floor-gate.util';
 import { toMaterialChoiceRef } from '../../common/utils/material-choice-ref.util';
 import { lockBusinessKey } from '../../common/utils/advisory-lock.util';
 import {
@@ -4020,6 +4024,7 @@ export class ProductionInvoicesService implements OnModuleInit {
     // Lỗi 6 (nghiệp vụ báo 28/11): kiểm SKU đã huỷ TRƯỚC - lệnh huỷ hết thì không còn SKU nào "Bắt đầu", trước báo nhầm câu đó.
     await assertItemNotCancelled(this.prisma, item.id, 'ghi nhận chuyền kiểm');
     await assertPiHasActiveFloor(this.prisma, pi.id, 'ghi nhận chuyền kiểm');
+    await assertItemSkuRunning(this.prisma, item.id); // 18/12/2026: chặn theo SKU
     const pieceBigId = parseBigIntId(dto.pieceId);
 
     const bomPiece = await this.prisma.bomPiece.findUnique({
@@ -4509,6 +4514,7 @@ export class ProductionInvoicesService implements OnModuleInit {
     // Lỗi 6 (nghiệp vụ báo 28/11): kiểm SKU đã huỷ TRƯỚC - lệnh huỷ hết thì không còn SKU nào "Bắt đầu", trước báo nhầm câu đó.
     await assertItemNotCancelled(this.prisma, item.id, 'ghi nhận đóng gói');
     await assertPiHasActiveFloor(this.prisma, pi.id, 'ghi nhận đóng gói');
+    await assertItemSkuRunning(this.prisma, item.id); // 18/12/2026: chặn theo SKU
     const capBySets = isCkDgQrEnabled();
     // L4 16/11: đọc "đã đóng" + ghi trong 1 transaction dưới khoá theo SKU - 2 lần báo cùng lúc không vượt trần.
     const { soFar: packedSoFar, recordId } = await this.prisma.$transaction(async (tx) => {

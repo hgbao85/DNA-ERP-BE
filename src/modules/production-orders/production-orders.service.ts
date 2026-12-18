@@ -754,9 +754,10 @@ export class ProductionOrdersService {
   }
 
   /**
-   * QLSX bấm "Tạm dừng" - đổi floorStage sang PAUSED, gate assertPiHasActiveFloor() (chỉ khớp
-   * ACTIVE) sẽ chặn mọi thao tác ghi trên xưởng cho tới khi bấm lại "Bắt đầu"/"Tiếp tục" (cùng
-   * route floor-start, xem controller). Không kiểm tra tiến độ.
+   * QLSX bấm "Tạm dừng" - đổi floorStage sang PAUSED. Cổng floor-gate.util (chỉ khớp ACTIVE) chặn việc ghi MỚI của RIÊNG SKU này
+   * (báo sản lượng, xuất vật tư, chuyền kiểm, đóng gói...) cho tới khi bấm lại "Bắt đầu"/"Tiếp tục" (cùng route floor-start, xem
+   * controller), kể cả khi SKU khác của lệnh gộp vẫn chạy (18/12/2026); còn cổng cấp lệnh chỉ chặn hết khi PI không còn SKU nào
+   * ACTIVE. KCS chấm việc đã báo và trả / nhận lại vật tư vẫn làm được. Không kiểm tra tiến độ.
    *
    * LS1 rà soát 18/11: CHỈ tạm dừng được lệnh đang làm (ACTIVE; gọi lại khi đã PAUSED thì thôi). Trước đây ghi không điều
    * kiện - tab cũ bấm "Tạm dừng" lệnh vừa Kết thúc kéo FINISHED -> PAUSED rồi "Tiếp tục" -> ACTIVE, PI vẫn DONE và giữ chỗ

@@ -576,13 +576,21 @@ describe('PackagingIssuesService', () => {
       await expect(service.create('1', dto, 'user-1', null)).rejects.toThrow(ConflictException);
       expect(prisma.productionInvoiceItem.findUniqueOrThrow).toHaveBeenCalledWith({
         where: { id: 21n },
-        select: { productionInvoiceId: true, cancelledAt: true },
+        select: expect.objectContaining({
+          productionInvoiceId: true,
+          cancelledAt: true,
+        }) as unknown,
       });
       expect(prisma.packagingIssue.create).not.toHaveBeenCalled();
     });
 
-    it('cho phép xuất khi PI có ÍT NHẤT 1 SKU ACTIVE, kể cả khi KHÔNG PHẢI chính order này', async () => {
+    it('cho phép xuất khi chính SKU ACTIVE (PI có thêm SKU khác cũng ACTIVE)', async () => {
       prisma.productionOrder.findFirst.mockResolvedValue({ id: 999n });
+      prisma.productionInvoiceItem.findUniqueOrThrow.mockResolvedValue({
+        productionInvoiceId: 500n,
+        cancelledAt: null,
+        productionOrder: { floorStage: 'ACTIVE' },
+      });
       prisma.packagingIssue.create.mockResolvedValue(issueRow);
 
       await expect(service.create('1', dto, 'user-1', null)).resolves.toBeDefined();

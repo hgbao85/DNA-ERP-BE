@@ -34,6 +34,8 @@ import {
   isOrderCancelledById,
   isCutContinuedForOrder,
   piSteelReceiveExempt,
+  assertOrderSkuRunning,
+  assertOrderSkuRunningLocked,
   assertPiHasActiveFloor,
   assertPiHasActiveFloorLocked,
   allCancelledMessage,
@@ -1122,6 +1124,8 @@ export class SteelIssuesService {
       await assertPiHasActiveFloor(this.prisma, issue.productionInvoiceId, 'nhập đợt cắt');
       // Huỷ lệnh theo SKU (23/11/2026): cổng trên theo PI - SKU đã huỷ không nhận đợt cắt mới.
       assertLoadedOrderNotCancelled(order, 'nhập đợt cắt');
+      // 18/12/2026: cổng trên theo PI - SKU tạm dừng / chưa chạy của lệnh gộp không nhận đợt cắt mới dù SKU khác còn chạy.
+      await assertOrderSkuRunning(this.prisma, order.id);
     }
 
     const specIds = dto.segments.map((seg) => parseBigIntId(seg.segmentSpecId));
@@ -1271,6 +1275,10 @@ export class SteelIssuesService {
             AND ("openedById" = ${reportedById} OR "openedById" IS NULL)
           ORDER BY ("openedById" IS NULL), "createdAt" DESC, "id" DESC
           FOR UPDATE`;
+          // 18/12/2026: kiểm lại trạng thái SKU SAU khoá dòng lệnh - QLSX bấm "Tạm dừng" đúng lúc không lọt. Thứ tự khoá: đợt cắt
+          // (FOR UPDATE ở trên) TRƯỚC, dòng lệnh (production_orders) SAU - để không giữ dòng lệnh mà chờ đợt cắt (reverseCut khoá đợt rồi step-batch,
+          // recordStepBatch khoá step-batch rồi mọi dòng lệnh: nếu đảo sẽ thành vòng khoá chết 3 bên).
+          if (!continuedCut) await assertOrderSkuRunningLocked(tx, order.id);
           // Đợt CỦA CHÍNH người báo (mới nhất) trước; không có thì đợt chưa có người mở (tạo trước cột này).
           const openBundle = isTeam
             ? candidates[0]
@@ -3236,6 +3244,8 @@ export class SteelIssuesService {
       await assertPiHasActiveFloor(this.prisma, invoice.id, 'nhập công đoạn chi tiết');
       // Huỷ lệnh theo SKU (23/11/2026)
       assertLoadedOrderNotCancelled(order, 'nhập công đoạn chi tiết');
+      // 18/12/2026: chặn theo SKU (xem recordCutBatch).
+      await assertOrderSkuRunning(this.prisma, order.id);
     }
     const requiredSteps = await this.resolveRequiredSteps(invoice.id, materialBigId);
     if (!requiredSteps.includes(dto.step)) {
@@ -3289,7 +3299,9 @@ export class SteelIssuesService {
             `step-batch:${invoice.id}:${materialBigId}:${dto.step}:${order.id}`,
           );
           if (!continuedStep) {
-            await assertPiHasActiveFloorLocked(tx, invoice.id, 'nhập công đoạn chi tiết');
+            await assertPiHasActiveFloorLocked(tx, invoice.id, 'nhập công đoạn chi tiết', {
+              skuOrderId: order.id, // 18/12/2026: kiểm cả SKU trên dòng vừa khoá
+            });
           }
 
           // P1: chặn theo SỐ CẦN (kể cả phần làm bù cho đoạn KCS bỏ) và theo GIỚI HẠN VẬT LÝ (đoạn cắt thực có - đoạn đã

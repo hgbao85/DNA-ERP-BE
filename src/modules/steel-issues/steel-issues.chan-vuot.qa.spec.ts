@@ -187,6 +187,10 @@ function build(world: World) {
   prisma.productionOrder = {
     findMany: jest.fn().mockImplementation(() => Promise.resolve(world.orders)),
     findFirst: jest.fn().mockResolvedValue({ id: SKU_A }),
+    // 18/12/2026: cổng theo SKU (assertOrderSkuRunning) đọc dòng lệnh - mặc định SKU đang chạy.
+    findUniqueOrThrow: jest
+      .fn()
+      .mockResolvedValue({ floorStage: 'ACTIVE', productionInvoiceItem: null }),
     findUnique: jest
       .fn()
       .mockImplementation((a: { where: { id: bigint } }) =>

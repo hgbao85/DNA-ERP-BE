@@ -77,7 +77,12 @@ describe('SteelIssuesService', () => {
     floorReport: { create: jest.Mock; findUnique: jest.Mock; findFirst: jest.Mock };
     productionInvoice: { findUnique: jest.Mock; findMany: jest.Mock; findFirst: jest.Mock };
     auditLog: { create: jest.Mock };
-    productionOrder: { findMany: jest.Mock; findFirst: jest.Mock; findUnique: jest.Mock };
+    productionOrder: {
+      findMany: jest.Mock;
+      findFirst: jest.Mock;
+      findUnique: jest.Mock;
+      findUniqueOrThrow: jest.Mock;
+    };
     pieceBom: { findMany: jest.Mock };
     bomPiece: { findMany: jest.Mock };
     material: { findMany: jest.Mock; findUniqueOrThrow: jest.Mock; findUnique: jest.Mock };
@@ -121,7 +126,7 @@ describe('SteelIssuesService', () => {
     cuttingPlanCoverage: { findMany: jest.Mock };
     stockQuant: { findMany: jest.Mock };
     warehouse: { findUniqueOrThrow: jest.Mock };
-    productionInvoiceItem: { findFirst: jest.Mock };
+    productionInvoiceItem: { findFirst: jest.Mock; findUniqueOrThrow: jest.Mock };
     $queryRaw: jest.Mock;
     $executeRaw: jest.Mock;
     $transaction: jest.Mock;
@@ -228,6 +233,10 @@ describe('SteelIssuesService', () => {
       productionOrder: {
         findMany: jest.fn().mockResolvedValue([order]),
         findFirst: jest.fn().mockResolvedValue(order),
+        // 18/12/2026: cổng theo SKU đọc dòng lệnh - mặc định SKU đang chạy.
+        findUniqueOrThrow: jest
+          .fn()
+          .mockResolvedValue({ floorStage: 'ACTIVE', productionInvoiceItem: null }),
         // P1: nhãn SKU trong câu lỗi chặn báo vượt.
         findUnique: jest.fn().mockResolvedValue({ mfgProduct: { factoryCode: 'SKU-A' } }),
       },
@@ -342,7 +351,10 @@ describe('SteelIssuesService', () => {
       stockQuant: { findMany: jest.fn().mockResolvedValue([]) },
       warehouse: { findUniqueOrThrow: jest.fn().mockResolvedValue({ id: 950n }) },
       // Xưởng của lệnh lúc tra kho (rà soát 14/11 CK6, PreparedSteelIssue.workshopId) - mặc định chưa chọn xưởng.
-      productionInvoiceItem: { findFirst: jest.fn().mockResolvedValue(null) },
+      productionInvoiceItem: {
+        findFirst: jest.fn().mockResolvedValue(null),
+        findUniqueOrThrow: jest.fn(),
+      },
       // 2026-09-03: assertPiHasActiveFloorLocked() (vá race TOCTOU) giờ cũng dùng $queryRaw
       // (FOR UPDATE lên production_orders) ngay dòng đầu transaction create() - phải phân nhánh
       // theo nội dung câu SQL, không còn chỉ có 1 loại câu raw duy nhất như trước.
@@ -1233,6 +1245,31 @@ describe('SteelIssuesService', () => {
           }) as unknown,
         }),
       );
+    });
+
+    // 18/12/2026 (B-P10-L4): tạm dừng riêng 1 SKU của lệnh gộp -> không nhận đợt cắt mới cho SKU đó dù SKU khác còn chạy.
+    it('SKU này PAUSED (PI còn SKU khác ACTIVE) -> 409 câu "đang tạm dừng", không ghi đợt cắt', async () => {
+      prisma.steelIssue.findUnique.mockResolvedValue(receivedIssue);
+      prisma.productionOrder.findUniqueOrThrow.mockResolvedValue({
+        floorStage: 'PAUSED',
+        productionInvoiceItemId: 20n,
+      });
+      prisma.productionInvoiceItem.findUniqueOrThrow.mockResolvedValue({
+        lsxCode: 'MY-313',
+        mfgProduct: { factoryCode: 'GHE-X' },
+        productionInvoice: { code: 'PI-9' },
+      });
+
+      await expect(
+        service.recordCutBatch(
+          '100',
+          { productionOrderId: '1', segments: [{ segmentSpecId: '30', qty: 8 }] },
+          'user-1',
+        ),
+      ).rejects.toThrow(
+        'SKU GHE-X của lệnh MY-313 đang tạm dừng - QLSX bấm "Tiếp tục" rồi mới làm được.',
+      );
+      expect(prisma.cutBundle.create).not.toHaveBeenCalled();
     });
 
     it('KHÔNG chặn dù số đoạn khai ra vượt xa lượng sắt kho giao (cân bằng vật chất đã bỏ)', async () => {

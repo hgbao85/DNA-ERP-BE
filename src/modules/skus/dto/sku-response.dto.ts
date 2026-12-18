@@ -2,6 +2,7 @@ import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Exclude, Expose, Type } from 'class-transformer';
 import { ContainerLoadDto } from '../../../common/dto/container-load.dto';
 import { PlanFormStatus } from '../../../generated/prisma/client';
+import { ReopenDiffDto } from './sku-reopen-diff.dto';
 import { SkuDetailReviewResponseDto, SkuManhReviewResponseDto } from './sku-review-response.dto';
 
 @Exclude()
@@ -31,6 +32,11 @@ export class SkuResponseDto {
   @Expose() @ApiPropertyOptional({ nullable: true }) detailQuota!: unknown;
   /** Đang sửa lại mã đã duyệt (Mở lại để sửa) - bản định mức cũ vẫn đang dùng tới khi Sếp duyệt bản mới. */
   @Expose() @ApiProperty() reopened!: boolean;
+  /** Chỉ có ở chi tiết (GET /skus/:id): null khi không sửa lại; khi sửa lại = các dòng thêm / bỏ / đổi số so với bản đang dùng. */
+  @Expose()
+  @Type(() => ReopenDiffDto)
+  @ApiPropertyOptional({ type: ReopenDiffDto, nullable: true })
+  reopenDiff?: ReopenDiffDto | null;
   /** Nháp tạm lưu (CHƯA gửi phê duyệt) - xem PlanForm.manhDraft. FE tự định hình shape. */
   @Expose() @ApiPropertyOptional({ nullable: true }) manhDraft!: unknown;
   @Expose() @ApiPropertyOptional({ nullable: true }) manhDraftSavedAt!: Date | null;

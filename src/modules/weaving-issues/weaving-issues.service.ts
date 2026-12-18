@@ -31,7 +31,10 @@ import { MATERIAL_GROUP_SYSTEM_KEYS } from '../../common/constants/material-grou
 import { Paginated } from '../../common/dto/paginated-response.dto';
 import { PaginationQueryDto } from '../../common/dto/pagination-query.dto';
 import { lockBusinessKey } from '../../common/utils/advisory-lock.util';
-import { assertItemPiHasActiveFloor } from '../../common/utils/floor-gate.util';
+import {
+  assertItemPiHasActiveFloor,
+  type FloorGateOptions,
+} from '../../common/utils/floor-gate.util';
 import { parseBigIntId } from '../../common/utils/parse-bigint-id.util';
 import { isCancelledOrder } from '../../common/utils/cancelled-order.util';
 import { warehouseFamilyOf } from '../../common/utils/warehouse-family.util';
@@ -192,12 +195,13 @@ export class WeavingIssuesService {
     weavingPointId: bigint,
     qty: number,
     scope: string | null,
+    gate: FloorGateOptions = {},
   ): Promise<PreparedWeavingPiece> {
     if (!Number.isInteger(qty) || qty <= 0) {
       throw new BadRequestException('Số mảnh xuất đan phải là số nguyên dương');
     }
     const order = await this.findOrderOrThrow(productionOrderId);
-    await assertItemPiHasActiveFloor(this.prisma, order.productionInvoiceItemId, 'xuất đan');
+    await assertItemPiHasActiveFloor(this.prisma, order.productionInvoiceItemId, 'xuất đan', gate);
     const pieceBigId = parseBigIntId(pieceId);
     const piece = await this.findPieceOrThrow(pieceBigId);
     const weavingPoint = await this.findWeavingPointOrThrow(weavingPointId);
@@ -489,10 +493,11 @@ export class WeavingIssuesService {
     weavingPointId: bigint,
     qty: number,
     scope: string | null,
+    gate: FloorGateOptions = {},
   ): Promise<PreparedWeavingMaterial> {
     if (!(qty > 0)) throw new BadRequestException('Số lượng vật tư kèm phải lớn hơn 0');
     const order = await this.findOrderOrThrow(productionOrderId);
-    await assertItemPiHasActiveFloor(this.prisma, order.productionInvoiceItemId, 'xuất đan');
+    await assertItemPiHasActiveFloor(this.prisma, order.productionInvoiceItemId, 'xuất đan', gate);
     const pieceBigId = parseBigIntId(pieceId);
     const materialBigId = parseBigIntId(materialId);
     const bomPiece = await this.findBomPieceOrThrow(order.bomRevisionId, pieceBigId);
@@ -763,7 +768,9 @@ export class WeavingIssuesService {
     // phẩm) - bỏ cổng "lệnh đang chạy" cho lệnh đã huỷ; trần nhận vẫn là số điểm đan còn giữ.
     const cancelled = isCancelledOrder(order);
     if (!cancelled) {
-      await assertItemPiHasActiveFloor(this.prisma, order.productionInvoiceItemId, 'nhập đan');
+      await assertItemPiHasActiveFloor(this.prisma, order.productionInvoiceItemId, 'nhập đan', {
+        skuGate: false, // nhập đan: mảnh đã giao đan trước khi dừng - không chặn theo SKU (18/12/2026)
+      });
     }
     const pieceBigId = parseBigIntId(dto.pieceId);
     const weavingPointBigId = parseBigIntId(dto.weavingPointId);
