@@ -35,6 +35,8 @@ describe('FloorEntryController', () => {
         'GET by-token/:token',
         'GET workstations/:id/context',
         'POST workstations/:id/reports',
+        'GET workstations/:id/pallets',
+        'POST workstations/:id/pallets/:palletId/paint',
         'POST manual/production-orders/:id/piece-step-batches',
         'POST manual/production-orders/:id/piece-step-bundles',
         'POST manual/production-orders/:id/production-batches/record',

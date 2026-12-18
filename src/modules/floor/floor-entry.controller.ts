@@ -24,6 +24,8 @@ import { SubmitPieceStepDto } from '../production-batches/dto/submit-piece-step.
 import {
   FloorEntryContextQueryDto,
   FloorEntryListQueryDto,
+  FloorEntryPalletPaintDto,
+  FloorEntryPalletQueryDto,
   FloorEntryRecentQueryDto,
   FloorEntryReportDto,
   FloorEntryUnassignedQueryDto,
@@ -110,6 +112,28 @@ export class FloorEntryController {
     @Headers('idempotency-key') idempotencyKey: string | undefined,
   ) {
     return this.entry.report(userId, id, dto, idempotencyKey);
+  }
+
+  /** C1 (18/12/2026): pallet Chờ sơn của 1 lệnh + mảnh có đan ở kho Sơn của xưởng điểm sơn `:id`. */
+  @Get('workstations/:id/pallets')
+  pallets(
+    @Param('id') id: string,
+    @Query() query: FloorEntryPalletQueryDto,
+    @CurrentUser('id') userId: string,
+  ) {
+    return this.entry.listPallets(userId, id, query);
+  }
+
+  /** C1 (18/12/2026): "Sơn xong" / "Báo thiếu" pallet thay công nhân Sơn. Idempotency-Key bắt buộc. */
+  @Post('workstations/:id/pallets/:palletId/paint')
+  paintPallet(
+    @Param('id') id: string,
+    @Param('palletId') palletId: string,
+    @Body() dto: FloorEntryPalletPaintDto,
+    @CurrentUser('id') userId: string,
+    @Headers('idempotency-key') idempotencyKey: string | undefined,
+  ) {
+    return this.entry.paintPallet(userId, id, palletId, dto, idempotencyKey);
   }
 
   // ─── Nhập tay Phôi (Q4): cùng body với route cũ + workerId, cùng hàm service ───────────────────

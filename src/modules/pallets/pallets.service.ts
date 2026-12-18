@@ -971,7 +971,9 @@ export class PalletsService {
     if (loads.length === 0) return [];
     const userIds = [
       ...new Set(
-        loads.flatMap((l) => [l.loadedById, l.paintedById, l.clearedById]).filter(Boolean),
+        loads
+          .flatMap((l) => [l.loadedById, l.paintedById, l.paintedWorkerId, l.clearedById])
+          .filter(Boolean),
       ),
     ] as string[];
     const [users, lenh] = await Promise.all([
@@ -1007,7 +1009,8 @@ export class PalletsService {
         paintedQty: l.paintedQty,
         shortReason: l.shortReason,
         paintedAt: l.paintedAt,
-        paintedByName: name(l.paintedById),
+        // Người làm (công nhân Sơn): nhập thay thì paintedById là người thống kê, paintedWorkerId mới là công nhân (rà soát 18/12, C1).
+        paintedByName: name(l.paintedWorkerId ?? l.paintedById),
         productionBatchId: l.productionBatchId?.toString() ?? null,
         slip: slip
           ? {
