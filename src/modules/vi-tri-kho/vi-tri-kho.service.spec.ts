@@ -73,11 +73,25 @@ describe('ViTriKhoService.assertCancelKeepsBinStockInTx (huỷ lần báo đóng
     });
   });
 
-  it('công tắc tắt: không kiểm gì, không chạm DB (giữ hành vi cũ)', async () => {
-    delete process.env.VI_TRI_KHO_ENABLED;
-    const tx = fakeTx({ packed: 0, inBins: 10, codes: ['A-01-02'] });
-    await expect(run(tx)).resolves.toBeUndefined();
-    expect(tx.$executeRaw).not.toHaveBeenCalled();
-    expect(tx.packagingRecord.groupBy).not.toHaveBeenCalled();
+  describe('công tắc tắt (rà soát 18/12/2026)', () => {
+    beforeEach(() => {
+      delete process.env.VI_TRI_KHO_ENABLED;
+    });
+
+    it('không có ô: hàng ở ô (nếu còn dữ liệu cũ) không chặn, không khoá bộ 3', async () => {
+      const tx = fakeTx({ packed: 0, inBins: 10, codes: ['A-01-02'] });
+      await expect(run(tx)).resolves.toBeUndefined();
+      expect(tx.$executeRaw).not.toHaveBeenCalled();
+    });
+
+    it('chặn khi huỷ làm "đã đóng" thấp hơn số đã lấy vào cont / đã xuất theo booking', async () => {
+      await expect(run(fakeTx({ packed: 3, inBins: 0, cont: 5 }))).rejects.toThrow(
+        'đã lấy vào cont',
+      );
+    });
+
+    it('cho huỷ khi số còn lại vẫn đủ phủ hàng đã xuất', async () => {
+      await expect(run(fakeTx({ packed: 5, inBins: 0, cont: 5 }))).resolves.toBeUndefined();
+    });
   });
 });
