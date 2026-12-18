@@ -31,6 +31,8 @@ export class PackagingIssuePlanItemResponseDto {
   /** MIN(requiredQty theo BOM, số qua Chuyền kiểm đồng bộ theo mảnh) - issuedQty (2026-09-04) - cùng
    *  cap dùng bởi PackagingIssuesService.create(), không chỉ đơn thuần requiredQty - issuedQty. */
   @Expose() @ApiProperty() remainingToIssue!: number;
+  /** Rà soát 18/12/2026: số đang nằm trên phiếu XK chờ ký - ĐÃ trừ khỏi remainingToIssue (còn lập phiếu được). */
+  @Expose() @ApiProperty() pendingSlipQty!: number;
 
   constructor(partial: Partial<PackagingIssuePlanItemResponseDto>) {
     Object.assign(this, partial);

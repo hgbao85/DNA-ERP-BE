@@ -44,7 +44,13 @@ describe('IssueSlipsService - phiếu xuất XK (Đợt 6, bản v8 YC4)', () =>
     afterCreateForSlip: jest.Mock;
     assertWarehouseScope: jest.Mock;
   };
-  let consumable: { prepareIssue: jest.Mock; createInTx: jest.Mock; afterCreate: jest.Mock };
+  let consumable: {
+    prepareIssue: jest.Mock;
+    createInTx: jest.Mock;
+    afterCreate: jest.Mock;
+    slipQuotaKey: jest.Mock;
+    remainingQuotaInTx: jest.Mock;
+  };
   let ledger: { postEntry: jest.Mock };
   let reservations: { getAvailableQty: jest.Mock };
   let weaving: Record<string, jest.Mock>;
@@ -110,7 +116,8 @@ describe('IssueSlipsService - phiếu xuất XK (Đợt 6, bản v8 YC4)', () =>
         updateMany: jest.fn().mockResolvedValue({ count: 1 }),
         findMany: jest.fn().mockResolvedValue([]),
       },
-      issueSlipLine: { update: jest.fn() },
+      // Rà soát 18/12: lập phiếu đọc dòng phiếu chờ ký cùng (lệnh, vật tư) - mặc định không có.
+      issueSlipLine: { update: jest.fn(), findMany: jest.fn().mockResolvedValue([]) },
       material: {
         findUnique: jest.fn().mockResolvedValue({
           code: 'X',
@@ -132,6 +139,7 @@ describe('IssueSlipsService - phiếu xuất XK (Đợt 6, bản v8 YC4)', () =>
       productionInvoice: { findMany: jest.fn().mockResolvedValue([]) },
       productionInvoiceItem: { findMany: jest.fn().mockResolvedValue([]) },
       $queryRaw: jest.fn().mockResolvedValue([{ lastSeq: 1, status: IssueSlipStatus.DRAFT }]),
+      $executeRaw: jest.fn().mockResolvedValue(1),
       $transaction: jest.fn((cb: (tx: unknown) => unknown) => cb(prisma)),
     } as never;
     steel = {
@@ -151,6 +159,12 @@ describe('IssueSlipsService - phiếu xuất XK (Đợt 6, bản v8 YC4)', () =>
       assertWarehouseScope: jest.fn(),
     };
     consumable = {
+      slipQuotaKey: jest.fn(
+        (p: { order: { id: bigint }; materialBigId: bigint }) =>
+          `k:${p.order.id}:${p.materialBigId}`,
+      ),
+      // Rà soát 18/12: trần định mức lúc lập phiếu - mặc định rất lớn (các ca cũ không nói về trần).
+      remainingQuotaInTx: jest.fn().mockResolvedValue(1e9),
       prepareIssue: jest.fn((orderId: string, dto: { materialId: string }) =>
         Promise.resolve({
           order: { id: BigInt(orderId) },
@@ -206,6 +220,12 @@ describe('IssueSlipsService - phiếu xuất XK (Đợt 6, bản v8 YC4)', () =>
       getWovenMaterialLinesByPiece: jest.fn().mockResolvedValue(new Map()),
     };
     packaging = {
+      slipQuotaKey: jest.fn(
+        (p: { order: { id: bigint }; materialBigId: bigint }) =>
+          `k:${p.order.id}:${p.materialBigId}`,
+      ),
+      // Rà soát 18/12: trần định mức lúc lập phiếu - mặc định rất lớn (các ca cũ không nói về trần).
+      remainingQuotaInTx: jest.fn().mockResolvedValue(1e9),
       prepareIssue: jest.fn((orderId: string, dto: { materialId: string }) =>
         Promise.resolve({
           order: { id: BigInt(orderId) },
@@ -219,6 +239,12 @@ describe('IssueSlipsService - phiếu xuất XK (Đợt 6, bản v8 YC4)', () =>
       afterCreate: jest.fn(),
     };
     accessory = {
+      slipQuotaKey: jest.fn(
+        (p: { order: { id: bigint }; materialBigId: bigint }) =>
+          `k:${p.order.id}:${p.materialBigId}`,
+      ),
+      // Rà soát 18/12: trần định mức lúc lập phiếu - mặc định rất lớn (các ca cũ không nói về trần).
+      remainingQuotaInTx: jest.fn().mockResolvedValue(1e9),
       prepareIssue: jest.fn((orderId: string, dto: { materialId: string; issuedQty: number }) =>
         Promise.resolve({
           order: { id: BigInt(orderId) },
@@ -232,6 +258,12 @@ describe('IssueSlipsService - phiếu xuất XK (Đợt 6, bản v8 YC4)', () =>
       afterCreate: jest.fn(),
     };
     yieldIssues = {
+      slipQuotaKey: jest.fn(
+        (p: { order: { id: bigint }; materialBigId: bigint }) =>
+          `k:${p.order.id}:${p.materialBigId}`,
+      ),
+      // Rà soát 18/12: trần định mức lúc lập phiếu - mặc định rất lớn (các ca cũ không nói về trần).
+      remainingQuotaInTx: jest.fn().mockResolvedValue(1e9),
       prepareIssue: jest.fn((orderId: string, dto: { materialId: string }) =>
         Promise.resolve({
           order: { id: BigInt(orderId) },
@@ -1196,6 +1228,87 @@ describe('IssueSlipsService - phiếu xuất XK (Đợt 6, bản v8 YC4)', () =>
       packaging.assertStockForSlip.mockRejectedValueOnce(new ConflictException('thiếu tồn'));
       await expect(service.create(dto, 'u', 'thanh-pham')).rejects.toThrow(ConflictException);
       expect(prisma.issueSlip.create).not.toHaveBeenCalled();
+    });
+
+    describe('rà soát 18/12: trần định mức lúc lập phiếu trừ phiếu chờ ký', () => {
+      const pkDto = (qty: number, extra: { qty: number }[] = []) => ({
+        recipientName: 'Tổ nhận',
+        lines: [
+          { kind: IssueSlipLineKind.PACKAGING, materialId: '20', productionOrderId: '70', qty },
+          ...extra.map((e) => ({
+            kind: IssueSlipLineKind.PACKAGING,
+            materialId: '20',
+            productionOrderId: '70',
+            qty: e.qty,
+          })),
+        ],
+      });
+
+      it('còn 10 theo định mức, phiếu chờ ký XK-A đã có 6 -> lập thêm 5 bị 409 (nêu XK-A, tối đa 4), không cấp số', async () => {
+        packaging.remainingQuotaInTx.mockResolvedValue(10);
+        prisma.issueSlipLine.findMany.mockResolvedValue([{ qty: dec(6), slip: { code: 'XK-A' } }]);
+        const err = (await service
+          .create(pkDto(5), 'u', 'thanh-pham')
+          .catch((e: unknown) => e)) as Error;
+        expect(err).toBeInstanceOf(ConflictException);
+        expect(err.message).toContain('XK-A');
+        expect(err.message).toContain('tối đa 4');
+        expect(prisma.issueSlip.create).not.toHaveBeenCalled();
+        // Đọc phiếu chờ ký đúng (loại dòng, lệnh, vật tư, trạng thái DRAFT).
+        expect(prisma.issueSlipLine.findMany).toHaveBeenCalledWith(
+          expect.objectContaining({
+            where: expect.objectContaining({
+              kind: IssueSlipLineKind.PACKAGING,
+              productionOrderId: 70n,
+              materialId: 20n,
+              slip: { status: IssueSlipStatus.DRAFT },
+            }) as unknown,
+          }),
+        );
+      });
+
+      it('lập đúng phần còn lại (4) thì được; giữ khoá cùng khoá bước xác nhận', async () => {
+        packaging.remainingQuotaInTx.mockResolvedValue(10);
+        prisma.issueSlipLine.findMany.mockResolvedValue([{ qty: dec(6), slip: { code: 'XK-A' } }]);
+        await service.create(pkDto(4), 'u', 'thanh-pham');
+        expect(prisma.issueSlip.create).toHaveBeenCalledTimes(1);
+        expect(prisma.$executeRaw).toHaveBeenCalled();
+      });
+
+      it('2 dòng cùng (lệnh, vật tư) trên 1 phiếu cộng dồn: 6 + 5 > 10 -> 409', async () => {
+        packaging.remainingQuotaInTx.mockResolvedValue(10);
+        await expect(service.create(pkDto(6, [{ qty: 5 }]), 'u', 'thanh-pham')).rejects.toThrow(
+          'tối đa 4',
+        );
+        expect(prisma.issueSlip.create).not.toHaveBeenCalled();
+      });
+
+      it('vật tư tiêu hao Hàn / Sơn: lọc phiếu chờ ký theo cả công đoạn', async () => {
+        consumable.remainingQuotaInTx.mockResolvedValue(3);
+        await expect(
+          service.create(
+            {
+              recipientName: 'Tổ Sơn',
+              lines: [
+                {
+                  kind: IssueSlipLineKind.CONSUMABLE,
+                  materialId: '20',
+                  productionOrderId: '70',
+                  stage: MfgStage.SON,
+                  qty: 4,
+                },
+              ],
+            },
+            'u',
+            'phoi-son-han',
+          ),
+        ).rejects.toThrow('tối đa 3');
+        expect(prisma.issueSlipLine.findMany).toHaveBeenCalledWith(
+          expect.objectContaining({
+            where: expect.objectContaining({ stage: MfgStage.SON }) as unknown,
+          }),
+        );
+      });
     });
 
     it('xác nhận: ghi trong transaction qua createInTx, gắn id lần xuất vào dòng, báo sau commit', async () => {

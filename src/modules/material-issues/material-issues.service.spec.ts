@@ -39,6 +39,7 @@ describe('MaterialIssuesService', () => {
   // kho thật sẽ tự set lại giá trị thấp.
   let physicalStockQty: number;
   let prisma: {
+    issueSlipLine: { groupBy: jest.Mock };
     materialIssue: {
       findUnique: jest.Mock;
       findUniqueOrThrow: jest.Mock;
@@ -110,6 +111,8 @@ describe('MaterialIssuesService', () => {
   beforeEach(() => {
     physicalStockQty = 9999;
     prisma = {
+      // Rà soát 18/12: kế hoạch xuất trừ phiếu chờ ký - mặc định không có phiếu chờ ký.
+      issueSlipLine: { groupBy: jest.fn().mockResolvedValue([]) },
       materialIssue: {
         findUnique: jest.fn(),
         findUniqueOrThrow: jest.fn(),

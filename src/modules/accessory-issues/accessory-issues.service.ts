@@ -6,7 +6,13 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { AccessoryItemKind, Prisma, StockLedgerRefType } from '../../generated/prisma/client';
+import {
+  AccessoryItemKind,
+  IssueSlipLineKind,
+  Prisma,
+  StockLedgerRefType,
+} from '../../generated/prisma/client';
+import { draftSlipKey, loadDraftSlipQty } from '../../common/utils/issue-slip-draft.util';
 import { MATERIAL_GROUP_SYSTEM_KEYS } from '../../common/constants/material-group-system-keys.constant';
 import { lockBusinessKey } from '../../common/utils/advisory-lock.util';
 import {
@@ -153,6 +159,18 @@ export class AccessoryIssuesService {
         `Tồn kho khả dụng (${availableQty}) không đủ xuất ${p.issuedQty} cho vật tư ${await this.materialLabel(tx, p.materialBigId)} - kiểm tra lại tồn kho thực tế trước khi lập phiếu`,
       );
     }
+  }
+
+  /** Rà soát 18/12/2026: khoá của (lệnh, vật tư) - cùng khoá createInTx() để lập phiếu và xác nhận phiếu đi tuần tự. */
+  slipQuotaKey(p: PreparedAccessoryIssue): string {
+    return `accessory-issue:${p.order.id}:${p.materialBigId}`;
+  }
+
+  /** Rà soát 18/12/2026: số còn xuất theo định mức lúc LẬP phiếu XK = định mức - đã xuất (cùng cách tính createInTx()). */
+  async remainingQuotaInTx(tx: PrismaTx, p: PreparedAccessoryIssue): Promise<number> {
+    const plannedQty = await this.plannedQtyOrThrow(tx, p.order, p.materialBigId);
+    const issuedSoFar = round4(await this.sumIssued(tx, p.order.id, p.materialBigId));
+    return round4(plannedQty - issuedSoFar);
   }
 
   /** Ghi 1 lần xuất TRONG transaction của người gọi (xác nhận phiếu XK): khoá, định mức, tồn khả dụng, YC11, bút toán. */
@@ -391,6 +409,11 @@ export class AccessoryIssuesService {
       return hit;
     };
 
+    const drafts = await loadDraftSlipQty(
+      this.prisma,
+      IssueSlipLineKind.ACCESSORY,
+      orders.map((o) => o.id),
+    );
     const result: AccessoryIssuePlanItemResponseDto[] = [];
     for (const order of orders) {
       for (const line of planByOrder.get(order.id.toString()) ?? []) {
@@ -399,6 +422,7 @@ export class AccessoryIssuesService {
         const sourceCode = sourceCodeOf(m, order.productionInvoiceItem.warehouseCode);
         const sourceId = sourceCode ? warehouseIdByCode.get(sourceCode) : undefined;
         const issuedQty = round4(issuedByKey.get(`${order.id}:${line.materialId}`) ?? 0);
+        const pendingSlipQty = round4(drafts.get(draftSlipKey(order.id, line.materialId)) ?? 0);
         result.push(
           new AccessoryIssuePlanItemResponseDto({
             productionOrderId: order.id.toString(),
@@ -413,7 +437,9 @@ export class AccessoryIssuesService {
             fromWoodPiece: line.fromWoodPiece,
             requiredQty: line.plannedQty,
             issuedQty,
-            remainingToIssue: Math.max(0, round4(line.plannedQty - issuedQty)),
+            // Rà soát 18/12/2026: trừ cả phần đang trên phiếu chờ ký.
+            remainingToIssue: Math.max(0, round4(line.plannedQty - issuedQty - pendingSlipQty)),
+            pendingSlipQty,
             availableQty:
               sourceId != null
                 ? round4(

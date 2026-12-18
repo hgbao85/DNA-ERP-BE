@@ -18,6 +18,8 @@ export class MaterialIssuePlanItemResponseDto {
   @Expose() @ApiProperty() issuedQty!: number;
   /** requiredQty - issuedQty. Cap dùng bởi MaterialIssuesService.create(). */
   @Expose() @ApiProperty() remainingToIssue!: number;
+  /** Rà soát 18/12/2026: số đang nằm trên phiếu XK chờ ký - ĐÃ trừ khỏi remainingToIssue (còn lập phiếu được). */
+  @Expose() @ApiProperty() pendingSlipQty!: number;
 
   constructor(partial: Partial<MaterialIssuePlanItemResponseDto>) {
     Object.assign(this, partial);
