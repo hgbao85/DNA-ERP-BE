@@ -546,4 +546,100 @@ describe('UB2 FloorScanService Gói 2: chặn công nhân, my-mode, my-output, l
       noWrite();
     });
   });
+
+  describe('C1 (rà soát 18/12/2026): thống kê báo "Sơn xong" pallet thay công nhân', () => {
+    const son = { ...laser, id: 12n, stage: 'SON', kind: 'PIECE', workshopId: 1n };
+    const actor: FloorActor = { enteredById: 'tk-1', workerId: 'cn-son', viaStats: true };
+    const prepared = {
+      qty: 12,
+      short: false,
+      reason: null,
+      palletId: 1n,
+      palletCode: 'P-01',
+      loadId: 5n,
+      loadQty: 12,
+      productionInvoiceId: 45n,
+      productionOrderId: 41n,
+      pieceId: 334n,
+      warehouseCode: 'phoi-son-han-son-pa',
+    };
+    beforeEach(() => {
+      shops.get(1n)!.enabled = true;
+      prisma.workstation.findUnique.mockResolvedValue(son);
+      prisma.pallet.findUnique.mockResolvedValue({
+        qrToken: 'pal',
+        code: 'P-01',
+        warehouse: { workshopId: 1n },
+      });
+      pallets.preparePaint.mockResolvedValue({ replay: false, prepared });
+      stages.listReportablePis.mockResolvedValue([{ productionInvoiceId: 45n }]);
+    });
+
+    it('xưởng bật thống kê: KHÔNG 403 như công nhân; ghi đợt Sơn cả tổ, người nhập = thống kê, người làm = công nhân', async () => {
+      await expect(
+        service.paintPalletForStats(12n, '1', actor, { qty: 12 }, 'k-tk'),
+      ).resolves.toHaveProperty('short', false);
+      expect(pallets.preparePaint).toHaveBeenCalledWith('pal', { qty: 12 }, 'k-tk');
+      const call = productionBatches.recordProductionBatch.mock.calls[0] as [
+        string,
+        unknown,
+        string,
+        unknown,
+        string,
+        {
+          workstationId: bigint;
+          afterWriteInTx: (
+            tx: unknown,
+            w: { productionBatchId: bigint; floorReportId: bigint },
+          ) => Promise<void>;
+        },
+        FloorActor,
+      ];
+      expect(call[0]).toBe('41');
+      expect(call[1]).toEqual({ pieceId: '334', qty: 12, stage: 'SON' });
+      expect(call[2]).toBe('tk-1');
+      expect(call[5]).toMatchObject({ workstationId: 12n });
+      expect(call[6]).toEqual({ enteredById: 'tk-1', workerId: 'cn-son', viaStats: true });
+      const tx = { palletLoad: { update: jest.fn() } };
+      await call[5].afterWriteInTx(tx, { productionBatchId: 106n, floorReportId: 9n });
+      expect(pallets.markPaintedInTx).toHaveBeenCalledWith(tx, prepared, {
+        productionBatchId: 106n,
+        floorReportId: 9n,
+        userId: 'tk-1',
+      });
+      expect(tx.palletLoad.update).toHaveBeenCalledWith({
+        where: { id: 5n },
+        data: { paintedWorkerId: 'cn-son' },
+      });
+    });
+
+    it('pallet ở kho Sơn của xưởng khác -> 409, không chuẩn bị / ghi', async () => {
+      prisma.pallet.findUnique.mockResolvedValue({
+        qrToken: 'pal',
+        code: 'P-01',
+        warehouse: { workshopId: 2n },
+      });
+      await expect(service.paintPalletForStats(12n, '1', actor, {}, 'k-x')).rejects.toThrow(
+        'nằm ở kho Sơn của xưởng khác',
+      );
+      expect(pallets.preparePaint).not.toHaveBeenCalled();
+      expect(productionBatches.recordProductionBatch).not.toHaveBeenCalled();
+    });
+
+    it('điểm không phải điểm báo mảnh Sơn -> 400', async () => {
+      prisma.workstation.findUnique.mockResolvedValue({ ...son, stage: 'HAN' });
+      await expect(service.paintPalletForStats(12n, '1', actor, {}, 'k-h')).rejects.toThrow(
+        BadRequestException,
+      );
+      expect(productionBatches.recordProductionBatch).not.toHaveBeenCalled();
+    });
+
+    it('lệnh chưa báo Sơn được ở xưởng này -> 409, không ghi', async () => {
+      stages.listReportablePis.mockResolvedValue([]);
+      await expect(service.paintPalletForStats(12n, '1', actor, {}, 'k-n')).rejects.toThrow(
+        'khung Hàn',
+      );
+      expect(productionBatches.recordProductionBatch).not.toHaveBeenCalled();
+    });
+  });
 });

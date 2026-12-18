@@ -28,6 +28,8 @@ import { ProductionBatchesService } from '../production-batches/production-batch
 import type {
   FloorEntryContextQueryDto,
   FloorEntryListQueryDto,
+  FloorEntryPalletPaintDto,
+  FloorEntryPalletQueryDto,
   FloorEntryRecentQueryDto,
   FloorEntryReportDto,
   FloorEntryUnassignedQueryDto,
@@ -402,6 +404,78 @@ export class FloorEntryService {
       ...result,
       entry: {
         floorReportId: String(result.floorReportId),
+        workerId: dto.workerId,
+        workerName,
+        enteredById: userId,
+      },
+    };
+  }
+
+  // ─── Pallet Sơn nhập thay (C1, rà soát 18/12/2026) ─────────────────────────────
+
+  /** Điểm sơn + quyền tổ Sơn + phạm vi xưởng (cùng các bước đầu của `report`). */
+  private async loadSonMachine(access: EntryAccess, workstationId: string) {
+    const ws = await this.loadMachineOrThrow(workstationId);
+    this.assertStage(access, ws.stage);
+    if (ws.stage !== MfgStage.SON || ws.kind !== WorkstationKind.PIECE) {
+      throw new BadRequestException('Chọn điểm báo mảnh của tổ Sơn để báo Sơn xong pallet');
+    }
+    const workshopId = await workstationQueueWorkshopId(this.prisma, ws.workshopId);
+    this.assertWorkshopAllowed(access, workshopId);
+    return { ws, workshopId };
+  }
+
+  /** Pallet Chờ sơn của 1 lệnh + mảnh có đan ở kho Sơn của xưởng điểm sơn - để chọn rồi báo "Sơn xong" thay công nhân. */
+  async listPallets(userId: string, workstationId: string, query: FloorEntryPalletQueryDto) {
+    const access = await this.loadAccess(userId);
+    const { ws } = await this.loadSonMachine(access, workstationId);
+    return this.scan.listPalletsForStats(ws.id, query.productionOrderId, query.pieceId);
+  }
+
+  /** "Sơn xong" / "Báo thiếu" 1 pallet thay công nhân Sơn. Cùng kiểm công nhân / công tắc / gửi lại như `report`. */
+  async paintPallet(
+    userId: string,
+    workstationId: string,
+    palletId: string,
+    dto: FloorEntryPalletPaintDto,
+    idempotencyKey: string | undefined,
+  ) {
+    const access = await this.loadAccess(userId);
+    if (!idempotencyKey?.trim()) {
+      throw new BadRequestException('Header Idempotency-Key là bắt buộc');
+    }
+    const key = idempotencyKey.trim();
+    const { ws, workshopId } = await this.loadSonMachine(access, workstationId);
+    if (!dto.workerId) throw new BadRequestException(CHOOSE_WORKER_MESSAGE);
+    const replay = await this.prisma.floorReport.findUnique({
+      where: { idempotencyKey: key },
+      select: { id: true },
+    });
+    let workerName: string;
+    if (replay) {
+      workerName = await this.nameOf(dto.workerId);
+    } else {
+      await this.assertEnabled(workshopId);
+      workerName = (await assertStatsWorker(this.prisma, dto.workerId, ws.stage, workshopId)).name;
+    }
+    const actor: FloorActor = { enteredById: userId, workerId: dto.workerId, viaStats: true };
+    let result: Awaited<ReturnType<FloorScanService['paintPalletForStats']>>;
+    try {
+      result = await this.scan.paintPalletForStats(
+        ws.id,
+        palletId,
+        actor,
+        { qty: dto.qty, shortReason: dto.shortReason },
+        key,
+      );
+    } catch (e) {
+      if (e instanceof IdempotencyKeyReusedException) throw new StatsEntryKeyReusedException();
+      throw e;
+    }
+    return {
+      ...result,
+      entry: {
+        floorReportId: result.floorReportId,
         workerId: dto.workerId,
         workerName,
         enteredById: userId,

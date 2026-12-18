@@ -471,6 +471,132 @@ export class FloorScanService {
     return { ...(await pallets.workerView(palletToken)), productionBatch: batch, short: p.short };
   }
 
+  /**
+   * Rà soát 18/12/2026 (C1): từ 09/12 mọi xưởng bật thống kê nhập nên công nhân không tự báo "Sơn xong" pallet được (403), còn
+   * nhập thay ở điểm sơn thì mảnh có đan bị chặn (chỉ qua pallet) -> mảnh có đan kẹt ở Sơn. Thống kê / Admin báo thay theo pallet:
+   * danh sách pallet Chờ sơn của đúng lệnh + mảnh ở kho Sơn thuộc xưởng của điểm sơn. Công tắc pallet tắt -> [].
+   */
+  async listPalletsForStats(workstationId: bigint, orderIdRaw: string, pieceIdRaw: string) {
+    if (!this.pallets || !isPalletSonEnabled()) return [];
+    const ws = await this.loadWorkstationById(workstationId);
+    if (ws.stage !== MfgStage.SON || ws.kind !== WorkstationKind.PIECE) return [];
+    const workshopId = await workstationQueueWorkshopId(this.prisma, ws.workshopId);
+    const rows = await this.prisma.pallet.findMany({
+      where: {
+        isActive: true,
+        status: 'LOADED',
+        currentLoad: {
+          productionOrderId: parseBigIntId(orderIdRaw),
+          pieceId: parseBigIntId(pieceIdRaw),
+        },
+      },
+      orderBy: { code: 'asc' },
+      select: {
+        id: true,
+        code: true,
+        warehouse: { select: { workshopId: true } },
+        currentLoad: { select: { qty: true, loadedAt: true } },
+      },
+    });
+    const out: { palletId: string; code: string; qty: number; loadedAt: Date }[] = [];
+    for (const r of rows) {
+      if (!r.currentLoad) continue;
+      const wid = await workstationQueueWorkshopId(this.prisma, r.warehouse.workshopId);
+      if (wid !== workshopId) continue;
+      out.push({
+        palletId: r.id.toString(),
+        code: r.code,
+        qty: r.currentLoad.qty,
+        loadedAt: r.currentLoad.loadedAt,
+      });
+    }
+    return out;
+  }
+
+  /**
+   * C1 (18/12/2026): thống kê / Admin báo "Sơn xong" / "Báo thiếu" 1 pallet thay công nhân - cùng các bước của paintPallet (chuẩn bị,
+   * kiểm lệnh báo được, ghi đợt Sơn + đánh dấu pallet trong 1 transaction), nhưng người nhập = actor.enteredById, người làm =
+   * actor.workerId (paintedWorkerId), số vào đợt cả tổ như nhập thay ở điểm sơn. Quyền / công tắc xưởng / công nhân đã kiểm ở
+   * FloorEntryService. Pallet phải nằm ở kho Sơn cùng xưởng với điểm sơn.
+   */
+  async paintPalletForStats(
+    workstationId: bigint,
+    palletIdRaw: string,
+    actor: FloorActor,
+    dto: PaintPalletDto,
+    idempotencyKey: string,
+  ) {
+    if (!idempotencyKey) throw new BadRequestException('Header Idempotency-Key là bắt buộc');
+    const pallets = this.pallets;
+    if (!pallets) throw new BadRequestException(PALLET_SON_DISABLED_MESSAGE);
+    pallets.assertEnabled();
+    const ws = await this.loadWorkstationById(workstationId);
+    if (ws.stage !== MfgStage.SON || ws.kind !== WorkstationKind.PIECE) {
+      throw new BadRequestException('Chọn điểm báo mảnh của tổ Sơn để báo Sơn xong pallet');
+    }
+    const workshopId = await workstationQueueWorkshopId(this.prisma, ws.workshopId);
+    const pallet = await this.prisma.pallet.findUnique({
+      where: { id: parseBigIntId(palletIdRaw) },
+      select: { qrToken: true, code: true, warehouse: { select: { workshopId: true } } },
+    });
+    if (!pallet) throw new NotFoundException('Không tìm thấy pallet');
+    const palletWorkshopId = await workstationQueueWorkshopId(
+      this.prisma,
+      pallet.warehouse.workshopId,
+    );
+    if (palletWorkshopId !== workshopId) {
+      throw new ConflictException(
+        `Pallet ${pallet.code} nằm ở kho Sơn của xưởng khác - chọn điểm sơn của xưởng đó`,
+      );
+    }
+    const prep = await pallets.preparePaint(pallet.qrToken, dto, idempotencyKey);
+    if (prep.replay) {
+      const old = await findFloorReportByKey(this.prisma, idempotencyKey);
+      return {
+        ...(await pallets.workerView(pallet.qrToken)),
+        productionBatch: null,
+        short: false,
+        floorReportId: old ? old.id.toString() : null,
+      };
+    }
+    const p = prep.prepared;
+    const stagePis = await this.stages.listReportablePis(MfgStage.SON, workshopId, [
+      p.productionInvoiceId,
+    ]);
+    this.assertPiReportable(MfgStage.SON, p.productionInvoiceId.toString(), [], stagePis);
+    const teamActor: FloorActor = { ...actor, viaStats: true };
+    const batch = await this.productionBatches.recordProductionBatch(
+      p.productionOrderId.toString(),
+      { pieceId: p.pieceId.toString(), qty: p.qty, stage: MfgStage.SON },
+      actor.enteredById,
+      // Như reportForStats: người nhập không có mfgRole, coi là đúng tổ của điểm sơn.
+      MfgStage.SON,
+      idempotencyKey,
+      {
+        workstationId: ws.id,
+        afterWriteInTx: async (tx, written) => {
+          await pallets.markPaintedInTx(tx, p, { ...written, userId: actor.enteredById });
+          await tx.palletLoad.update({
+            where: { id: p.loadId },
+            data: { paintedWorkerId: actor.workerId ?? null },
+          });
+        },
+      },
+      teamActor,
+    );
+    await pallets.notifyShort(p, actor.enteredById);
+    const row = await this.prisma.floorReport.findUnique({
+      where: { idempotencyKey },
+      select: { id: true },
+    });
+    return {
+      ...(await pallets.workerView(pallet.qrToken)),
+      productionBatch: batch,
+      short: p.short,
+      floorReportId: row ? row.id.toString() : null,
+    };
+  }
+
   /** Mã khu nhận sắt: người nhận đếm rồi tự điền số cây (Sếp chốt, mục 17) - dùng đúng receive() cũ. */
   async receiveSteel(
     qrToken: string,
