@@ -145,6 +145,8 @@ interface CheckedLine {
   consumable?: PreparedMaterialIssue;
   /** Vật tư TP theo lệnh - kiểm trần định mức trừ phiếu chờ ký lúc lập (rà soát 18/12/2026). */
   materialYield?: PreparedMaterialYieldIssue;
+  /** Vật tư TP theo công thức (chân nhôm) - kiểm trần định mức trừ phiếu chờ ký lúc lập (rà soát 18/12/2026, sau QA). */
+  materialYieldRecipe?: PreparedMaterialYieldRecipeIssue;
   weavingMaterial?: PreparedWeavingMaterial;
   /** Giao nhận giữa tổ - kiểm trần trong transaction tạo phiếu. */
   segmentHandover?: PreparedSegmentHandover;
@@ -158,6 +160,14 @@ interface WeavingHeader {
   weavingPointId: bigint;
   weavingPointName: string;
   pairedSlipId: bigint | null;
+}
+
+/** Rà soát 18/12/2026: trần định mức của 1 dòng phiếu XK (xem IssueSlipsService.slipQuotaOf). */
+interface SlipQuota {
+  key: string;
+  materialId: bigint;
+  draftWhere: Prisma.IssueSlipLineWhereInput;
+  remaining: (tx: PrismaTx) => Promise<number>;
 }
 
 /** Làm tròn 4 số lẻ (số vật tư có thể lẻ) - tránh lệch dấu phẩy động khi cộng nhiều phiếu. */
@@ -315,72 +325,132 @@ export class IssueSlipsService {
    * còn xuất theo định mức trừ số đang nằm trên phiếu chờ ký khác (và dòng trước của chính phiếu này). Giữ đúng khoá của bước xác
    * nhận (createInTx) theo thứ tự khoá tăng dần để 2 phiếu lập cùng lúc không khoá chéo. Trần ở bước xác nhận giữ nguyên.
    */
-  private async assertSlipQuotasInTx(tx: PrismaTx, checked: CheckedLine[]): Promise<void> {
-    type Quota = {
-      key: string;
-      c: CheckedLine;
-      stage: MfgStage | null;
-      remaining: () => Promise<number>;
-    };
-    const quotas: Quota[] = [];
-    for (const c of checked) {
-      if (c.packaging) {
-        const p = c.packaging;
-        quotas.push({
-          key: this.packaging.slipQuotaKey(p),
-          c,
-          stage: null,
-          remaining: () => this.packaging.remainingQuotaInTx(tx, p),
-        });
-      } else if (c.accessory) {
-        const p = c.accessory;
-        const svc = this.accessoryOrThrow();
-        quotas.push({
-          key: svc.slipQuotaKey(p),
-          c,
-          stage: null,
-          remaining: () => svc.remainingQuotaInTx(tx, p),
-        });
-      } else if (c.consumable) {
-        const p = c.consumable;
-        quotas.push({
-          key: this.materialIssues.slipQuotaKey(p),
-          c,
+  /**
+   * Rà soát 18/12/2026: trần định mức của 1 dòng phiếu theo loại (đóng gói, phụ kiện, tiêu hao Hàn / Sơn, vật tư TP, vật tư TP theo công
+   * thức) - khoá nghiệp vụ (cùng khoá createInTx), vật tư (để xếp thứ tự khoá), điều kiện tìm dòng chờ ký cùng trần, và số còn xuất.
+   * Dòng không theo định mức -> null.
+   */
+  private slipQuotaOf(kind: string, prepared: unknown): SlipQuota | null {
+    const DRAFT = { status: IssueSlipStatus.DRAFT };
+    if (kind === IssueSlipLineKind.PACKAGING) {
+      const p = prepared as PreparedPackagingIssue;
+      return {
+        key: this.packaging.slipQuotaKey(p),
+        materialId: p.materialBigId,
+        draftWhere: {
+          kind,
+          productionOrderId: p.order.id,
+          materialId: p.materialBigId,
+          slip: DRAFT,
+        },
+        remaining: (tx) => this.packaging.remainingQuotaInTx(tx, p),
+      };
+    }
+    if (kind === IssueSlipLineKind.ACCESSORY) {
+      const p = prepared as PreparedAccessoryIssue;
+      const svc = this.accessoryOrThrow();
+      return {
+        key: svc.slipQuotaKey(p),
+        materialId: p.materialBigId,
+        draftWhere: {
+          kind,
+          productionOrderId: p.order.id,
+          materialId: p.materialBigId,
+          slip: DRAFT,
+        },
+        remaining: (tx) => svc.remainingQuotaInTx(tx, p),
+      };
+    }
+    if (kind === IssueSlipLineKind.CONSUMABLE) {
+      const p = prepared as PreparedMaterialIssue;
+      return {
+        key: this.materialIssues.slipQuotaKey(p),
+        materialId: p.materialBigId,
+        draftWhere: {
+          kind,
+          productionOrderId: p.order.id,
+          materialId: p.materialBigId,
           stage: p.dto.stage,
-          remaining: () => this.materialIssues.remainingQuotaInTx(tx, p),
-        });
-      } else if (c.materialYield) {
-        const p = c.materialYield;
-        quotas.push({
-          key: this.materialYield.slipQuotaKey(p),
-          c,
-          stage: null,
-          remaining: () => this.materialYield.remainingQuotaInTx(tx, p),
-        });
-      }
+          slip: DRAFT,
+        },
+        remaining: (tx) => this.materialIssues.remainingQuotaInTx(tx, p),
+      };
+    }
+    if (kind === IssueSlipLineKind.MATERIAL_YIELD) {
+      const p = prepared as PreparedMaterialYieldIssue;
+      return {
+        key: this.materialYield.slipQuotaKey(p),
+        materialId: p.materialBigId,
+        draftWhere: {
+          kind,
+          productionOrderId: p.order.id,
+          materialId: p.materialBigId,
+          slip: DRAFT,
+        },
+        remaining: (tx) => this.materialYield.remainingQuotaInTx(tx, p),
+      };
+    }
+    if (kind === IssueSlipLineKind.MATERIAL_YIELD_RECIPE) {
+      const p = prepared as PreparedMaterialYieldRecipeIssue;
+      return {
+        key: this.materialYieldRecipe.slipQuotaKey(p),
+        materialId: p.inputMaterial.id,
+        draftWhere: { kind, productionInvoiceId: p.piId, recipeId: p.recipeBigId, slip: DRAFT },
+        remaining: (tx) => this.materialYieldRecipe.remainingQuotaInTx(tx, p),
+      };
+    }
+    return null;
+  }
+
+  /**
+   * Rà soát 18/12/2026 (sau QA): khoá trần định mức theo MỘT thứ tự chung cho bước lập phiếu và bước xác nhận - theo vật tư rồi theo
+   * khoá (cùng thứ tự vật tư mà xác nhận dùng để ghi dòng). Trước đây lập phiếu xếp theo chuỗi khoá, xác nhận theo vật tư -> 2 phiếu
+   * chạm cùng vật tư có thể khoá chéo (Postgres báo deadlock, người lập nhận lỗi 500).
+   */
+  private async lockSlipQuotasInTx(tx: PrismaTx, quotas: readonly SlipQuota[]): Promise<void> {
+    const seen = new Set<string>();
+    const sorted = [...quotas].sort((a, b) => {
+      const ma = a.materialId.toString().padStart(20, '0');
+      const mb = b.materialId.toString().padStart(20, '0');
+      if (ma !== mb) return ma < mb ? -1 : 1;
+      return a.key < b.key ? -1 : a.key > b.key ? 1 : 0;
+    });
+    for (const q of sorted) {
+      if (seen.has(q.key)) continue;
+      seen.add(q.key);
+      await lockBusinessKey(tx, q.key);
+    }
+  }
+
+  /**
+   * Rà soát 18/12/2026: dòng theo định mức - số lập phiếu không vượt số còn xuất theo định mức trừ số đang nằm trên phiếu chờ ký khác
+   * (và dòng trước của chính phiếu này). Giữ đúng khoá của bước xác nhận (createInTx), xếp theo lockSlipQuotasInTx. Trần ở bước xác
+   * nhận giữ nguyên.
+   */
+  private async assertSlipQuotasInTx(tx: PrismaTx, checked: CheckedLine[]): Promise<void> {
+    const quotas: (SlipQuota & { c: CheckedLine })[] = [];
+    for (const c of checked) {
+      const prepared =
+        c.packaging ?? c.accessory ?? c.consumable ?? c.materialYield ?? c.materialYieldRecipe;
+      const q = prepared ? this.slipQuotaOf(c.dto.kind, prepared) : null;
+      if (q) quotas.push({ ...q, c });
     }
     if (quotas.length === 0) return;
-    for (const key of [...new Set(quotas.map((q) => q.key))].sort()) await lockBusinessKey(tx, key);
+    await this.lockSlipQuotasInTx(tx, quotas);
     const onThisSlip = new Map<string, number>();
     for (const q of quotas) {
       const qty = q.c.dto.qty;
       const drafts = await tx.issueSlipLine.findMany({
-        where: {
-          kind: q.c.dto.kind,
-          productionOrderId: q.c.productionOrderId,
-          materialId: q.c.materialId,
-          ...(q.stage ? { stage: q.stage } : {}),
-          slip: { status: IssueSlipStatus.DRAFT },
-        },
+        where: q.draftWhere,
         select: { qty: true, slip: { select: { code: true } } },
       });
       const onDraft = round4Qty(drafts.reduce((s, d) => s + d.qty.toNumber(), 0));
       const earlierOnSlip = round4Qty(onThisSlip.get(q.key) ?? 0);
-      const remaining = round4Qty(await q.remaining());
+      const remaining = round4Qty(await q.remaining(tx));
       const max = round4Qty(Math.max(0, remaining - onDraft - earlierOnSlip));
       if (qty > max) {
         const m = await tx.material.findUnique({
-          where: { id: q.c.materialId! },
+          where: { id: q.materialId },
           select: { code: true },
         });
         const codes = [...new Set(drafts.map((d) => d.slip.code))];
@@ -389,7 +459,7 @@ export class IssueSlipsService {
           earlierOnSlip > 0 ? `${earlierOnSlip} ở dòng trên của chính phiếu này` : null,
         ].filter(Boolean);
         throw new ConflictException(
-          `Vật tư ${m?.code ?? q.c.materialId}: theo định mức còn xuất ${Math.max(0, remaining)}` +
+          `Vật tư ${m?.code ?? q.materialId}: theo định mức còn xuất ${Math.max(0, remaining)}` +
             (parts.length ? `, ${parts.join(', ')}` : '') +
             ` - dòng này lập được tối đa ${max}, bạn nhập ${qty}.` +
             (codes.length ? ' Xác nhận hoặc huỷ phiếu chờ ký trước khi lập thêm.' : ''),
@@ -793,6 +863,15 @@ export class IssueSlipsService {
           p.kind === 'SEGMENT_HANDOVER' ? [p.prepared] : [],
         );
         if (segmentLines.length > 0) await this.handover().lockForConfirmInTx(tx, segmentLines);
+        // Rà soát 18/12/2026 (sau QA): khoá trước mọi khoá trần định mức của phiếu theo cùng thứ tự với bước lập phiếu - createInTx
+        // khoá lại cùng khoá thì không chờ (khoá giao dịch của Postgres cho phép giữ lại).
+        await this.lockSlipQuotasInTx(
+          tx,
+          order.flatMap((p) => {
+            const q = p.kind === 'SHARED' ? null : this.slipQuotaOf(p.kind, p.prepared);
+            return q ? [q] : [];
+          }),
+        );
         const steel: SteelIssueRow[] = [];
         const consumables: MaterialIssueRow[] = [];
         const weavingPieces: WeavingIssueRow[] = [];
@@ -1149,6 +1228,7 @@ export class IssueSlipsService {
         productionInvoiceId: prepared.piId,
         productionOrderId: null,
         recipeId: prepared.recipeBigId,
+        materialYieldRecipe: prepared,
       };
     }
     if (!line.materialId) throw new BadRequestException('Dòng phiếu xuất cần vật tư');

@@ -61,3 +61,23 @@ Thử thêm:
 - Vật tư TP (còn 3): lập 2, rồi 2 bị 409, rồi 1 được.
 - 2 yêu cầu lập phiếu gửi cùng lúc, chạy 4 vòng: mỗi vòng đúng 1 phiếu lọt, phiếu kia 409.
 - Định mức giảm dưới số chờ ký (giảm số bộ trên bản sao): "Còn xuất" trả −4, lập thêm bị 409.
+
+## Sửa sau QA (cùng ngày, sau khi pull)
+
+QA phát hiện 3 lỗi mức Vừa trong đợt này:
+
+1. **Khoá chết khi lập phiếu đúng lúc người khác xác nhận phiếu chạm cùng vật tư** (người lập nhận lỗi 500).
+   - Nguyên nhân: bước lập xếp khoá trần theo chuỗi khoá, còn bước xác nhận khoá theo vật tư rồi theo dòng.
+   - Sửa: `lockSlipQuotasInTx` khoá theo vật tư tăng dần rồi theo khoá, dùng chung cho cả 2 bước. Bước xác nhận khoá trước mọi khoá trần
+     của phiếu (sau khoá giao nhận tổ, trước khi ghi dòng). `createInTx` khoá lại cùng khoá thì không phải chờ.
+   - Hàm chung mới `slipQuotaOf(loại dòng, prepared)` trả khoá, vật tư, điều kiện tìm phiếu chờ ký và số còn xuất.
+2. **Huỷ phiếu chờ ký ở màn đóng gói / phụ kiện, "Còn xuất" không trả lại cho tới khi F5:** sửa ở FE.
+3. **Phiếu "vật tư TP theo công thức" (chân nhôm) chưa được chặn lúc lập:**
+   - Thêm `slipQuotaKey` / `remainingQuotaInTx` ở `MaterialYieldRecipeIssuesService`, khoá theo (lệnh, công thức) như `createInTx`.
+   - Phiếu chờ ký lọc theo lệnh + công thức.
+
+Thử sống:
+- Công thức 1, lệnh 76 (còn 1): lập 1 được, lập thêm 1 bị 409.
+- Bản sao có sẵn phiếu chờ ký cũ XK-261207-004 đã dùng hết số của lệnh 75, nên lập thêm bị chặn.
+- 6 vòng lập phiếu và xác nhận phiếu chạm cùng vật tư gửi đồng thời: không có lỗi 500 / deadlock. Xác nhận dừng ở bước kiểm tồn như bình
+  thường.
