@@ -16,6 +16,7 @@ import {
   StockLedgerRefType,
 } from '../../generated/prisma/client';
 import { MATERIAL_GROUP_SYSTEM_KEYS } from '../../common/constants/material-group-system-keys.constant';
+import { lockBusinessKey } from '../../common/utils/advisory-lock.util';
 import { loadLenhDisplayCodes } from '../../common/utils/lenh-code.util';
 import { loadBomOptionExclusions } from '../bom-revisions/bom-option.util';
 import { parseBigIntId } from '../../common/utils/parse-bigint-id.util';
@@ -140,6 +141,10 @@ interface CheckedLine {
   packaging?: PreparedPackagingIssue;
   /** Phụ kiện theo lệnh (12/12/2026) - kiểm tồn khả dụng ngay lúc lập phiếu như đóng gói. */
   accessory?: PreparedAccessoryIssue;
+  /** Vật tư tiêu hao Hàn / Sơn theo lệnh - kiểm trần định mức trừ phiếu chờ ký lúc lập (rà soát 18/12/2026). */
+  consumable?: PreparedMaterialIssue;
+  /** Vật tư TP theo lệnh - kiểm trần định mức trừ phiếu chờ ký lúc lập (rà soát 18/12/2026). */
+  materialYield?: PreparedMaterialYieldIssue;
   weavingMaterial?: PreparedWeavingMaterial;
   /** Giao nhận giữa tổ - kiểm trần trong transaction tạo phiếu. */
   segmentHandover?: PreparedSegmentHandover;
@@ -154,6 +159,9 @@ interface WeavingHeader {
   weavingPointName: string;
   pairedSlipId: bigint | null;
 }
+
+/** Làm tròn 4 số lẻ (số vật tư có thể lẻ) - tránh lệch dấu phẩy động khi cộng nhiều phiếu. */
+const round4Qty = (n: number) => Math.round(n * 10_000) / 10_000;
 
 const fullName = (u: { firstName: string; lastName: string } | null) =>
   u ? `${u.lastName} ${u.firstName}`.trim() : null;
@@ -223,6 +231,9 @@ export class IssueSlipsService {
           }
           if (c.frameHandover) await this.handover().assertFrameCapInTx(tx, c.frameHandover, null);
         }
+        // Rà soát 18/12/2026: đóng gói / phụ kiện / vật tư tiêu hao / vật tư TP - trần định mức trừ phiếu chờ ký khác (trước chỉ
+        // kiểm lúc xác nhận nên lập được 2 phiếu cho cùng 1 số, phiếu sau ký giấy rồi mới bị chặn).
+        await this.assertSlipQuotasInTx(tx, checked);
         for (const c of checked) {
           if (c.weavingPiece) await this.weaving.assertPieceCapInTx(tx, c.weavingPiece, null);
           // RPK.2: đóng gói + vật tư kèm đan kiểm tồn cả lúc lập (trước đây chỉ lúc xác nhận - lập
@@ -297,6 +308,95 @@ export class IssueSlipsService {
       this.publishWeaving(slipId, userId);
     }
     return this.findOne(slipId.toString());
+  }
+
+  /**
+   * Rà soát 18/12/2026: dòng theo định mức (đóng gói, phụ kiện, vật tư tiêu hao Hàn / Sơn, vật tư TP) - số lập phiếu không vượt số
+   * còn xuất theo định mức trừ số đang nằm trên phiếu chờ ký khác (và dòng trước của chính phiếu này). Giữ đúng khoá của bước xác
+   * nhận (createInTx) theo thứ tự khoá tăng dần để 2 phiếu lập cùng lúc không khoá chéo. Trần ở bước xác nhận giữ nguyên.
+   */
+  private async assertSlipQuotasInTx(tx: PrismaTx, checked: CheckedLine[]): Promise<void> {
+    type Quota = {
+      key: string;
+      c: CheckedLine;
+      stage: MfgStage | null;
+      remaining: () => Promise<number>;
+    };
+    const quotas: Quota[] = [];
+    for (const c of checked) {
+      if (c.packaging) {
+        const p = c.packaging;
+        quotas.push({
+          key: this.packaging.slipQuotaKey(p),
+          c,
+          stage: null,
+          remaining: () => this.packaging.remainingQuotaInTx(tx, p),
+        });
+      } else if (c.accessory) {
+        const p = c.accessory;
+        const svc = this.accessoryOrThrow();
+        quotas.push({
+          key: svc.slipQuotaKey(p),
+          c,
+          stage: null,
+          remaining: () => svc.remainingQuotaInTx(tx, p),
+        });
+      } else if (c.consumable) {
+        const p = c.consumable;
+        quotas.push({
+          key: this.materialIssues.slipQuotaKey(p),
+          c,
+          stage: p.dto.stage,
+          remaining: () => this.materialIssues.remainingQuotaInTx(tx, p),
+        });
+      } else if (c.materialYield) {
+        const p = c.materialYield;
+        quotas.push({
+          key: this.materialYield.slipQuotaKey(p),
+          c,
+          stage: null,
+          remaining: () => this.materialYield.remainingQuotaInTx(tx, p),
+        });
+      }
+    }
+    if (quotas.length === 0) return;
+    for (const key of [...new Set(quotas.map((q) => q.key))].sort()) await lockBusinessKey(tx, key);
+    const onThisSlip = new Map<string, number>();
+    for (const q of quotas) {
+      const qty = q.c.dto.qty;
+      const drafts = await tx.issueSlipLine.findMany({
+        where: {
+          kind: q.c.dto.kind,
+          productionOrderId: q.c.productionOrderId,
+          materialId: q.c.materialId,
+          ...(q.stage ? { stage: q.stage } : {}),
+          slip: { status: IssueSlipStatus.DRAFT },
+        },
+        select: { qty: true, slip: { select: { code: true } } },
+      });
+      const onDraft = round4Qty(drafts.reduce((s, d) => s + d.qty.toNumber(), 0));
+      const earlierOnSlip = round4Qty(onThisSlip.get(q.key) ?? 0);
+      const remaining = round4Qty(await q.remaining());
+      const max = round4Qty(Math.max(0, remaining - onDraft - earlierOnSlip));
+      if (qty > max) {
+        const m = await tx.material.findUnique({
+          where: { id: q.c.materialId! },
+          select: { code: true },
+        });
+        const codes = [...new Set(drafts.map((d) => d.slip.code))];
+        const parts = [
+          onDraft > 0 ? `đang có ${onDraft} trên phiếu chờ ký ${codes.join(', ')}` : null,
+          earlierOnSlip > 0 ? `${earlierOnSlip} ở dòng trên của chính phiếu này` : null,
+        ].filter(Boolean);
+        throw new ConflictException(
+          `Vật tư ${m?.code ?? q.c.materialId}: theo định mức còn xuất ${Math.max(0, remaining)}` +
+            (parts.length ? `, ${parts.join(', ')}` : '') +
+            ` - dòng này lập được tối đa ${max}, bạn nhập ${qty}.` +
+            (codes.length ? ' Xác nhận hoặc huỷ phiếu chờ ký trước khi lập thêm.' : ''),
+        );
+      }
+      onThisSlip.set(q.key, (onThisSlip.get(q.key) ?? 0) + qty);
+    }
   }
 
   /**
@@ -1106,6 +1206,7 @@ export class IssueSlipsService {
         warehouseId: prepared.warehouse.id,
         productionInvoiceId: null,
         productionOrderId: prepared.order.id,
+        materialYield: prepared,
       };
     }
     if (line.kind === IssueSlipLineKind.WEAVING_MATERIAL) {
@@ -1170,6 +1271,7 @@ export class IssueSlipsService {
         warehouseId: prepared.warehouse.id,
         productionInvoiceId: null,
         productionOrderId: prepared.order.id,
+        consumable: prepared,
       };
     }
     const material = await this.loadSharedMaterial(materialId, scope, null);

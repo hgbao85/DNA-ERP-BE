@@ -108,6 +108,8 @@ describe('AccessoryIssuesService', () => {
     physicalStockQty = 9999;
     issuedSoFar = 0;
     prisma = {
+      // Rà soát 18/12: kế hoạch xuất trừ phiếu chờ ký - mặc định không có phiếu chờ ký.
+      issueSlipLine: { groupBy: jest.fn().mockResolvedValue([]) },
       productionOrder: {
         findUnique: jest.fn().mockResolvedValue(order),
         // assertItemPiHasActiveFloor: còn SKU đang chạy.

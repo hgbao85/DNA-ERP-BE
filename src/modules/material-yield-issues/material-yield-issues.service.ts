@@ -12,11 +12,13 @@ import { auditEvent } from '../../common/utils/audit-event.util';
 import { AppClsStore } from '../../common/interfaces/cls-store.interface';
 import {
   AuditAction,
+  IssueSlipLineKind,
   MaterialYieldIssueStatus,
   Prisma,
   ProductionOrder,
   StockLedgerRefType,
 } from '../../generated/prisma/client';
+import { draftSlipKey, loadDraftSlipQty } from '../../common/utils/issue-slip-draft.util';
 import { Paginated } from '../../common/dto/paginated-response.dto';
 import { PaginationQueryDto } from '../../common/dto/pagination-query.dto';
 import { lockBusinessKey } from '../../common/utils/advisory-lock.util';
@@ -229,6 +231,23 @@ export class MaterialYieldIssuesService {
       warehouse: { id: realWarehouse.id, code: realWarehouse.code },
       dto,
     };
+  }
+
+  /** Rà soát 18/12/2026: khoá của (lệnh, vật tư) - cùng khoá createInTx() để lập phiếu và xác nhận phiếu đi tuần tự. */
+  slipQuotaKey(p: PreparedMaterialYieldIssue): string {
+    return `material-yield-issue:${p.order.id}:${p.materialBigId}`;
+  }
+
+  /** Rà soát 18/12/2026: số còn xuất theo định mức lúc LẬP phiếu XK = định mức - đã xuất (cùng cách tính createInTx()). */
+  async remainingQuotaInTx(tx: PrismaTx, p: PreparedMaterialYieldIssue): Promise<number> {
+    const requiredQty = await this.resolveRequiredQty(
+      tx,
+      p.order.bomRevisionId,
+      p.materialBigId,
+      p.order.quantity,
+    );
+    const issuedSoFar = await this.sumIssued(tx, p.order.id, p.materialBigId);
+    return requiredQty - issuedSoFar;
   }
 
   /** Ghi 1 lần xuất TRONG transaction của người gọi. */
@@ -522,8 +541,12 @@ export class MaterialYieldIssuesService {
       requiredByMaterial.set(key, acc);
     }
 
+    const drafts = await loadDraftSlipQty(this.prisma, IssueSlipLineKind.MATERIAL_YIELD, [
+      order.id,
+    ]);
     return [...requiredByMaterial.entries()].map(([materialId, v]) => {
       const issuedQty = issuedByMaterial.get(materialId) ?? 0;
+      const pendingSlipQty = drafts.get(draftSlipKey(order.id, materialId)) ?? 0;
       return new MaterialYieldIssuePlanItemResponseDto({
         materialId,
         materialCode: v.code,
@@ -531,7 +554,9 @@ export class MaterialYieldIssuesService {
         unit: v.unit,
         requiredQty: v.required,
         issuedQty,
-        remainingToIssue: v.required - issuedQty,
+        // Rà soát 18/12/2026: trừ cả phần đang trên phiếu chờ ký.
+        remainingToIssue: v.required - issuedQty - pendingSlipQty,
+        pendingSlipQty,
       });
     });
   }

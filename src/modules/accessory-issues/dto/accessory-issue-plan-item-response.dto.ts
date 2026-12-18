@@ -23,6 +23,8 @@ export class AccessoryIssuePlanItemResponseDto {
   @Expose() @ApiProperty() issuedQty!: number;
   /** requiredQty - issuedQty (không âm). */
   @Expose() @ApiProperty() remainingToIssue!: number;
+  /** Rà soát 18/12/2026: số đang nằm trên phiếu XK chờ ký - ĐÃ trừ khỏi remainingToIssue (còn lập phiếu được). */
+  @Expose() @ApiProperty() pendingSlipQty!: number;
   /** Tồn khả dụng ở kho xuất (đã trừ giữ chỗ của lệnh khác). null = vật tư chưa gán kho. */
   @Expose() @ApiPropertyOptional({ nullable: true }) availableQty!: number | null;
 

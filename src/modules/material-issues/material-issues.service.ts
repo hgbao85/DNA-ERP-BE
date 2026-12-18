@@ -8,6 +8,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import {
+  IssueSlipLineKind,
   MaterialIssueStatus,
   MfgRole,
   MfgStage,
@@ -15,6 +16,7 @@ import {
   ProductionOrder,
   StockLedgerRefType,
 } from '../../generated/prisma/client';
+import { draftSlipKey, loadDraftSlipQty } from '../../common/utils/issue-slip-draft.util';
 import { Paginated } from '../../common/dto/paginated-response.dto';
 import { PaginationQueryDto } from '../../common/dto/pagination-query.dto';
 import { lockBusinessKey } from '../../common/utils/advisory-lock.util';
@@ -199,6 +201,24 @@ export class MaterialIssuesService {
     // kho của vat-tu-tp-2 không được xuất vật tư đang thật sự nằm ở kho vat-tu-tp gốc và ngược lại.
     this.assertWarehouseScope(warehouseScope, warehouse.code);
     return { order, materialBigId, warehouse, dto };
+  }
+
+  /** Rà soát 18/12/2026: khoá của (lệnh, công đoạn, vật tư) - cùng khoá createInTx() để lập phiếu và xác nhận phiếu đi tuần tự. */
+  slipQuotaKey(p: PreparedMaterialIssue): string {
+    return `material-issue:${p.order.id}:${p.dto.stage}:${p.materialBigId}`;
+  }
+
+  /** Rà soát 18/12/2026: số còn xuất theo định mức lúc LẬP phiếu XK = định mức - đã xuất (cùng cách tính createInTx()). */
+  async remainingQuotaInTx(tx: PrismaTx, p: PreparedMaterialIssue): Promise<number> {
+    const plannedQty = await this.resolvePlannedQty(
+      tx,
+      p.order.bomRevisionId,
+      p.dto.stage,
+      p.materialBigId,
+      p.order.quantity,
+    );
+    const issuedSoFar = await this.sumIssued(tx, p.order.id, p.dto.stage, p.materialBigId);
+    return round4(plannedQty - issuedSoFar);
   }
 
   /** Phần ghi TRONG transaction (caller mở transaction) - không gửi thông báo, xem afterCreate(). */
@@ -425,6 +445,7 @@ export class MaterialIssuesService {
       }),
     ]);
 
+    const drafts = await loadDraftSlipQty(this.prisma, IssueSlipLineKind.CONSUMABLE, [order.id]);
     const issuedByKey = new Map<string, number>();
     for (const i of issues) {
       const key = `${i.stage}:${i.materialId}`;
@@ -435,6 +456,9 @@ export class MaterialIssuesService {
       const key = `${cb.stage}:${cb.materialId}`;
       const requiredQty = round4(cb.qtyPerUnit.toNumber() * order.quantity);
       const issuedQty = round4(issuedByKey.get(key) ?? 0);
+      const pendingSlipQty = round4(
+        drafts.get(draftSlipKey(order.id, cb.materialId, cb.stage)) ?? 0,
+      );
       return new MaterialIssuePlanItemResponseDto({
         stage: cb.stage,
         materialId: cb.materialId.toString(),
@@ -443,7 +467,9 @@ export class MaterialIssuesService {
         unit: cb.material.unit,
         requiredQty,
         issuedQty,
-        remainingToIssue: round4(requiredQty - issuedQty),
+        // Rà soát 18/12/2026: trừ cả phần đang trên phiếu chờ ký.
+        remainingToIssue: round4(requiredQty - issuedQty - pendingSlipQty),
+        pendingSlipQty,
       });
     });
   }

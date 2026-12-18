@@ -9,10 +9,12 @@ import {
 } from '@nestjs/common';
 import {
   AccessoryItemKind,
+  IssueSlipLineKind,
   Prisma,
   ProductionOrder,
   StockLedgerRefType,
 } from '../../generated/prisma/client';
+import { draftSlipKey, loadDraftSlipQty } from '../../common/utils/issue-slip-draft.util';
 import { lockBusinessKey } from '../../common/utils/advisory-lock.util';
 import {
   assertItemPiHasActiveFloor,
@@ -243,6 +245,29 @@ export class PackagingIssuesService {
     }
   }
 
+  /** Rà soát 18/12/2026: khoá của (lệnh, vật tư) - cùng khoá createInTx() để lập phiếu và xác nhận phiếu đi tuần tự. */
+  slipQuotaKey(p: PreparedPackagingIssue): string {
+    return `packaging-issue:${p.order.id}:${p.materialBigId}`;
+  }
+
+  /**
+   * Rà soát 18/12/2026: số còn xuất theo định mức lúc LẬP phiếu XK = MIN(định mức, đã qua Chuyền kiểm) - đã xuất (cùng cách tính
+   * createInTx()). Người gọi giữ khoá `slipQuotaKey` và tự trừ phần đang nằm trên phiếu chờ ký.
+   */
+  async remainingQuotaInTx(tx: PrismaTx, p: PreparedPackagingIssue): Promise<number> {
+    const { order, materialBigId } = p;
+    const item = await this.resolveAccessoryItem(tx, order.bomRevisionId, materialBigId);
+    const plannedQty = round4(item.qtyPerUnit.toNumber() * order.quantity);
+    const issuedSoFar = round4(await this.sumIssued(tx, order.id, materialBigId));
+    const checkedUnits = await this.resolveCheckedUnits(
+      tx,
+      order.bomRevisionId,
+      order.productionInvoiceItemId,
+    );
+    const checkedCappedQty = round4(item.qtyPerUnit.toNumber() * checkedUnits);
+    return round4(Math.min(plannedQty, checkedCappedQty) - issuedSoFar);
+  }
+
   private async materialLabel(tx: PrismaTx, materialId: bigint): Promise<string> {
     const m = await tx.material.findUnique({ where: { id: materialId }, select: { code: true } });
     return m?.code ?? materialId.toString();
@@ -466,6 +491,11 @@ export class PackagingIssuesService {
       checkedUnitsByOrder.set(order.id.toString(), units);
     }
 
+    const drafts = await loadDraftSlipQty(
+      this.prisma,
+      IssueSlipLineKind.PACKAGING,
+      orders.map((o) => o.id),
+    );
     const result: PackagingIssuePlanItemResponseDto[] = [];
     for (const order of orders) {
       const items = accessoryItems.filter((a) => a.bomRevisionId === order.bomRevisionId);
@@ -475,6 +505,7 @@ export class PackagingIssuesService {
         const requiredQty = round4(item.qtyPerUnit.toNumber() * order.quantity);
         const issuedQty = round4(issuedByKey.get(key) ?? 0);
         const checkedCappedQty = round4(item.qtyPerUnit.toNumber() * checkedUnits);
+        const pendingSlipQty = round4(drafts.get(draftSlipKey(order.id, item.materialId)) ?? 0);
         result.push(
           new PackagingIssuePlanItemResponseDto({
             productionOrderId: order.id.toString(),
@@ -497,7 +528,11 @@ export class PackagingIssuesService {
             // Trần thật là MIN(định mức BOM, đã qua Chuyền kiểm) - "Kế hoạch" (requiredQty) vẫn
             // giữ nguyên tổng nhu cầu BOM để thủ kho biết đích cuối, nhưng "Còn lại" phải phản ánh
             // đúng số HIỆN được phép xuất ngay bây giờ (2026-09-04, cùng gate với create()).
-            remainingToIssue: round4(Math.min(requiredQty, checkedCappedQty) - issuedQty),
+            // Rà soát 18/12/2026: trừ cả phần đang trên phiếu chờ ký (còn LẬP phiếu được bao nhiêu).
+            remainingToIssue: round4(
+              Math.min(requiredQty, checkedCappedQty) - issuedQty - pendingSlipQty,
+            ),
+            pendingSlipQty,
           }),
         );
       }

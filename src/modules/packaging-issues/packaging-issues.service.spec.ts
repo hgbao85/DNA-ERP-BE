@@ -28,6 +28,7 @@ describe('PackagingIssuesService', () => {
   // dư dả để không ảnh hưởng các test có sẵn (chỉ quan tâm định mức BOM).
   let physicalStockQty: number;
   let prisma: {
+    issueSlipLine: { groupBy: jest.Mock };
     packagingIssue: {
       findUnique: jest.Mock;
       findMany: jest.Mock;
@@ -108,6 +109,8 @@ describe('PackagingIssuesService', () => {
   beforeEach(() => {
     physicalStockQty = 9999;
     prisma = {
+      // Rà soát 18/12: kế hoạch xuất trừ phiếu chờ ký - mặc định không có phiếu chờ ký.
+      issueSlipLine: { groupBy: jest.fn().mockResolvedValue([]) },
       packagingIssue: {
         findUnique: jest.fn(),
         findMany: jest.fn().mockResolvedValue([]),
@@ -707,6 +710,28 @@ describe('PackagingIssuesService', () => {
     // đóng gói KHÔNG phải lúc nào cũng mặc định về vat-tu-tp (vd VTK-009 "Thùng" lại gán kho gốc
     // "thanh-pham") - FE cần field này để biết ĐÚNG kho nào mới thấy được dòng vật tư, không còn
     // giả định cứng "mọi vật tư đóng gói đều ở vat-tu-tp".
+    it('rà soát 18/12: "Còn xuất" trừ phần đang trên phiếu XK chờ ký, trả kèm pendingSlipQty', async () => {
+      prisma.issueSlipLine.groupBy.mockResolvedValue([
+        {
+          productionOrderId: 1n,
+          materialId: 30n,
+          stage: null,
+          _sum: { qty: { toNumber: () => 12 } },
+        },
+      ]);
+      const result = await service.getBulkPlan(['1']);
+      expect(result[0].pendingSlipQty).toBe(12);
+      expect(result[0].remainingToIssue).toBe(18);
+      expect(prisma.issueSlipLine.groupBy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            kind: 'PACKAGING',
+            slip: { status: 'DRAFT' },
+          }) as unknown,
+        }),
+      );
+    });
+
     it('materialWarehouseCode phản ánh đúng kho THẬT của vật tư (Material.warehouseId), không phải hằng số cố định', async () => {
       const result = await service.getBulkPlan(['1']);
       expect(result[0].materialWarehouseCode).toBe('vat-tu-tp');
