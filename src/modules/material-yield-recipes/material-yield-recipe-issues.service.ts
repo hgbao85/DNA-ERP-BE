@@ -151,6 +151,20 @@ export class MaterialYieldRecipeIssuesService {
     };
   }
 
+  /** Rà soát 18/12/2026: khoá của (lệnh, công thức) - cùng khoá createInTx() để lập phiếu và xác nhận phiếu đi tuần tự. */
+  slipQuotaKey(p: PreparedMaterialYieldRecipeIssue): string {
+    return `material-yield-recipe-issue:${p.piId}:${p.recipeBigId}`;
+  }
+
+  /** Rà soát 18/12/2026: số còn xuất theo định mức lúc LẬP phiếu XK = định mức - đã xuất (cùng cách tính createInTx()). */
+  async remainingQuotaInTx(tx: PrismaTx, p: PreparedMaterialYieldRecipeIssue): Promise<number> {
+    const issued = await tx.materialYieldRecipeIssue.aggregate({
+      where: { productionInvoiceId: p.piId, recipeId: p.recipeBigId },
+      _sum: { issuedQty: true },
+    });
+    return Math.round((p.plannedQty - (issued._sum.issuedQty?.toNumber() ?? 0)) * 10_000) / 10_000;
+  }
+
   /** Ghi 1 lần xuất TRONG transaction của người gọi. */
   async createInTx(
     tx: PrismaTx,

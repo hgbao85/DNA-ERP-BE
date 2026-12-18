@@ -22,6 +22,7 @@ import { vnDayKey, vnDayStart } from '../../../common/utils/floor-stats.util';
 import { parseBigIntId } from '../../../common/utils/parse-bigint-id.util';
 import { personName } from '../../floor/floor-entry-worker.util';
 import { loadAssemblyPieceCapForOrder } from './assembly-piece-cap.util';
+import { loadBatchReservations, transferCheckLockKey } from '../../ck-dg-qr/ck-dg-caps.util';
 import { assertFinishedGoodsKeeper, FgKeeperActor, isFinishedGoodsKeeper } from '../fg-keeper.util';
 import {
   AssemblyItemDto,
@@ -204,15 +205,65 @@ export class AssemblyRecordsService {
     if (!rec) throw new NotFoundException(`Không tìm thấy lần báo lắp ráp ${recordId}`);
     await this.assertKeeper(actor, rec.productionInvoiceItem, 'huỷ báo lắp ráp');
     if (rec.cancelledAt) throw new ConflictException('Lần báo lắp ráp này đã huỷ rồi');
-    const updated = await this.prisma.assemblyRecord.updateMany({
-      where: { id: rec.id, cancelledAt: null },
-      data: {
-        cancelledAt: new Date(),
-        cancelledById: actorUserId,
-        cancelReason: dto.reason.trim(),
-      },
+    const itemId = rec.productionInvoiceItem.id;
+    const order = await this.prisma.productionOrder.findFirst({
+      where: { productionInvoiceItemId: itemId },
+      select: { bomRevisionId: true },
     });
-    if (updated.count === 0) throw new ConflictException('Lần báo lắp ráp này đã huỷ rồi');
+    // Rà soát 18/12/2026: huỷ dưới khoá lắp ráp + khoá chuyền kiểm của từng mảnh (cùng khoá recordTransferCheck / đợt QR), và chỉ
+    // cho huỷ khi số bộ còn lại vẫn đủ cho phần đã chuyền kiểm / đang chờ KCS / KCS bỏ - trước đây huỷ thẳng, ra "lắp 0/5 mà đóng
+    // gói 5/5".
+    await this.prisma.$transaction(async (tx) => {
+      await lockBusinessKey(tx, assemblyLockKey(itemId));
+      const cur = await tx.assemblyRecord.findUnique({
+        where: { id: rec.id },
+        select: { cancelledAt: true, setsAssembled: true },
+      });
+      if (!cur || cur.cancelledAt) throw new ConflictException('Lần báo lắp ráp này đã huỷ rồi');
+      if (order) {
+        const pieces = await tx.bomPiece.findMany({
+          where: { bomRevisionId: order.bomRevisionId },
+          select: { pieceId: true, qtyPerUnit: true, piece: { select: { name: true } } },
+          orderBy: { pieceId: 'asc' },
+        });
+        const soFar = await sumAssembledSets(tx, itemId);
+        const after = soFar - cur.setsAssembled;
+        let minSetsNeeded = 0;
+        let limiting: { name: string; used: number } | null = null;
+        for (const bp of pieces) {
+          await lockBusinessKey(tx, transferCheckLockKey(itemId, bp.pieceId));
+          const [checked, reserved] = await Promise.all([
+            tx.transferCheckResult.aggregate({
+              where: { productionInvoiceItemId: itemId, pieceId: bp.pieceId },
+              _sum: { checkedQty: true },
+            }),
+            loadBatchReservations(tx, itemId, bp.pieceId),
+          ]);
+          const used = (checked._sum.checkedQty ?? 0) + reserved.pendingQty + reserved.scrapQty;
+          const sets = bp.qtyPerUnit > 0 ? Math.ceil(used / bp.qtyPerUnit) : 0;
+          if (sets > minSetsNeeded) {
+            minSetsNeeded = sets;
+            limiting = { name: bp.piece.name, used };
+          }
+        }
+        if (after < minSetsNeeded) {
+          throw new ConflictException(
+            `Không huỷ được: mảnh "${limiting!.name}" đã chuyền kiểm (hoặc đang chờ KCS) ${limiting!.used}, cần ít nhất ` +
+              `${minSetsNeeded} bộ đã lắp; huỷ lần này (${cur.setsAssembled} bộ) chỉ còn ${after} bộ. Huỷ phần chuyền kiểm ` +
+              `trước, hoặc báo lại số lắp đúng.`,
+          );
+        }
+      }
+      const updated = await tx.assemblyRecord.updateMany({
+        where: { id: rec.id, cancelledAt: null },
+        data: {
+          cancelledAt: new Date(),
+          cancelledById: actorUserId,
+          cancelReason: dto.reason.trim(),
+        },
+      });
+      if (updated.count === 0) throw new ConflictException('Lần báo lắp ráp này đã huỷ rồi');
+    });
     return this.getForItem(
       String(rec.productionInvoiceItem.productionInvoiceId),
       String(rec.productionInvoiceItem.id),

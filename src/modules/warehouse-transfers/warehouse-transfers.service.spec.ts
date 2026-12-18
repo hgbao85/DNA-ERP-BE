@@ -934,7 +934,7 @@ describe('WarehouseTransfersService', () => {
       });
       expect(prisma.warehouseTransfer.updateMany).toHaveBeenCalledWith(
         expect.objectContaining({
-          where: { id: 50n, status: TransferStatus.PENDING },
+          where: { id: 50n, status: TransferStatus.PENDING, toWarehouseId: 2n },
           // eslint-disable-next-line @typescript-eslint/no-unsafe-assignment -- jest matcher typing
           data: expect.objectContaining({
             status: TransferStatus.CONFIRMED,
@@ -1940,7 +1940,7 @@ describe('WarehouseTransfersService', () => {
       });
       expect(prisma.warehouseTransfer.updateMany).toHaveBeenCalledWith(
         expect.objectContaining({
-          where: { id: 50n, status: TransferStatus.PENDING },
+          where: { id: 50n, status: TransferStatus.PENDING, toWarehouseId: 2n },
           // eslint-disable-next-line @typescript-eslint/no-unsafe-assignment -- jest matcher typing
           data: expect.objectContaining({
             status: TransferStatus.REJECTED,

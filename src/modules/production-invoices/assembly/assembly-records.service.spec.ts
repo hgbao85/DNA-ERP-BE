@@ -9,6 +9,7 @@ jest.mock('../../../common/utils/floor-gate.util', () => ({
   assertItemSkuRunning: jest.fn().mockResolvedValue(undefined),
   assertPiHasActiveFloor: jest.fn().mockResolvedValue(undefined),
 }));
+import { lockBusinessKey } from '../../../common/utils/advisory-lock.util';
 jest.mock('../../../common/utils/advisory-lock.util', () => ({
   lockBusinessKey: jest.fn().mockResolvedValue(undefined),
 }));
@@ -75,6 +76,11 @@ describe('AssemblyRecordsService', () => {
         updateMany: jest.fn().mockResolvedValue({ count: 1 }),
       },
       warehouse: { findUnique: jest.fn().mockResolvedValue({ name: 'Kho thành phẩm' }) },
+      // Rà soát 18/12: huỷ báo lắp ráp đọc lệnh + phần đã chuyền kiểm / đợt QR dưới khoá.
+      productionOrder: { findFirst: jest.fn().mockResolvedValue({ bomRevisionId: 55n }) },
+      transferCheckResult: { aggregate: jest.fn().mockResolvedValue({ _sum: { checkedQty: 0 } }) },
+      transferCheckBatch: { aggregate: jest.fn().mockResolvedValue({ _sum: {} }) },
+      $executeRaw: jest.fn().mockResolvedValue(1),
       $transaction: jest.fn(),
     } as never;
     prisma.$transaction.mockImplementation((fn: (tx: unknown) => unknown) => fn(prisma));
@@ -211,6 +217,65 @@ describe('AssemblyRecordsService', () => {
         ]),
       ).toMatchObject({ readySets: 3, limiting: { pieceName: 'B' } });
       expect(assemblySetsFromArrivals([])).toEqual({ readySets: null, limiting: null });
+    });
+  });
+
+  describe('rà soát 18/12: huỷ báo lắp ráp không được nhỏ hơn phần đã chuyền kiểm', () => {
+    const rec = {
+      id: 1n,
+      cancelledAt: null,
+      productionInvoiceItem: { id: 7n, productionInvoiceId: 3n, warehouseCode: 'thanh-pham' },
+    };
+    beforeEach(() => {
+      // Đã lắp 4 bộ; "Chân sắt" 4 / bộ đã chuyền kiểm 8 = cần 2 bộ.
+      prisma.assemblyRecord.findUnique.mockImplementation(
+        ({ select }: { select: Record<string, unknown> }) =>
+          Promise.resolve(select.setsAssembled ? { cancelledAt: null, setsAssembled: 3 } : rec),
+      );
+      prisma.transferCheckResult.aggregate.mockImplementation(
+        ({ where }: { where: { pieceId: bigint } }) =>
+          Promise.resolve({ _sum: { checkedQty: where.pieceId === 2n ? 8 : 0 } }),
+      );
+    });
+
+    it('huỷ 3/4 bộ khi "Chân sắt" đã chuyền kiểm đủ 2 bộ -> 409, không huỷ', async () => {
+      await expect(service.cancel('1', { reason: 'báo nhầm' }, 'u1', keeper)).rejects.toThrow(
+        /Chân sắt.*cần ít nhất 2 bộ/,
+      );
+      expect(prisma.assemblyRecord.updateMany).not.toHaveBeenCalled();
+    });
+
+    it('huỷ 2/4 bộ vẫn còn đủ 2 bộ cho phần đã chuyền kiểm -> huỷ được, giữ khoá lắp ráp + khoá chuyền kiểm', async () => {
+      prisma.assemblyRecord.findUnique.mockImplementation(
+        ({ select }: { select: Record<string, unknown> }) =>
+          Promise.resolve(select.setsAssembled ? { cancelledAt: null, setsAssembled: 2 } : rec),
+      );
+      await service.cancel('1', { reason: 'báo nhầm' }, 'u1', keeper);
+      expect(prisma.assemblyRecord.updateMany).toHaveBeenCalledWith(
+        expect.objectContaining({ where: { id: 1n, cancelledAt: null } }),
+      );
+      expect(lockBusinessKey).toHaveBeenCalledWith(prisma, 'assembly:7');
+      expect(lockBusinessKey).toHaveBeenCalledWith(prisma, 'transfer-check:7:1');
+      expect(lockBusinessKey).toHaveBeenCalledWith(prisma, 'transfer-check:7:2');
+    });
+
+    it('đợt QR đang chờ KCS cũng tính là đã dùng', async () => {
+      prisma.assemblyRecord.findUnique.mockImplementation(
+        ({ select }: { select: Record<string, unknown> }) =>
+          Promise.resolve(select.setsAssembled ? { cancelledAt: null, setsAssembled: 2 } : rec),
+      );
+      prisma.transferCheckBatch.aggregate.mockImplementation(
+        ({ where }: { where: { pieceId: bigint; status: string } }) =>
+          Promise.resolve({
+            _sum:
+              where.pieceId === 1n && where.status === 'AWAITING_KCS'
+                ? { passedQty: 3, defectQty: 0 }
+                : {},
+          }),
+      );
+      await expect(service.cancel('1', { reason: 'báo nhầm' }, 'u1', keeper)).rejects.toThrow(
+        /Mặt gỗ/,
+      );
     });
   });
 });

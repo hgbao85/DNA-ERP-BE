@@ -364,7 +364,17 @@ export class ViTriKhoService {
    * Thứ tự khoá chung: packaging (người gọi đã giữ) -> bộ 3.
    */
   async assertCancelKeepsBinStockInTx(tx: PrismaTx, item: { id: bigint }): Promise<void> {
-    if (!isViTriKhoEnabled()) return;
+    if (!isViTriKhoEnabled()) {
+      // Rà soát 18/12/2026: tắt Vị trí kho vẫn phải chặn huỷ làm "đã đóng" thấp hơn số đã lấy vào cont / đã xuất theo booking
+      // (trước đây thoát luôn - "đã đóng" < "đã xuất", tổ đóng gói báo thêm được đúng số đó). Không có ô nên chỉ so với hàng đã ra.
+      const f = (await this.loadFlows(tx, [item.id])).get(item.id.toString());
+      if ((f?.packed ?? 0) < (f?.outflow ?? 0)) {
+        throw new ConflictException(
+          'Hàng của lần báo này đã lấy vào cont / đã xuất. Gỡ hàng khỏi cont (hoặc xử lý phiếu xuất) trước rồi mới huỷ.',
+        );
+      }
+      return;
+    }
     await lockTriplesAndLocations(tx, [item.id], []);
     const f = (await this.loadFlows(tx, [item.id])).get(item.id.toString());
     const packed = f?.packed ?? 0;

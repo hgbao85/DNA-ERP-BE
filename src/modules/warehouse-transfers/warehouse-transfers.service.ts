@@ -987,7 +987,13 @@ export class WarehouseTransfersService {
     // "thắng" (Critical C1 - phiếu hiện REJECTED nhưng ledger đã ghi CONFIRMED).
     const confirmed = await this.prisma.$transaction(async (tx) => {
       const { count } = await tx.warehouseTransfer.updateMany({
-        where: { id: transfer.id, status: TransferStatus.PENDING },
+        // Rà soát 18/12/2026: kèm kho đích đã đọc - kho gửi vừa "Đổi nơi nhận" thì lượt xác nhận này không còn khớp (count 0),
+        // tránh hàng + giữ chỗ vào kho cũ trong khi phiếu ghi kho mới.
+        where: {
+          id: transfer.id,
+          status: TransferStatus.PENDING,
+          toWarehouseId: transfer.toWarehouseId,
+        },
         data: {
           status: TransferStatus.CONFIRMED,
           confirmedAt: new Date(),
@@ -997,7 +1003,7 @@ export class WarehouseTransfersService {
       });
       if (count === 0) {
         throw new ConflictException(
-          `Phiếu chuyển kho ${id} đã được xử lý bởi 1 yêu cầu khác trong lúc xác nhận - không ghi đè`,
+          `Phiếu chuyển kho ${id} đã được xử lý bởi 1 yêu cầu khác hoặc vừa đổi nơi nhận trong lúc xác nhận - tải lại phiếu`,
         );
       }
 
@@ -1142,7 +1148,12 @@ export class WarehouseTransfersService {
     // confirm/reject đồng thời cho cùng phiếu tự serialize thay vì cùng "thắng".
     const rejected = await this.prisma.$transaction(async (tx) => {
       const { count } = await tx.warehouseTransfer.updateMany({
-        where: { id: transfer.id, status: TransferStatus.PENDING },
+        // Rà soát 18/12/2026: kèm kho đích đã đọc (cùng lý do confirm) - kho cũ không từ chối được phiếu vừa đổi nơi nhận.
+        where: {
+          id: transfer.id,
+          status: TransferStatus.PENDING,
+          toWarehouseId: transfer.toWarehouseId,
+        },
         data: {
           status: TransferStatus.REJECTED,
           rejectionReason,
@@ -1152,7 +1163,7 @@ export class WarehouseTransfersService {
       });
       if (count === 0) {
         throw new ConflictException(
-          `Phiếu chuyển kho ${id} đã được xử lý bởi 1 yêu cầu khác trong lúc từ chối - không ghi đè`,
+          `Phiếu chuyển kho ${id} đã được xử lý bởi 1 yêu cầu khác hoặc vừa đổi nơi nhận trong lúc từ chối - tải lại phiếu`,
         );
       }
 

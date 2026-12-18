@@ -277,6 +277,10 @@ describe('IssueSlipsService - phiếu xuất XK (Đợt 6, bản v8 YC4)', () =>
       afterCreate: jest.fn(),
     };
     recipeIssues = {
+      slipQuotaKey: jest.fn(
+        (p: { piId: bigint; recipeBigId: bigint }) => `r:${p.piId}:${p.recipeBigId}`,
+      ),
+      remainingQuotaInTx: jest.fn().mockResolvedValue(1e9),
       prepareIssue: jest.fn((piId: string, dto: { recipeId: string; issuedQty: number }) =>
         Promise.resolve({
           piId: BigInt(piId),
@@ -1281,6 +1285,65 @@ describe('IssueSlipsService - phiếu xuất XK (Đợt 6, bản v8 YC4)', () =>
           'tối đa 4',
         );
         expect(prisma.issueSlip.create).not.toHaveBeenCalled();
+      });
+
+      it('sau QA: khoá trần theo vật tư tăng dần (cùng thứ tự bước xác nhận), không theo chuỗi khoá', async () => {
+        await service.create(
+          {
+            recipientName: 'Kho',
+            lines: [
+              {
+                kind: IssueSlipLineKind.ACCESSORY,
+                materialId: '50',
+                productionOrderId: '70',
+                qty: 1,
+              },
+              {
+                kind: IssueSlipLineKind.PACKAGING,
+                materialId: '30',
+                productionOrderId: '70',
+                qty: 1,
+              },
+            ],
+          },
+          'u',
+          'vat-tu-tp',
+        );
+        const keys = (prisma.$executeRaw as unknown as jest.Mock).mock.calls.map(
+          (c: unknown[]) => c[1],
+        );
+        expect(keys).toEqual(['k:70:30', 'k:70:50']);
+      });
+
+      it('sau QA: phiếu vật tư TP theo công thức cũng trừ phiếu chờ ký (lọc theo lệnh + công thức)', async () => {
+        recipeIssues.remainingQuotaInTx.mockResolvedValue(10);
+        prisma.issueSlipLine.findMany.mockResolvedValue([{ qty: dec(8), slip: { code: 'XK-R' } }]);
+        await expect(
+          service.create(
+            {
+              recipientName: 'Tổ',
+              lines: [
+                {
+                  kind: IssueSlipLineKind.MATERIAL_YIELD_RECIPE,
+                  recipeId: '9',
+                  productionInvoiceId: '500',
+                  qty: 3,
+                },
+              ],
+            },
+            'u',
+            'phoi-son-han',
+          ),
+        ).rejects.toThrow('tối đa 2');
+        expect(prisma.issueSlipLine.findMany).toHaveBeenCalledWith(
+          expect.objectContaining({
+            where: expect.objectContaining({
+              kind: IssueSlipLineKind.MATERIAL_YIELD_RECIPE,
+              productionInvoiceId: 500n,
+              recipeId: 9n,
+            }) as unknown,
+          }),
+        );
       });
 
       it('vật tư tiêu hao Hàn / Sơn: lọc phiếu chờ ký theo cả công đoạn', async () => {
