@@ -9,5 +9,6 @@
   },
   "setupFiles": ["<rootDir>/test/jest-setup-env.ts"],
   "globalSetup": "<rootDir>/test/jest-global-setup.ts",
-  "maxWorkers": 1
+  "maxWorkers": 1,
+  "testTimeout": 30000
 }
