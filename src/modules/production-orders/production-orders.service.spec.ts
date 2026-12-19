@@ -41,13 +41,13 @@ describe('ProductionOrdersService', () => {
       findMany: jest.Mock;
       count: jest.Mock;
     };
-    cuttingProposal: { findFirst: jest.Mock };
+    cuttingProposal: { findFirst: jest.Mock; findMany: jest.Mock; updateMany: jest.Mock };
     auditLog: { create: jest.Mock };
     $transaction: jest.Mock;
   };
   let cls: { isActive: jest.Mock; get: jest.Mock; getId: jest.Mock };
   let notifications: { emit: jest.Mock; resolve: jest.Mock };
-  let stockReservationsService: { releaseByProductionInvoice: jest.Mock };
+  let stockReservationsService: { releaseByProductionInvoice: jest.Mock; releaseByRef: jest.Mock };
   let segmentStockService: { releaseOrderHoldings: jest.Mock };
   let realtime: { publishEntityChanged: jest.Mock };
   const tx = { tag: 'tx' };
@@ -96,7 +96,11 @@ describe('ProductionOrdersService', () => {
         findMany: jest.fn(),
         count: jest.fn(),
       },
-      cuttingProposal: { findFirst: jest.fn() },
+      cuttingProposal: {
+        findFirst: jest.fn(),
+        findMany: jest.fn().mockResolvedValue([]),
+        updateMany: jest.fn(),
+      },
       auditLog: { create: jest.fn() },
       $transaction: jest.fn((cb: (t: unknown) => unknown) => cb(tx)),
     };
@@ -105,7 +109,10 @@ describe('ProductionOrdersService', () => {
       emit: jest.fn().mockResolvedValue(undefined),
       resolve: jest.fn().mockResolvedValue(undefined),
     };
-    stockReservationsService = { releaseByProductionInvoice: jest.fn().mockResolvedValue(0) };
+    stockReservationsService = {
+      releaseByProductionInvoice: jest.fn().mockResolvedValue(0),
+      releaseByRef: jest.fn().mockResolvedValue(undefined),
+    };
     segmentStockService = {
       releaseOrderHoldings: jest.fn().mockResolvedValue({ releasedQty: 0, reservationCount: 0 }),
     };
@@ -854,6 +861,8 @@ describe('ProductionOrdersService', () => {
         order({ status: 'RELEASED', floorStage: 'PENDING', bomRevisionId: 5n }),
       );
       prisma.cuttingProposal.findFirst.mockResolvedValue(null);
+      // Rà soát 18/12 V1: ghi trong transaction.
+      prisma.$transaction.mockImplementation((cb: (t: unknown) => unknown) => cb(prisma));
       prisma.bomRevision.findFirst.mockResolvedValue(newActiveRevision);
       prisma.productionOrder.updateMany.mockResolvedValue({ count: 1 });
       prisma.productionOrder.findUniqueOrThrow.mockResolvedValue(
@@ -866,6 +875,57 @@ describe('ProductionOrdersService', () => {
       prisma.productionOrder.updateMany.mockResolvedValue({ count: 0 });
       await expect(service.resyncBom('9', dto)).rejects.toThrow('vừa đổi');
       expect(prisma.auditLog.create).not.toHaveBeenCalled();
+    });
+
+    it('rà soát 18/12 V1: đang có lượt tính phương án cắt -> 409 chờ tính xong, không ghi', async () => {
+      mockAllConditionsPass();
+      prisma.cuttingProposal.findFirst
+        .mockResolvedValueOnce(null) // APPROVED
+        .mockResolvedValueOnce({ id: 77n }); // CALCULATING
+      await expect(service.resyncBom('9', dto)).rejects.toThrow(
+        'đang tính phương án cắt (lượt 77)',
+      );
+      expect(prisma.productionOrder.updateMany).not.toHaveBeenCalled();
+    });
+
+    it('rà soát 18/12 V1: bỏ phương án nháp tính theo bản cũ + nhả giữ chỗ, rồi gọi việc tính lại (có tính lại phương án)', async () => {
+      mockAllConditionsPass();
+      prisma.cuttingProposal.findMany.mockResolvedValue([{ id: 61n }]);
+      const follow = jest.fn().mockResolvedValue(undefined);
+      service.registerBomResyncedFollowUp(follow);
+      await service.resyncBom('9', dto, 'u1');
+      expect(prisma.cuttingProposal.updateMany).toHaveBeenCalledWith({
+        where: { id: { in: [61n] } },
+        data: { status: CuttingProposalStatus.SUPERSEDED },
+      });
+      expect(stockReservationsService.releaseByRef).toHaveBeenCalledWith(prisma, {
+        refType: 'CUTTING_PROPOSAL',
+        refId: '61',
+      });
+      expect(follow).toHaveBeenCalledWith({
+        productionOrderId: 9n,
+        productionInvoiceId: 500n,
+        recalcCutting: true,
+        actorUserId: 'u1',
+      });
+    });
+
+    it('rà soát 18/12 V1: phương án vừa được duyệt chen vào trước lúc ghi -> 409 trong transaction, không bỏ phương án nào', async () => {
+      mockAllConditionsPass();
+      prisma.cuttingProposal.findFirst
+        .mockResolvedValueOnce(null) // APPROVED (ngoài transaction)
+        .mockResolvedValueOnce(null) // CALCULATING
+        .mockResolvedValueOnce({ id: 88n }); // APPROVED (trong transaction)
+      await expect(service.resyncBom('9', dto)).rejects.toThrow(
+        'vừa có phương án cắt 88 được duyệt',
+      );
+      expect(prisma.cuttingProposal.updateMany).not.toHaveBeenCalled();
+    });
+
+    it('rà soát 18/12 V1: việc tính lại lỗi -> lệnh vẫn đổi xong (không ném)', async () => {
+      mockAllConditionsPass();
+      service.registerBomResyncedFollowUp(jest.fn().mockRejectedValue(new Error('x')));
+      await expect(service.resyncBom('9', dto)).resolves.toBeDefined();
     });
 
     it('đổi bomRevisionId sang bản ACTIVE mới và ghi audit log khi đủ cả 4 điều kiện', async () => {
