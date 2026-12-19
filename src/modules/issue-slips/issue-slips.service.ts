@@ -173,7 +173,8 @@ interface SlipQuota {
   /** Câu thêm khi trần (chưa trừ phiếu chờ ký) đã về 0 - nói rõ vì sao không còn gì để lập. */
   emptyHint?: string;
   draftWhere: Prisma.IssueSlipLineWhereInput;
-  remaining: (tx: PrismaTx) => Promise<number>;
+  /** onThisSlip: số đã lập ở các dòng trên của chính phiếu này, theo khoá trần. */
+  remaining: (tx: PrismaTx, onThisSlip: ReadonlyMap<string, number>) => Promise<number>;
 }
 
 /** Làm tròn 4 số lẻ (số vật tư có thể lẻ) - tránh lệch dấu phẩy động khi cộng nhiều phiếu. */
@@ -250,7 +251,18 @@ export class IssueSlipsService {
         // Rà soát 18/12/2026: đóng gói / phụ kiện / vật tư tiêu hao / vật tư TP - trần định mức trừ phiếu chờ ký khác (trước chỉ
         // kiểm lúc xác nhận nên lập được 2 phiếu cho cùng 1 số, phiếu sau ký giấy rồi mới bị chặn).
         await this.assertSlipQuotasInTx(tx, checked);
+        const steelOnSlip = new Map<string, number>();
         for (const c of checked) {
+          if (c.steel) {
+            const k = `${c.steel.warehouse.id}:${c.steel.materialId}:${c.steel.barLengthMm}`;
+            await this.steelIssues.assertStockForSlip(
+              tx,
+              c.steel,
+              c.dto.qty,
+              steelOnSlip.get(k) ?? 0,
+            );
+            steelOnSlip.set(k, (steelOnSlip.get(k) ?? 0) + c.dto.qty);
+          }
           if (c.weavingPiece) await this.weaving.assertPieceCapInTx(tx, c.weavingPiece, null);
           // RPK.2: đóng gói + vật tư kèm đan kiểm tồn cả lúc lập (trước đây chỉ lúc xác nhận - lập
           // được phiếu khi kho = 0).
@@ -354,6 +366,9 @@ export class IssueSlipsService {
           key: `steel-slip:${p.productionInvoiceId}:${p.materialId}`,
           materialId: p.materialId,
           basis: 'theo giữ chỗ của lệnh',
+          // Sang review 19/12 (L3): lệnh chưa có giữ chỗ nào thì nói rõ vì sao, không chỉ 'còn xuất 0 - tối đa 0'.
+          emptyHint:
+            'Lệnh chưa có sắt loại này giữ chỗ (chưa mua về, hoặc đang giữ ở kho xưởng khác) - hàng về rồi mới lập phiếu.',
           draftWhere: base,
           remaining: (tx) =>
             this.steelIssues.slipRemainingByReservationInTx(
@@ -370,16 +385,36 @@ export class IssueSlipsService {
           basis: `theo giữ chỗ cây ${p.barLengthMm}mm ở ${p.warehouse.code}`,
           emptyHint: `Kho chưa có cây ${p.barLengthMm}mm giữ cho lệnh này (chưa mua về, hoặc đang giữ ở kho xưởng khác) - hàng về rồi mới lập phiếu.`,
           draftWhere: { ...base, barLengthMm: p.barLengthMm },
-          remaining: (tx) =>
-            this.steelIssues.slipRemainingByReservationInTx(
+          remaining: async (tx, onThisSlip) => {
+            // Sang review 19/12 (L1): cây chờ ký của chiều dài khác ở cùng kho (phiếu khác + dòng trên của phiếu này).
+            const others = await tx.issueSlipLine.groupBy({
+              by: ['barLengthMm'],
+              where: {
+                ...base,
+                slip: { ...DRAFT, warehouseId: p.warehouse.id },
+                barLengthMm: { not: p.barLengthMm },
+              },
+              _sum: { qty: true },
+            });
+            const pendingOtherByLength = new Map<number, number>();
+            for (const o of others) {
+              if (o.barLengthMm != null)
+                pendingOtherByLength.set(o.barLengthMm, o._sum.qty?.toNumber() ?? 0);
+            }
+            const prefix = `steel-slip:${p.productionInvoiceId}:${p.materialId}:res:`;
+            for (const [k, v] of onThisSlip) {
+              if (!k.startsWith(prefix)) continue;
+              const len = Number(k.slice(prefix.length));
+              if (len !== p.barLengthMm)
+                pendingOtherByLength.set(len, (pendingOtherByLength.get(len) ?? 0) + v);
+            }
+            return this.steelIssues.slipRemainingByReservationInTx(
               tx,
               p.productionInvoiceId,
               p.materialId,
-              {
-                stockLengthMm: p.barLengthMm,
-                warehouseId: p.warehouse.id,
-              },
-            ),
+              { stockLengthMm: p.barLengthMm, warehouseId: p.warehouse.id, pendingOtherByLength },
+            );
+          },
         });
       }
       if (p.lengthCap) {
@@ -525,7 +560,7 @@ export class IssueSlipsService {
       });
       const onDraft = round4Qty(drafts.reduce((s, d) => s + d.qty.toNumber(), 0));
       const earlierOnSlip = round4Qty(onThisSlip.get(q.key) ?? 0);
-      const remaining = round4Qty(await q.remaining(tx));
+      const remaining = round4Qty(await q.remaining(tx, onThisSlip));
       const max = round4Qty(Math.max(0, remaining - onDraft - earlierOnSlip));
       if (qty > max) {
         const m = await tx.material.findUnique({

@@ -41,6 +41,7 @@ import {
   assertPiHasActiveFloor,
   assertItemNotCancelled,
   assertItemSkuRunning,
+  assertOrderSkuRunningLocked,
 } from '../../common/utils/floor-gate.util';
 import { toMaterialChoiceRef } from '../../common/utils/material-choice-ref.util';
 import { lockBusinessKey } from '../../common/utils/advisory-lock.util';
@@ -930,6 +931,11 @@ export class ProductionInvoicesService implements OnModuleInit {
     const proposalWorkshopId = await this.requireProposalWorkshopId(proposal.solverOptions);
 
     const mergedId = await this.prisma.$transaction(async (tx) => {
+      // Rà soát 19/12: cùng khoá với "Tính" nháp (requestForBatch) và Sales, thứ tự id tăng - lượt tính chen giữa xếp hàng
+      // sau lệnh này, thấy SKU đã vào lệnh nên không tạo lượt vô dụng.
+      for (const id of [...ids].sort((x, y) => (x < y ? -1 : x > y ? 1 : 0))) {
+        await lockBusinessKey(tx, `cutting-batch-solve:${id}`);
+      }
       const items = await tx.productionInvoiceItem.findMany({
         where: { id: { in: ids } },
         include: { productionInvoice: true, stages: true, mfgProduct: true, salesOrder: true },
@@ -1106,6 +1112,8 @@ export class ProductionInvoicesService implements OnModuleInit {
     }
 
     const createdId = await this.prisma.$transaction(async (tx) => {
+      // Rà soát 19/12: cùng khoá với "Tính" nháp (requestForBatch) - xem mergeItems().
+      await lockBusinessKey(tx, `cutting-batch-solve:${bigId}`);
       const created = await tx.productionInvoice.create({
         data: {
           code: await nextProductionInvoiceCode(tx as unknown as PrismaServiceType),
@@ -4051,6 +4059,8 @@ export class ProductionInvoicesService implements OnModuleInit {
     // "còn đủ" rồi cùng ghi vượt số hiện có.
     const created = await this.prisma.$transaction(async (tx) => {
       await lockBusinessKey(tx, `transfer-check:${item.id}:${pieceBigId}`);
+      // Rà soát 19/12: kiểm lại SKU đang chạy dưới khoá dòng lệnh - QLSX bấm "Tạm dừng" đúng lúc ghi thì không lọt.
+      await assertOrderSkuRunningLocked(tx, productionOrder.id);
       const [rawReceived, checked, assemblyCap] = await Promise.all([
         bomPiece.isWoven
           ? Promise.all([
@@ -4519,6 +4529,8 @@ export class ProductionInvoicesService implements OnModuleInit {
     // L4 16/11: đọc "đã đóng" + ghi trong 1 transaction dưới khoá theo SKU - 2 lần báo cùng lúc không vượt trần.
     const { soFar: packedSoFar, recordId } = await this.prisma.$transaction(async (tx) => {
       await lockBusinessKey(tx, packagingLockKey(item.id));
+      // Rà soát 19/12: kiểm lại SKU đang chạy dưới khoá dòng lệnh - QLSX bấm "Tạm dừng" đúng lúc ghi thì không lọt.
+      await assertOrderSkuRunningLocked(tx, productionOrder.id);
       const soFar = await this.sumPacked(item.id, tx);
       if (soFar + params.boxesPacked > productionOrder.quantity) {
         throw new BadRequestException(

@@ -2463,7 +2463,8 @@ export class SkusService {
     if (toRemove.length) {
       const removeIds = toRemove.map((id) => BigInt(id));
       const inUse = await tx.salesOrderItem.findMany({
-        where: { mfgProductId, cushionMaterialId: { in: removeIds } },
+        // Rà soát 19/12: dòng đơn đã huỷ không còn "đang dùng".
+        where: { mfgProductId, cancelledAt: null, cushionMaterialId: { in: removeIds } },
         select: {
           shippedQty: true,
           totalQty: true,
@@ -2534,9 +2535,10 @@ export class SkusService {
     // Dòng đơn đang dùng 1 loại KHÔNG còn nằm trong danh sách mới -> chặn. notIn trên cột nullable
     // tự loại dòng NULL (chưa chọn) - đúng ý ở đây, không phải bẫy.
     const inUse = await tx.salesOrderItem.findMany({
+      // Rà soát 19/12: dòng đơn đã huỷ không còn "đang dùng".
       where: isWire
-        ? { mfgProductId, wireMaterialId: { notIn: materialIds } }
-        : { mfgProductId, cushionMaterialId: { notIn: materialIds } },
+        ? { mfgProductId, cancelledAt: null, wireMaterialId: { notIn: materialIds } }
+        : { mfgProductId, cancelledAt: null, cushionMaterialId: { notIn: materialIds } },
       select: {
         shippedQty: true,
         totalQty: true,

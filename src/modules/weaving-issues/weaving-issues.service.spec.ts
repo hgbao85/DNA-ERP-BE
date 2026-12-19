@@ -686,6 +686,39 @@ describe('WeavingIssuesService', () => {
       ).resolves.toBeDefined();
     });
 
+    it('rà soát 19/12: thủ kho Thành phẩm phụ không nhập đan cho lệnh giao về kho Thành phẩm khác (cùng họ)', async () => {
+      prisma.productionInvoiceItem.findUnique.mockResolvedValue({
+        productionInvoiceId: 500n,
+        warehouseCode: 'thanh-pham',
+      });
+      await expect(
+        service.receive(
+          '1',
+          { pieceId: '20', weavingPointId: '40', qty: 5 },
+          'user-1',
+          'thanh-pham-1735689000000',
+        ),
+      ).rejects.toThrow("Lệnh này giao về kho 'thanh-pham'");
+      expect(prisma.weavingReceipt.create).not.toHaveBeenCalled();
+    });
+
+    it('rà soát 19/12: đúng kho của lệnh -> nhận được', async () => {
+      prisma.productionInvoiceItem.findUnique.mockResolvedValue({
+        productionInvoiceId: 500n,
+        warehouseCode: 'thanh-pham-1735689000000',
+      });
+      prisma.weavingIssue.aggregate.mockResolvedValue({ _sum: { qty: 10 } });
+      prisma.weavingReceipt.create.mockResolvedValue(receiptRow);
+      await expect(
+        service.receive(
+          '1',
+          { pieceId: '20', weavingPointId: '40', qty: 5 },
+          'user-1',
+          'thanh-pham-1735689000000',
+        ),
+      ).resolves.toBeDefined();
+    });
+
     it('ném NotFoundException khi production order/mảnh/điểm đan không tồn tại', async () => {
       prisma.productionOrder.findUnique.mockResolvedValue(null);
       await expect(

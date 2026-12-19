@@ -269,6 +269,17 @@ describe('plan-file.util', () => {
       expect(res[0].errors[0]).toMatch(/khớp nhiều dòng trong file/);
       expect(res[1].errors[0]).toMatch(/khớp nhiều dòng trong file/);
     });
+
+    it('rà soát 19/12: lệnh gộp huỷ 1 SKU -> chỉ ghép dòng sống; huỷ hết thì vẫn ghép để báo lệnh đã huỷ', () => {
+      const gop = [
+        c('31', 'GP-300'),
+        c('32', 'GP-300', true),
+        c('33', 'GP-301', true),
+        c('34', 'GP-301', true),
+      ];
+      const res = matchPlanRows(['GP-300', 'GP-301'], gop);
+      expect(res.map((m) => m.items.map((i) => i.id))).toEqual([['31'], ['33', '34']]);
+    });
   });
 
   describe('so lệch (Câu 4)', () => {

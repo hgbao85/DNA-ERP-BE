@@ -855,21 +855,28 @@ describe('ProductionOrdersService', () => {
       );
       prisma.cuttingProposal.findFirst.mockResolvedValue(null);
       prisma.bomRevision.findFirst.mockResolvedValue(newActiveRevision);
-      prisma.productionOrder.update.mockResolvedValue(
+      prisma.productionOrder.updateMany.mockResolvedValue({ count: 1 });
+      prisma.productionOrder.findUniqueOrThrow.mockResolvedValue(
         order({ bomRevisionId: newActiveRevision.id }),
       );
     }
+
+    it('rà soát 19/12: bấm "Bắt đầu" chen giữa lúc kiểm và lúc ghi (ghi có điều kiện trúng 0 dòng) -> 409, không ghi audit', async () => {
+      mockAllConditionsPass();
+      prisma.productionOrder.updateMany.mockResolvedValue({ count: 0 });
+      await expect(service.resyncBom('9', dto)).rejects.toThrow('vừa đổi');
+      expect(prisma.auditLog.create).not.toHaveBeenCalled();
+    });
 
     it('đổi bomRevisionId sang bản ACTIVE mới và ghi audit log khi đủ cả 4 điều kiện', async () => {
       mockAllConditionsPass();
 
       const result = await service.resyncBom('9', dto);
 
-      expect(prisma.productionOrder.update).toHaveBeenCalledWith({
-        where: { id: 9n },
+      // Rà soát 19/12: ghi có điều kiện (vẫn RELEASED + PENDING + đúng bản cũ).
+      expect(prisma.productionOrder.updateMany).toHaveBeenCalledWith({
+        where: { id: 9n, status: 'RELEASED', floorStage: 'PENDING', bomRevisionId: 5n },
         data: { bomRevisionId: newActiveRevision.id },
-        // eslint-disable-next-line @typescript-eslint/no-unsafe-assignment -- jest matcher typing
-        include: expect.anything(),
       });
       expect(prisma.auditLog.create).toHaveBeenCalledWith({
         // eslint-disable-next-line @typescript-eslint/no-unsafe-assignment -- jest matcher typing
@@ -890,7 +897,7 @@ describe('ProductionOrdersService', () => {
       prisma.bomOption.findMany.mockResolvedValue([{ kind: 'WIRE', materialId: 61n }]);
 
       await expect(service.resyncBom('9', dto)).rejects.toThrow(/màu dây đã chọn không nằm/);
-      expect(prisma.productionOrder.update).not.toHaveBeenCalled();
+      expect(prisma.productionOrder.updateMany).not.toHaveBeenCalled();
     });
 
     it('chặn khi status không còn RELEASED', async () => {
@@ -898,7 +905,7 @@ describe('ProductionOrdersService', () => {
       prisma.productionOrder.findUnique.mockResolvedValue(order({ status: 'DONE' }));
 
       await expect(service.resyncBom('9', dto)).rejects.toThrow(ConflictException);
-      expect(prisma.productionOrder.update).not.toHaveBeenCalled();
+      expect(prisma.productionOrder.updateMany).not.toHaveBeenCalled();
     });
 
     it('chặn khi floorStage đã rời PENDING (xưởng đã bấm Bắt đầu)', async () => {
@@ -906,7 +913,7 @@ describe('ProductionOrdersService', () => {
       prisma.productionOrder.findUnique.mockResolvedValue(order({ floorStage: 'ACTIVE' }));
 
       await expect(service.resyncBom('9', dto)).rejects.toThrow(ConflictException);
-      expect(prisma.productionOrder.update).not.toHaveBeenCalled();
+      expect(prisma.productionOrder.updateMany).not.toHaveBeenCalled();
     });
 
     it('chặn khi đã có CuttingProposal APPROVED neo trực tiếp vào lệnh này (solo)', async () => {
@@ -914,7 +921,7 @@ describe('ProductionOrdersService', () => {
       prisma.cuttingProposal.findFirst.mockResolvedValue({ id: 42n });
 
       await expect(service.resyncBom('9', dto)).rejects.toThrow(ConflictException);
-      expect(prisma.productionOrder.update).not.toHaveBeenCalled();
+      expect(prisma.productionOrder.updateMany).not.toHaveBeenCalled();
     });
 
     it('kiểm cả 2 nhánh neo CuttingProposal (solo + PI gộp), không chỉ productionOrderId', async () => {
@@ -939,7 +946,7 @@ describe('ProductionOrdersService', () => {
       prisma.bomRevision.findFirst.mockResolvedValue(null);
 
       await expect(service.resyncBom('9', dto)).rejects.toThrow(ConflictException);
-      expect(prisma.productionOrder.update).not.toHaveBeenCalled();
+      expect(prisma.productionOrder.updateMany).not.toHaveBeenCalled();
     });
 
     it('chặn khi lệnh đã bám đúng bản ACTIVE hiện tại (không có gì để nạp)', async () => {
@@ -947,14 +954,14 @@ describe('ProductionOrdersService', () => {
       prisma.bomRevision.findFirst.mockResolvedValue({ id: 5n, mfgProductId: 2n });
 
       await expect(service.resyncBom('9', dto)).rejects.toThrow(ConflictException);
-      expect(prisma.productionOrder.update).not.toHaveBeenCalled();
+      expect(prisma.productionOrder.updateMany).not.toHaveBeenCalled();
     });
 
     it('throws NotFoundException when the order does not exist', async () => {
       prisma.productionOrder.findUnique.mockResolvedValue(null);
 
       await expect(service.resyncBom('999', dto)).rejects.toThrow(NotFoundException);
-      expect(prisma.productionOrder.update).not.toHaveBeenCalled();
+      expect(prisma.productionOrder.updateMany).not.toHaveBeenCalled();
     });
   });
 

@@ -607,7 +607,17 @@ export class StockReservationsService {
       );
     }
     let remainingToConsume = input.qty;
-    for (const row of lockedRows) {
+    // Sang review 19/12 (L1): rút ô ĐÚNG chiều dài trước, ô không ghi chiều dài (0) sau - ô 0 dùng chung cho mọi chiều dài, rút
+    // trước thì phiếu chiều dài khác (đã lập hợp lệ) không còn gì để xác nhận. Khoá vẫn theo thứ tự loadPool ở trên.
+    const lenOf = new Map(pool.map((r) => [r.id, r.stockLengthMm]));
+    const consumeOrder =
+      len != null && len > 0
+        ? [
+            ...lockedRows.filter((r) => lenOf.get(r.id) === len),
+            ...lockedRows.filter((r) => lenOf.get(r.id) !== len),
+          ]
+        : lockedRows;
+    for (const row of consumeOrder) {
       if (remainingToConsume <= 0) break;
       if (row.remaining <= 0) continue;
       const take = Math.min(row.remaining, remainingToConsume);

@@ -764,6 +764,19 @@ export class WeavingIssuesService {
     }
 
     const order = await this.findOrderOrThrow(productionOrderId);
+    // Rà soát 19/12: thủ kho kho Thành phẩm phụ (cùng họ thanh-pham) chỉ nhập đan cho lệnh giao về đúng kho mình - cùng luật
+    // màn KhoNhapDanPage (SKU chưa chọn kho thì ai cùng họ cũng nhận).
+    if (warehouseScope) {
+      const item = await this.prisma.productionInvoiceItem.findUnique({
+        where: { id: order.productionInvoiceItemId },
+        select: { warehouseCode: true },
+      });
+      if (item?.warehouseCode && item.warehouseCode !== warehouseScope) {
+        throw new ForbiddenException(
+          `Lệnh này giao về kho '${item.warehouseCode}', bạn đang giữ kho '${warehouseScope}' - không nhập đan cho lệnh của kho khác`,
+        );
+      }
+    }
     // Q6 câu 2a (nghiệp vụ 26/11/2026): khung của SKU đã huỷ còn ở điểm đan vẫn nhận về bình thường (thành tồn khung đan kho thành
     // phẩm) - bỏ cổng "lệnh đang chạy" cho lệnh đã huỷ; trần nhận vẫn là số điểm đan còn giữ.
     const cancelled = isCancelledOrder(order);

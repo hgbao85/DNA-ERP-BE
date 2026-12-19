@@ -6527,10 +6527,12 @@ describe('CuttingProposalsService', () => {
     describe('getBatchSolves', () => {
       it('trả kèm invoiceReadiness cho phương án DRAFT: ready khi dùng được, kèm lý do khi chưa', async () => {
         currentUnchanged();
-        prisma.cuttingProposal.findMany.mockResolvedValue([
+        // Rà soát 19/12: 2 câu đọc (đang tính + nháp / lượt lỗi) - lượt lỗi rỗng.
+        prisma.cuttingProposal.findMany.mockResolvedValueOnce([
           { ...proposalRow(), lines: [] },
           { ...proposalRow({ id: 71n, hasInfeasibleLine: true }), lines: [] },
         ]);
+        prisma.cuttingProposal.findMany.mockResolvedValueOnce([]);
 
         const result = await service.getBatchSolves();
 

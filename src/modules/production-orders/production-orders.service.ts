@@ -1121,9 +1121,24 @@ export class ProductionOrdersService {
     );
 
     const oldBomRevisionId = order.bomRevisionId;
-    const updated = await this.prisma.productionOrder.update({
-      where: { id: bigId },
+    // Rà soát 19/12: ghi có điều kiện - bấm "Bắt đầu" (hoặc nạp lại ở tab khác) chen giữa lúc kiểm và lúc ghi thì
+    // không đổi định mức của lệnh đã bắt đầu.
+    const { count } = await this.prisma.productionOrder.updateMany({
+      where: {
+        id: bigId,
+        status: 'RELEASED',
+        floorStage: 'PENDING',
+        bomRevisionId: oldBomRevisionId,
+      },
       data: { bomRevisionId: activeRevision.id },
+    });
+    if (count === 0) {
+      throw new ConflictException(
+        `Lệnh sản xuất ${id} vừa đổi (đã bấm "Bắt đầu" hoặc đã nạp lại ở nơi khác) - tải lại rồi xem lại`,
+      );
+    }
+    const updated = await this.prisma.productionOrder.findUniqueOrThrow({
+      where: { id: bigId },
       include: SALES_ORDER_CODE_INCLUDE,
     });
 
