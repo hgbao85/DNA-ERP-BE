@@ -147,6 +147,8 @@ interface CheckedLine {
   materialYield?: PreparedMaterialYieldIssue;
   /** Vật tư TP theo công thức (chân nhôm) - kiểm trần định mức trừ phiếu chờ ký lúc lập (rà soát 18/12/2026, sau QA). */
   materialYieldRecipe?: PreparedMaterialYieldRecipeIssue;
+  /** Sắt - kiểm trần giữ chỗ / chiều dài trừ phiếu chờ ký lúc lập (rà soát 19/12/2026). */
+  steel?: PreparedSteelIssue;
   weavingMaterial?: PreparedWeavingMaterial;
   /** Giao nhận giữa tổ - kiểm trần trong transaction tạo phiếu. */
   segmentHandover?: PreparedSegmentHandover;
@@ -166,6 +168,10 @@ interface WeavingHeader {
 interface SlipQuota {
   key: string;
   materialId: bigint;
+  /** Câu báo: "<vật tư>: <basis> còn xuất N" - mặc định "theo định mức" (sắt: theo giữ chỗ / theo chiều dài cây). */
+  basis?: string;
+  /** Câu thêm khi trần (chưa trừ phiếu chờ ký) đã về 0 - nói rõ vì sao không còn gì để lập. */
+  emptyHint?: string;
   draftWhere: Prisma.IssueSlipLineWhereInput;
   remaining: (tx: PrismaTx) => Promise<number>;
 }
@@ -330,76 +336,149 @@ export class IssueSlipsService {
    * thức) - khoá nghiệp vụ (cùng khoá createInTx), vật tư (để xếp thứ tự khoá), điều kiện tìm dòng chờ ký cùng trần, và số còn xuất.
    * Dòng không theo định mức -> null.
    */
-  private slipQuotaOf(kind: string, prepared: unknown): SlipQuota | null {
+  private slipQuotaOf(kind: string, prepared: unknown): SlipQuota[] {
     const DRAFT = { status: IssueSlipStatus.DRAFT };
+    if (kind === IssueSlipLineKind.STEEL) {
+      // Rà soát 19/12/2026 (phiếu sắt lập trùng): (1) tổng giữ chỗ còn lại của (lệnh, loại sắt) - phương án duyệt trước mốc giữ chỗ
+      // thì không có; (2) số cây từng chiều dài khi phương án có cây lẻ / nhiều chiều dài (cùng assertLengthCap của bước xác nhận).
+      const p = prepared as PreparedSteelIssue;
+      const base = {
+        kind,
+        productionInvoiceId: p.productionInvoiceId,
+        materialId: p.materialId,
+        slip: DRAFT,
+      };
+      const out: SlipQuota[] = [];
+      if (p.isPostCutover) {
+        out.push({
+          key: `steel-slip:${p.productionInvoiceId}:${p.materialId}`,
+          materialId: p.materialId,
+          basis: 'theo giữ chỗ của lệnh',
+          draftWhere: base,
+          remaining: (tx) =>
+            this.steelIssues.slipRemainingByReservationInTx(
+              tx,
+              p.productionInvoiceId,
+              p.materialId,
+            ),
+        });
+        // 19/12 (thử sống): giữ chỗ dùng được cho ĐÚNG chiều dài cây ở kho xuất (cùng drainPool lúc xác nhận) - chiều dài chưa mua
+        // về / giữ ở kho khác thì chặn ngay lúc lập, không để phiếu treo không xác nhận được mà còn chiếm tổng giữ chỗ.
+        out.push({
+          key: `steel-slip:${p.productionInvoiceId}:${p.materialId}:res:${p.barLengthMm}`,
+          materialId: p.materialId,
+          basis: `theo giữ chỗ cây ${p.barLengthMm}mm ở ${p.warehouse.code}`,
+          emptyHint: `Kho chưa có cây ${p.barLengthMm}mm giữ cho lệnh này (chưa mua về, hoặc đang giữ ở kho xưởng khác) - hàng về rồi mới lập phiếu.`,
+          draftWhere: { ...base, barLengthMm: p.barLengthMm },
+          remaining: (tx) =>
+            this.steelIssues.slipRemainingByReservationInTx(
+              tx,
+              p.productionInvoiceId,
+              p.materialId,
+              {
+                stockLengthMm: p.barLengthMm,
+                warehouseId: p.warehouse.id,
+              },
+            ),
+        });
+      }
+      if (p.lengthCap) {
+        const cap = p.lengthCap;
+        out.push({
+          key: `steel-slip:${p.productionInvoiceId}:${p.materialId}:${p.barLengthMm}`,
+          materialId: p.materialId,
+          basis: `cây ${p.barLengthMm}mm theo phương án cắt`,
+          draftWhere: { ...base, barLengthMm: p.barLengthMm },
+          remaining: (tx) =>
+            this.steelIssues.slipRemainingByLengthInTx(
+              tx,
+              p.productionInvoiceId,
+              p.materialId,
+              p.barLengthMm,
+              cap,
+            ),
+        });
+      }
+      return out;
+    }
     if (kind === IssueSlipLineKind.PACKAGING) {
       const p = prepared as PreparedPackagingIssue;
-      return {
-        key: this.packaging.slipQuotaKey(p),
-        materialId: p.materialBigId,
-        draftWhere: {
-          kind,
-          productionOrderId: p.order.id,
+      return [
+        {
+          key: this.packaging.slipQuotaKey(p),
           materialId: p.materialBigId,
-          slip: DRAFT,
+          draftWhere: {
+            kind,
+            productionOrderId: p.order.id,
+            materialId: p.materialBigId,
+            slip: DRAFT,
+          },
+          remaining: (tx) => this.packaging.remainingQuotaInTx(tx, p),
         },
-        remaining: (tx) => this.packaging.remainingQuotaInTx(tx, p),
-      };
+      ];
     }
     if (kind === IssueSlipLineKind.ACCESSORY) {
       const p = prepared as PreparedAccessoryIssue;
       const svc = this.accessoryOrThrow();
-      return {
-        key: svc.slipQuotaKey(p),
-        materialId: p.materialBigId,
-        draftWhere: {
-          kind,
-          productionOrderId: p.order.id,
+      return [
+        {
+          key: svc.slipQuotaKey(p),
           materialId: p.materialBigId,
-          slip: DRAFT,
+          draftWhere: {
+            kind,
+            productionOrderId: p.order.id,
+            materialId: p.materialBigId,
+            slip: DRAFT,
+          },
+          remaining: (tx) => svc.remainingQuotaInTx(tx, p),
         },
-        remaining: (tx) => svc.remainingQuotaInTx(tx, p),
-      };
+      ];
     }
     if (kind === IssueSlipLineKind.CONSUMABLE) {
       const p = prepared as PreparedMaterialIssue;
-      return {
-        key: this.materialIssues.slipQuotaKey(p),
-        materialId: p.materialBigId,
-        draftWhere: {
-          kind,
-          productionOrderId: p.order.id,
+      return [
+        {
+          key: this.materialIssues.slipQuotaKey(p),
           materialId: p.materialBigId,
-          stage: p.dto.stage,
-          slip: DRAFT,
+          draftWhere: {
+            kind,
+            productionOrderId: p.order.id,
+            materialId: p.materialBigId,
+            stage: p.dto.stage,
+            slip: DRAFT,
+          },
+          remaining: (tx) => this.materialIssues.remainingQuotaInTx(tx, p),
         },
-        remaining: (tx) => this.materialIssues.remainingQuotaInTx(tx, p),
-      };
+      ];
     }
     if (kind === IssueSlipLineKind.MATERIAL_YIELD) {
       const p = prepared as PreparedMaterialYieldIssue;
-      return {
-        key: this.materialYield.slipQuotaKey(p),
-        materialId: p.materialBigId,
-        draftWhere: {
-          kind,
-          productionOrderId: p.order.id,
+      return [
+        {
+          key: this.materialYield.slipQuotaKey(p),
           materialId: p.materialBigId,
-          slip: DRAFT,
+          draftWhere: {
+            kind,
+            productionOrderId: p.order.id,
+            materialId: p.materialBigId,
+            slip: DRAFT,
+          },
+          remaining: (tx) => this.materialYield.remainingQuotaInTx(tx, p),
         },
-        remaining: (tx) => this.materialYield.remainingQuotaInTx(tx, p),
-      };
+      ];
     }
     if (kind === IssueSlipLineKind.MATERIAL_YIELD_RECIPE) {
       const p = prepared as PreparedMaterialYieldRecipeIssue;
-      return {
-        key: this.materialYieldRecipe.slipQuotaKey(p),
-        materialId: p.inputMaterial.id,
-        draftWhere: { kind, productionInvoiceId: p.piId, recipeId: p.recipeBigId, slip: DRAFT },
-        remaining: (tx) => this.materialYieldRecipe.remainingQuotaInTx(tx, p),
-      };
+      return [
+        {
+          key: this.materialYieldRecipe.slipQuotaKey(p),
+          materialId: p.inputMaterial.id,
+          draftWhere: { kind, productionInvoiceId: p.piId, recipeId: p.recipeBigId, slip: DRAFT },
+          remaining: (tx) => this.materialYieldRecipe.remainingQuotaInTx(tx, p),
+        },
+      ];
     }
-    return null;
+    return [];
   }
 
   /**
@@ -432,8 +511,8 @@ export class IssueSlipsService {
     for (const c of checked) {
       const prepared =
         c.packaging ?? c.accessory ?? c.consumable ?? c.materialYield ?? c.materialYieldRecipe;
-      const q = prepared ? this.slipQuotaOf(c.dto.kind, prepared) : null;
-      if (q) quotas.push({ ...q, c });
+      // Rà soát 19/12/2026: dòng sắt dùng prepared riêng (steel) - có thể có 2 trần (giữ chỗ + chiều dài).
+      for (const q of this.slipQuotaOf(c.dto.kind, prepared ?? c.steel)) quotas.push({ ...q, c });
     }
     if (quotas.length === 0) return;
     await this.lockSlipQuotasInTx(tx, quotas);
@@ -459,10 +538,11 @@ export class IssueSlipsService {
           earlierOnSlip > 0 ? `${earlierOnSlip} ở dòng trên của chính phiếu này` : null,
         ].filter(Boolean);
         throw new ConflictException(
-          `Vật tư ${m?.code ?? q.materialId}: theo định mức còn xuất ${Math.max(0, remaining)}` +
+          `Vật tư ${m?.code ?? q.materialId}: ${q.basis ?? 'theo định mức'} còn xuất ${Math.max(0, remaining)}` +
             (parts.length ? `, ${parts.join(', ')}` : '') +
             ` - dòng này lập được tối đa ${max}, bạn nhập ${qty}.` +
-            (codes.length ? ' Xác nhận hoặc huỷ phiếu chờ ký trước khi lập thêm.' : ''),
+            (codes.length ? ' Xác nhận hoặc huỷ phiếu chờ ký trước khi lập thêm.' : '') +
+            (remaining <= 0 && q.emptyHint ? ` ${q.emptyHint}` : ''),
         );
       }
       onThisSlip.set(q.key, (onThisSlip.get(q.key) ?? 0) + qty);
@@ -868,8 +948,7 @@ export class IssueSlipsService {
         await this.lockSlipQuotasInTx(
           tx,
           order.flatMap((p) => {
-            const q = p.kind === 'SHARED' ? null : this.slipQuotaOf(p.kind, p.prepared);
-            return q ? [q] : [];
+            return p.kind === 'SHARED' ? [] : this.slipQuotaOf(p.kind, p.prepared);
           }),
         );
         const steel: SteelIssueRow[] = [];
@@ -1333,6 +1412,7 @@ export class IssueSlipsService {
         warehouseId: prepared.warehouse.id,
         productionInvoiceId: prepared.productionInvoiceId,
         productionOrderId: null,
+        steel: prepared,
       };
     }
     if (line.kind === IssueSlipLineKind.CONSUMABLE) {

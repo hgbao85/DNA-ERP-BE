@@ -584,6 +584,50 @@ export class SteelIssuesService {
   }
 
   /**
+   * Rà soát 19/12/2026 (phiếu sắt lập trùng): số cây còn xuất theo giữ chỗ của (lệnh, loại sắt) - cùng số "Còn được xuất" của màn xuất
+   * sắt (buildStockInfoByMaterial). Bước lập phiếu XK trừ thêm cây đang nằm trên phiếu chờ ký.
+   */
+  async slipRemainingByReservationInTx(
+    tx: PrismaTx,
+    productionInvoiceId: bigint,
+    materialId: bigint,
+    /** Có thì chỉ tính giữ chỗ dùng được cho cây chiều dài này ở kho xuất - cùng cách drainPool chọn (ô chiều dài đó + ô không
+     *  ghi chiều dài, đúng kho). Không có = tổng mọi giữ chỗ của (lệnh, loại sắt). */
+    pool?: { stockLengthMm: number; warehouseId: bigint },
+  ): Promise<number> {
+    const rows = await tx.stockReservation.findMany({
+      where: {
+        productionInvoiceId,
+        materialId,
+        status: 'ACTIVE',
+        ...(pool
+          ? { warehouseId: pool.warehouseId, stockLengthMm: { in: [pool.stockLengthMm, 0] } }
+          : {}),
+      },
+      select: { quantity: true, consumedQty: true },
+    });
+    return rows.reduce(
+      (sum, r) => sum + Math.max(0, r.quantity.toNumber() - r.consumedQty.toNumber()),
+      0,
+    );
+  }
+
+  /** Rà soát 19/12/2026: số cây còn xuất ở 1 chiều dài theo phương án (cùng cách tính assertLengthCap) - trước khi trừ phiếu chờ ký. */
+  async slipRemainingByLengthInTx(
+    tx: PrismaTx,
+    productionInvoiceId: bigint,
+    materialId: bigint,
+    barLengthMm: number,
+    requiredBarsByLength: Map<number, number>,
+  ): Promise<number> {
+    const agg = await tx.steelIssue.aggregate({
+      where: { productionInvoiceId, materialId, barLengthMm, reworkOfId: null },
+      _sum: { barCount: true },
+    });
+    return (requiredBarsByLength.get(barLengthMm) ?? 0) - (agg._sum.barCount ?? 0);
+  }
+
+  /**
    * CS2 (nghiệp vụ 20/11/2026): phương án dùng cả cây lẻ kho Phôi lẫn cây chiều dài mua (hoặc chỉ cây lẻ) -> mỗi chiều dài chỉ xuất tới
    * đúng số cây phương án cần. Giữ chỗ giờ rút đúng chiều dài (drainPool stockLengthMm) nhưng phần giữ cây mua còn gồm hàng mua về
    * cho cả lệnh, nên vẫn chặn theo số cây phương án ở đây. `db` = tx khi gọi từ createInTx (đếm cả dòng vừa ghi trong cùng phiếu).
@@ -3760,14 +3804,37 @@ export class SteelIssuesService {
     ].map((k) => BigInt(k));
     if (materialIdsUsed.length === 0) return [];
 
-    const [stockInfoByMaterial, materials] = await Promise.all([
+    const [stockInfoByMaterial, materials, draftLines] = await Promise.all([
       this.buildStockInfoByMaterial(invoice.id, materialIdsUsed, requiredByMaterial),
       this.prisma.material.findMany({
         where: { id: { in: materialIdsUsed } },
         select: { id: true, code: true, name: true, spec: true },
       }),
+      // Rà soát 19/12/2026: cây đang nằm trên phiếu XK chờ ký (chưa trừ tồn / giữ chỗ) - trừ khỏi "Còn được xuất".
+      this.prisma.issueSlipLine.groupBy({
+        by: ['materialId', 'barLengthMm'],
+        where: {
+          kind: 'STEEL',
+          productionInvoiceId: invoice.id,
+          materialId: { in: materialIdsUsed },
+          slip: { status: 'DRAFT' },
+        },
+        _sum: { qty: true },
+      }),
     ]);
     const materialMeta = new Map(materials.map((m) => [m.id.toString(), m]));
+    const pendingByMaterial = new Map<string, number>();
+    const pendingByLength = new Map<string, number>();
+    for (const d of draftLines) {
+      if (d.materialId == null) continue;
+      const q = d._sum.qty?.toNumber() ?? 0;
+      const mk = d.materialId.toString();
+      pendingByMaterial.set(mk, (pendingByMaterial.get(mk) ?? 0) + q);
+      if (d.barLengthMm != null) {
+        const lk = `${mk}:${d.barLengthMm}`;
+        pendingByLength.set(lk, (pendingByLength.get(lk) ?? 0) + q);
+      }
+    }
 
     return materialIdsUsed.map((materialId) => {
       const key = materialId.toString();
@@ -3781,7 +3848,12 @@ export class SteelIssuesService {
         requiredBars: req?.requiredBars ?? 0,
         bestStockLengthMm: req?.bestStockLengthMm ?? null,
         issuedBarCount: issuedByMaterial.get(key) ?? 0,
-        remainingToIssue: stockInfo?.remainingToIssue ?? null,
+        // Rà soát 19/12/2026: đã trừ cây trên phiếu chờ ký (còn LẬP phiếu được bao nhiêu).
+        remainingToIssue:
+          stockInfo?.remainingToIssue != null
+            ? stockInfo.remainingToIssue - (pendingByMaterial.get(key) ?? 0)
+            : null,
+        pendingSlipBars: pendingByMaterial.get(key) ?? 0,
         physicalStockQty: stockInfo?.physicalStockQty ?? null,
         otherStock: stockInfo?.otherStock ?? [],
         lengths: [...(req?.barsByLength ?? new Map<number, number>())].map(
@@ -3789,6 +3861,7 @@ export class SteelIssuesService {
             lengthMm,
             requiredBars,
             issuedBars: issuedByMaterialLength.get(`${key}:${lengthMm}`) ?? 0,
+            pendingBars: pendingByLength.get(`${key}:${lengthMm}`) ?? 0,
             physicalStockQty: stockInfo?.physicalByLength.get(lengthMm) ?? null,
           }),
         ),
