@@ -1143,6 +1143,28 @@ describe('StockReservationsService', () => {
         });
       });
 
+      it('Sang review 19/12 (L1): ô không ghi chiều dài đứng trước trong pool -> vẫn rút ô đúng chiều dài trước, ô 0 để dành chiều dài khác', async () => {
+        const rows = [
+          { ...pool()[1], id: 913n, stockLengthMm: 0, quantity: decimal(1) },
+          { ...pool()[1], id: 911n, stockLengthMm: 6000, quantity: decimal(2) },
+        ];
+        prisma.stockReservation.findMany.mockResolvedValue(rows);
+        mockRowLocks(rows);
+
+        await service.drainPool(prisma as unknown as PrismaTx, {
+          productionInvoiceId: 85n,
+          materialId: 33n,
+          qty: 2,
+          warehouseId: 6n,
+          stockLengthMm: 6000,
+        });
+        expect(prisma.stockReservation.update).toHaveBeenCalledTimes(1);
+        expect(prisma.stockReservation.update).toHaveBeenCalledWith({
+          where: { id: 911n },
+          data: { consumedQty: { increment: 2 } },
+        });
+      });
+
       it('lệnh không giữ chiều dài đang xuất -> báo rõ các chiều dài đang giữ', async () => {
         const rows = [pool()[0]];
         prisma.stockReservation.findMany.mockResolvedValue(rows);

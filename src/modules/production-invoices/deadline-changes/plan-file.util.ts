@@ -396,7 +396,10 @@ export function matchPlanRows(lenhs: string[], candidates: LsxCandidate[]): Plan
   for (const k of keys) for (const c of exact.get(k) ?? []) exactIds.add(c.id);
 
   const find = (k: string): LsxCandidate[] => {
-    const own = exact.get(k) ?? [];
+    // Rà soát 19/12: trùng số có cả dòng sống lẫn dòng đã huỷ (lệnh gộp huỷ 1 SKU) -> chỉ lấy dòng sống, để "Số bộ"
+    // không cộng SKU huỷ và không báo "Lệnh đã Kết thúc" giả. Huỷ hết thì giữ để báo đúng lệnh đã huỷ.
+    const allOwn = exact.get(k) ?? [];
+    const own = allOwn.some((c) => !c.cancelled) ? allOwn.filter((c) => !c.cancelled) : allOwn;
     const siblings = (byBase.get(k) ?? []).filter((c) => !exactIds.has(c.id));
     return [...own, ...siblings];
   };

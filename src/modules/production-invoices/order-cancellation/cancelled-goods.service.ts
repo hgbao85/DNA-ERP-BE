@@ -173,6 +173,10 @@ export class CancelledGoodsService {
           id: { not: item.id },
           mfgProductId: item.mfgProductId,
           cancelledAt: null,
+          // Rà soát 19/12: lọc cùng màu dây / nệm ở đây (FE chỉ nhận dòng cùng màu) - trước lọc sau `take: 50` nên sản phẩm
+          // nhiều dòng thì dòng cần hàng có thể không hiện. Prisma so `= null` thành IS NULL nên SKU không màu vẫn khớp đúng.
+          wireMaterialId: item.wireMaterialId,
+          cushionMaterialId: item.cushionMaterialId,
           productionOrder: {
             is: {
               status: { not: ProductionOrderStatus.CANCELLED },

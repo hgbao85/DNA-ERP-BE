@@ -45,6 +45,7 @@ describe('IssueSlipsService - phiếu xuất XK (Đợt 6, bản v8 YC4)', () =>
     assertWarehouseScope: jest.Mock;
     slipRemainingByReservationInTx: jest.Mock;
     slipRemainingByLengthInTx: jest.Mock;
+    assertStockForSlip: jest.Mock;
   };
   let consumable: {
     prepareIssue: jest.Mock;
@@ -119,7 +120,11 @@ describe('IssueSlipsService - phiếu xuất XK (Đợt 6, bản v8 YC4)', () =>
         findMany: jest.fn().mockResolvedValue([]),
       },
       // Rà soát 18/12: lập phiếu đọc dòng phiếu chờ ký cùng (lệnh, vật tư) - mặc định không có.
-      issueSlipLine: { update: jest.fn(), findMany: jest.fn().mockResolvedValue([]) },
+      issueSlipLine: {
+        update: jest.fn(),
+        findMany: jest.fn().mockResolvedValue([]),
+        groupBy: jest.fn().mockResolvedValue([]),
+      },
       material: {
         findUnique: jest.fn().mockResolvedValue({
           code: 'X',
@@ -162,6 +167,7 @@ describe('IssueSlipsService - phiếu xuất XK (Đợt 6, bản v8 YC4)', () =>
       // Rà soát 19/12: trần sắt lúc lập phiếu - mặc định rất lớn.
       slipRemainingByReservationInTx: jest.fn().mockResolvedValue(1e9),
       slipRemainingByLengthInTx: jest.fn().mockResolvedValue(1e9),
+      assertStockForSlip: jest.fn().mockResolvedValue(undefined),
     };
     consumable = {
       slipQuotaKey: jest.fn(
@@ -1405,10 +1411,8 @@ describe('IssueSlipsService - phiếu xuất XK (Đợt 6, bản v8 YC4)', () =>
             expect.anything(),
             500n,
             33n,
-            {
-              stockLengthMm: 6000,
-              warehouseId: 6n,
-            },
+            // Sang review 19/12 (L1): kèm cây chờ ký của chiều dài khác (ở đây không có).
+            { stockLengthMm: 6000, warehouseId: 6n, pendingOtherByLength: new Map() },
           );
           expect(prisma.issueSlip.create).not.toHaveBeenCalled();
         });

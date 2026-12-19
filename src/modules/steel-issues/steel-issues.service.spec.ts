@@ -4522,3 +4522,88 @@ describe('SteelIssuesService.assertStepsWithinCutAfterReduceInTx (X3 16/11)', ()
     expect(fresh.tx.cutBundle.findUnique).not.toHaveBeenCalled();
   });
 });
+
+describe('Sang review 19/12: phiếu XK sắt - ô không ghi chiều dài (L1) + tồn thật lúc lập (L2)', () => {
+  const service = new SteelIssuesService(
+    {} as unknown as PrismaServiceType,
+    {} as unknown as StockLedgerService,
+    {} as unknown as StockReservationsService,
+    {} as unknown as NotificationsService,
+    {} as unknown as RealtimeService,
+  );
+  const res = (len: number, qty: number) => ({
+    stockLengthMm: len,
+    quantity: { toNumber: () => qty },
+    consumedQty: { toNumber: () => 0 },
+  });
+
+  it('L1: trần cây 6050 = ô 6050 + phần ô 0 mà chiều dài khác chưa chiếm', async () => {
+    // giữ: 6200 x2, 6050 x0, ô 0 x1. Phiếu chờ ký 6200 x3 -> vượt ô 6200 1 cây, ăn hết ô 0 -> 6050 còn 0.
+    const tx = {
+      stockReservation: { findMany: jest.fn().mockResolvedValue([res(6200, 2), res(0, 1)]) },
+    };
+    const pool = { stockLengthMm: 6050, warehouseId: 6n };
+    await expect(
+      service.slipRemainingByReservationInTx(tx as never, 99n, 33n, {
+        ...pool,
+        pendingOtherByLength: new Map([[6200, 3]]),
+      }),
+    ).resolves.toBe(0);
+    // 6200 chỉ chờ ký 2 (đúng ô 6200) -> ô 0 còn nguyên cho 6050.
+    await expect(
+      service.slipRemainingByReservationInTx(tx as never, 99n, 33n, {
+        ...pool,
+        pendingOtherByLength: new Map([[6200, 2]]),
+      }),
+    ).resolves.toBe(1);
+    // không truyền pool -> tổng mọi giữ chỗ như cũ
+    await expect(service.slipRemainingByReservationInTx(tx as never, 99n, 33n)).resolves.toBe(3);
+  });
+
+  describe('L2: tồn thật lúc lập phiếu', () => {
+    const p = {
+      productionInvoiceId: 99n,
+      materialId: 33n,
+      barLengthMm: 6200,
+      barCount: 2,
+      isPostCutover: true,
+      warehouse: { id: 6n, code: 'phoi-son-han' },
+      workshopId: 1n,
+    };
+    const makeTx = (onHand: number, drafts: { qty: number; code: string }[]) => ({
+      $queryRaw: jest
+        .fn()
+        .mockResolvedValue(onHand > 0 ? [{ qty: { toNumber: () => onHand } }] : []),
+      issueSlipLine: {
+        findMany: jest
+          .fn()
+          .mockResolvedValue(
+            drafts.map((d) => ({ qty: { toNumber: () => d.qty }, slip: { code: d.code } })),
+          ),
+      },
+      material: { findUnique: jest.fn().mockResolvedValue({ code: 'SAT-002' }) },
+    });
+
+    it('kho còn 3 cây, phiếu chờ ký 2 -> lập 1 được, lập 2 bị chặn (nêu phiếu chờ ký)', async () => {
+      const tx = makeTx(3, [{ qty: 2, code: 'XK-1' }]);
+      await expect(service.assertStockForSlip(tx as never, p, 1, 0)).resolves.toBeUndefined();
+      await expect(service.assertStockForSlip(tx as never, p, 2, 0)).rejects.toThrow(
+        'kho phoi-son-han còn 3 cây 6200mm, đang có 2 cây trên phiếu chờ ký XK-1 - dòng này lập được tối đa 1, bạn nhập 2.',
+      );
+    });
+
+    it('kho hết cây chiều dài này -> chặn ngay, nói rõ hàng về rồi mới lập', async () => {
+      const tx = makeTx(0, []);
+      await expect(service.assertStockForSlip(tx as never, p, 1, 0)).rejects.toThrow(
+        'hàng về rồi mới lập phiếu',
+      );
+    });
+
+    it('dòng trên của chính phiếu cùng chiều dài cũng được trừ', async () => {
+      const tx = makeTx(3, []);
+      await expect(service.assertStockForSlip(tx as never, p, 2, 2)).rejects.toThrow(
+        '2 cây ở dòng trên của chính phiếu này',
+      );
+    });
+  });
+});

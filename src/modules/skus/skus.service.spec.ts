@@ -1541,7 +1541,7 @@ describe('SkusService', () => {
       await expect(attempt).rejects.toThrow(/SHT08.*KH-0007/);
       expect(prisma.salesOrderItem.findMany).toHaveBeenCalledWith(
         expect.objectContaining({
-          where: { mfgProductId: 2n, wireMaterialId: { notIn: [61n] } },
+          where: { mfgProductId: 2n, cancelledAt: null, wireMaterialId: { notIn: [61n] } },
         }),
       );
       expect(prisma.bomOption.deleteMany).not.toHaveBeenCalled();

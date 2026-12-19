@@ -1789,23 +1789,29 @@ export class CuttingProposalsService implements OnApplicationBootstrap {
       select: { solverMaxWastePercentage: true },
     });
     void actorUserId; // luồng mới 08/12: mọi QLSX / KHSX thấy mọi lượt tính
-    const rows = await this.prisma.cuttingProposal.findMany({
-      where: {
-        productionOrderId: null,
-        productionInvoiceId: null,
-        items: { some: {} },
-        status: {
-          in: [
-            CuttingProposalStatus.CALCULATING,
-            CuttingProposalStatus.DRAFT,
-            CuttingProposalStatus.FAILED,
-          ],
+    // Rà soát 19/12: lượt đang tính + nháp dùng được luôn trả đủ (số dòng tự giới hạn bởi luật 3 nháp / tổ hợp) - trước cắt
+    // chung 30 dòng nên nháp cũ / lượt đang chờ biến khỏi màn mà vẫn sống (409 "Đang có lượt tính #id" với id không thấy).
+    // Lượt lỗi chỉ để xem nên vẫn giữ 30 lượt mới nhất.
+    const baseWhere = { productionOrderId: null, productionInvoiceId: null, items: { some: {} } };
+    const [openRows, failedRows] = await Promise.all([
+      this.prisma.cuttingProposal.findMany({
+        where: {
+          ...baseWhere,
+          status: { in: [CuttingProposalStatus.CALCULATING, CuttingProposalStatus.DRAFT] },
         },
-      },
-      include: DETAIL_INCLUDE,
-      orderBy: { requestedAt: 'desc' },
-      take: 30,
-    });
+        include: DETAIL_INCLUDE,
+        orderBy: { requestedAt: 'desc' },
+      }),
+      this.prisma.cuttingProposal.findMany({
+        where: { ...baseWhere, status: CuttingProposalStatus.FAILED },
+        include: DETAIL_INCLUDE,
+        orderBy: { requestedAt: 'desc' },
+        take: 30,
+      }),
+    ]);
+    const rows = [...openRows, ...failedRows].sort(
+      (x, y) => y.requestedAt.getTime() - x.requestedAt.getTime(),
+    );
     // C5 16/11: dòng lệnh + định mức ACTIVE của MỌI phương án DRAFT đọc 1 lần (trước đây 2 câu mỗi phương án).
     const readinessCtx = await this.loadReadinessContext(
       rows.filter((r) => r.status === CuttingProposalStatus.DRAFT).flatMap((r) => r.items),

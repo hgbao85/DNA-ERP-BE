@@ -106,14 +106,20 @@ export class PlanFileImportService {
 
     const candidates = await this.prisma.productionInvoiceItem.findMany({
       where: { lsxCode: { not: null }, productionInvoiceId: { not: null } },
-      select: { id: true, lsxCode: true, productionInvoice: { select: { status: true } } },
+      select: {
+        id: true,
+        lsxCode: true,
+        cancelledAt: true,
+        productionInvoice: { select: { status: true } },
+      },
     });
     const matches = matchPlanRows(
       rows.map((r) => r.lenh),
       candidates.map((c) => ({
         id: c.id.toString(),
         lsxCode: c.lsxCode ?? '',
-        cancelled: c.productionInvoice?.status === 'CANCELLED',
+        // Rà soát 19/12: SKU huỷ theo dòng (lệnh gộp vẫn sống) cũng tính là đã huỷ.
+        cancelled: c.productionInvoice?.status === 'CANCELLED' || c.cancelledAt != null,
       })),
     );
     const matchedIds = [...new Set(matches.flatMap((m) => m.items.map((i) => i.id)))];

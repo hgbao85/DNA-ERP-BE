@@ -593,23 +593,85 @@ export class SteelIssuesService {
     materialId: bigint,
     /** Có thì chỉ tính giữ chỗ dùng được cho cây chiều dài này ở kho xuất - cùng cách drainPool chọn (ô chiều dài đó + ô không
      *  ghi chiều dài, đúng kho). Không có = tổng mọi giữ chỗ của (lệnh, loại sắt). */
-    pool?: { stockLengthMm: number; warehouseId: bigint },
+    pool?: {
+      stockLengthMm: number;
+      warehouseId: bigint;
+      /** Sang review 19/12 (L1): số cây đang chờ ký (phiếu khác + dòng trên của phiếu này) theo từng chiều dài KHÁC ở cùng kho.
+       *  Phần vượt ô đúng chiều dài của chúng ăn vào ô không ghi chiều dài (0) - trừ đi, để mọi phiếu lập được đều xác nhận được. */
+      pendingOtherByLength?: Map<number, number>;
+    },
   ): Promise<number> {
     const rows = await tx.stockReservation.findMany({
       where: {
         productionInvoiceId,
         materialId,
         status: 'ACTIVE',
-        ...(pool
-          ? { warehouseId: pool.warehouseId, stockLengthMm: { in: [pool.stockLengthMm, 0] } }
-          : {}),
+        ...(pool ? { warehouseId: pool.warehouseId } : {}),
       },
-      select: { quantity: true, consumedQty: true },
+      select: { quantity: true, consumedQty: true, stockLengthMm: true },
     });
-    return rows.reduce(
-      (sum, r) => sum + Math.max(0, r.quantity.toNumber() - r.consumedQty.toNumber()),
-      0,
-    );
+    const left = (r: (typeof rows)[number]) =>
+      Math.max(0, r.quantity.toNumber() - r.consumedQty.toNumber());
+    if (!pool) return rows.reduce((sum, r) => sum + left(r), 0);
+    const byLength = new Map<number, number>();
+    for (const r of rows)
+      byLength.set(r.stockLengthMm, (byLength.get(r.stockLengthMm) ?? 0) + left(r));
+    const zero = byLength.get(0) ?? 0;
+    let zeroTakenByOthers = 0;
+    for (const [len, pending] of pool.pendingOtherByLength ?? []) {
+      if (len === pool.stockLengthMm || len === 0) continue;
+      zeroTakenByOthers += Math.max(0, pending - (byLength.get(len) ?? 0));
+    }
+    return (byLength.get(pool.stockLengthMm) ?? 0) + Math.max(0, zero - zeroTakenByOthers);
+  }
+
+  /**
+   * Sang review 19/12 (L2): lập phiếu XK sắt kiểm tồn thật của đúng chiều dài cây ở kho xuất, trừ cây đang nằm trên phiếu chờ ký
+   * khác (mọi lệnh - chung 1 đống sắt) và dòng trên của chính phiếu này - cùng cách đóng gói / phụ kiện. Bước xác nhận vẫn kiểm lại
+   * dưới khoá (FOR UPDATE).
+   */
+  async assertStockForSlip(
+    tx: PrismaTx,
+    p: PreparedSteelIssue,
+    qty: number,
+    earlierOnSlip: number,
+  ): Promise<void> {
+    const [stockRow] = await tx.$queryRaw<{ qty: Prisma.Decimal }[]>`
+      SELECT "qty" FROM "stock_quant"
+      WHERE "warehouseId" = ${p.warehouse.id} AND "materialId" = ${p.materialId}
+        AND "stockLengthMm" = ${p.barLengthMm}
+    `;
+    const onHand = Math.floor(stockRow?.qty.toNumber() ?? 0);
+    const drafts = await tx.issueSlipLine.findMany({
+      where: {
+        kind: 'STEEL',
+        materialId: p.materialId,
+        barLengthMm: p.barLengthMm,
+        slip: { status: 'DRAFT', warehouseId: p.warehouse.id },
+      },
+      select: { qty: true, slip: { select: { code: true } } },
+    });
+    const onDraft = drafts.reduce((s, d) => s + d.qty.toNumber(), 0);
+    const max = Math.max(0, onHand - onDraft - earlierOnSlip);
+    if (qty > max) {
+      const m = await tx.material.findUnique({
+        where: { id: p.materialId },
+        select: { code: true },
+      });
+      const codes = [...new Set(drafts.map((d) => d.slip.code))];
+      const parts = [
+        onDraft > 0 ? `${onDraft} cây trên phiếu chờ ký ${codes.join(', ')}` : null,
+        earlierOnSlip > 0 ? `${earlierOnSlip} cây ở dòng trên của chính phiếu này` : null,
+      ].filter(Boolean);
+      throw new ConflictException(
+        `Vật tư ${m?.code ?? p.materialId}: kho ${p.warehouse.code} còn ${onHand} cây ${p.barLengthMm}mm` +
+          (parts.length ? `, đang có ${parts.join(', ')}` : '') +
+          ` - dòng này lập được tối đa ${max}, bạn nhập ${qty}.` +
+          (onHand <= 0
+            ? ' Kho chưa có cây chiều dài này (chưa nhận hàng / chưa chuyển về) - hàng về rồi mới lập phiếu.'
+            : ''),
+      );
+    }
   }
 
   /** Rà soát 19/12/2026: số cây còn xuất ở 1 chiều dài theo phương án (cùng cách tính assertLengthCap) - trước khi trừ phiếu chờ ký. */
@@ -3851,7 +3913,8 @@ export class SteelIssuesService {
         // Rà soát 19/12/2026: đã trừ cây trên phiếu chờ ký (còn LẬP phiếu được bao nhiêu).
         remainingToIssue:
           stockInfo?.remainingToIssue != null
-            ? stockInfo.remainingToIssue - (pendingByMaterial.get(key) ?? 0)
+            ? // Sang review 19/12: giữ chỗ giảm dưới số chờ ký (huỷ / đổi phương án) thì không trả số âm.
+              Math.max(0, stockInfo.remainingToIssue - (pendingByMaterial.get(key) ?? 0))
             : null,
         pendingSlipBars: pendingByMaterial.get(key) ?? 0,
         physicalStockQty: stockInfo?.physicalStockQty ?? null,
