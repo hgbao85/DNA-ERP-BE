@@ -28,6 +28,8 @@ export class SteelIssuePlanItemResponseDto {
   /// không phải 0, tránh hiểu nhầm "không được xuất gì" khi thật ra không bị giới hạn qua đường
   /// giữ chỗ (theo dõi bằng requiredBars/issuedBarCount như trước giờ).
   @Expose() @ApiProperty({ nullable: true }) remainingToIssue!: number | null;
+  /** Rà soát 19/12/2026: số cây đang trên phiếu XK chờ ký - ĐÃ trừ khỏi remainingToIssue. */
+  @Expose() @ApiProperty() pendingSlipBars!: number;
   /// Tồn vật lý thật trong kho (stock_quant) của vật tư này TẠI THỜI ĐIỂM xem màn hình - không
   /// phải số dành riêng cho lệnh này, chỉ để thủ kho biết kho có bao nhiêu trước khi xuất.
   /// `null` = vật tư chưa được gán Kho (Material.warehouseId trống).
@@ -43,6 +45,7 @@ export class SteelIssuePlanItemResponseDto {
         lengthMm: { type: 'number' },
         requiredBars: { type: 'number' },
         issuedBars: { type: 'number' },
+        pendingBars: { type: 'number' },
         physicalStockQty: { type: 'number', nullable: true },
       },
     },
@@ -51,6 +54,8 @@ export class SteelIssuePlanItemResponseDto {
     lengthMm: number;
     requiredBars: number;
     issuedBars: number;
+    /** Rà soát 19/12/2026: cây chiều dài này đang trên phiếu XK chờ ký. */
+    pendingBars: number;
     physicalStockQty: number | null;
   }>;
 

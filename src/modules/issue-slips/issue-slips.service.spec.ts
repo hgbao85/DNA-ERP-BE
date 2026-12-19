@@ -43,6 +43,8 @@ describe('IssueSlipsService - phiếu xuất XK (Đợt 6, bản v8 YC4)', () =>
     createInTx: jest.Mock;
     afterCreateForSlip: jest.Mock;
     assertWarehouseScope: jest.Mock;
+    slipRemainingByReservationInTx: jest.Mock;
+    slipRemainingByLengthInTx: jest.Mock;
   };
   let consumable: {
     prepareIssue: jest.Mock;
@@ -157,6 +159,9 @@ describe('IssueSlipsService - phiếu xuất XK (Đợt 6, bản v8 YC4)', () =>
       createInTx: jest.fn().mockResolvedValue({ id: 301n }),
       afterCreateForSlip: jest.fn(),
       assertWarehouseScope: jest.fn(),
+      // Rà soát 19/12: trần sắt lúc lập phiếu - mặc định rất lớn.
+      slipRemainingByReservationInTx: jest.fn().mockResolvedValue(1e9),
+      slipRemainingByLengthInTx: jest.fn().mockResolvedValue(1e9),
     };
     consumable = {
       slipQuotaKey: jest.fn(
@@ -1344,6 +1349,113 @@ describe('IssueSlipsService - phiếu xuất XK (Đợt 6, bản v8 YC4)', () =>
             }) as unknown,
           }),
         );
+      });
+
+      describe('19/12: phiếu sắt', () => {
+        const steelDto = (qty: number) => ({
+          recipientName: 'Tổ Phôi',
+          lines: [
+            {
+              kind: IssueSlipLineKind.STEEL,
+              materialId: '33',
+              productionInvoiceId: '500',
+              barLengthMm: 6000,
+              qty,
+            },
+          ],
+        });
+
+        it('giữ chỗ còn 10, phiếu chờ ký 8 cây -> lập 3 bị 409 (theo giữ chỗ của lệnh, tối đa 2)', async () => {
+          steel.slipRemainingByReservationInTx.mockResolvedValue(10);
+          prisma.issueSlipLine.findMany.mockResolvedValue([
+            { qty: dec(8), slip: { code: 'XK-S' } },
+          ]);
+          const err = (await service
+            .create(steelDto(3), 'u', 'phoi-son-han')
+            .catch((e: unknown) => e)) as Error;
+          expect(err).toBeInstanceOf(ConflictException);
+          expect(err.message).toContain('theo giữ chỗ của lệnh');
+          expect(err.message).toContain('tối đa 2');
+          expect(prisma.issueSlip.create).not.toHaveBeenCalled();
+          expect(prisma.issueSlipLine.findMany).toHaveBeenCalledWith(
+            expect.objectContaining({
+              where: expect.objectContaining({
+                kind: IssueSlipLineKind.STEEL,
+                productionInvoiceId: 500n,
+                materialId: 33n,
+              }) as unknown,
+            }),
+          );
+        });
+
+        it('thử sống 19/12: chiều dài chưa có giữ chỗ ở kho xuất -> chặn ngay lúc lập (cùng drainPool)', async () => {
+          // Tổng giữ chỗ còn 2 (cây chiều dài khác), giữ chỗ dùng được cho cây 6000 ở kho xuất = 0.
+          steel.slipRemainingByReservationInTx.mockImplementation(
+            (
+              _tx: unknown,
+              _pi: bigint,
+              _m: bigint,
+              pool?: { stockLengthMm: number; warehouseId: bigint },
+            ) => Promise.resolve(pool ? 0 : 2),
+          );
+          await expect(service.create(steelDto(1), 'u', 'phoi-son-han')).rejects.toThrow(
+            'theo giữ chỗ cây 6000mm ở phoi-son-han',
+          );
+          expect(steel.slipRemainingByReservationInTx).toHaveBeenCalledWith(
+            expect.anything(),
+            500n,
+            33n,
+            {
+              stockLengthMm: 6000,
+              warehouseId: 6n,
+            },
+          );
+          expect(prisma.issueSlip.create).not.toHaveBeenCalled();
+        });
+
+        it('phương án nhiều chiều dài: kiểm thêm trần theo chiều dài (lọc phiếu chờ ký theo chiều dài)', async () => {
+          steel.prepareIssue.mockImplementation(
+            (pi: string, dto: { materialId: string; barLengthMm: number; barCount: number }) =>
+              Promise.resolve({
+                productionInvoiceId: BigInt(pi),
+                materialId: BigInt(dto.materialId),
+                barLengthMm: dto.barLengthMm,
+                barCount: dto.barCount,
+                isPostCutover: true,
+                warehouse: { id: 6n, code: 'phoi-son-han' },
+                lengthCap: new Map([[6000, 3]]),
+              }),
+          );
+          steel.slipRemainingByLengthInTx.mockResolvedValue(3);
+          prisma.issueSlipLine.findMany.mockImplementation(
+            ({ where }: { where: { barLengthMm?: number } }) =>
+              Promise.resolve(
+                where.barLengthMm === 6000 ? [{ qty: dec(2), slip: { code: 'XK-L' } }] : [],
+              ),
+          );
+          await expect(service.create(steelDto(2), 'u', 'phoi-son-han')).rejects.toThrow(
+            'cây 6000mm theo phương án cắt',
+          );
+          expect(prisma.issueSlip.create).not.toHaveBeenCalled();
+        });
+
+        it('phương án trước mốc giữ chỗ, 1 chiều dài: không có trần lúc lập (giữ như cũ)', async () => {
+          steel.prepareIssue.mockImplementation(
+            (pi: string, dto: { materialId: string; barLengthMm: number; barCount: number }) =>
+              Promise.resolve({
+                productionInvoiceId: BigInt(pi),
+                materialId: BigInt(dto.materialId),
+                barLengthMm: dto.barLengthMm,
+                barCount: dto.barCount,
+                isPostCutover: false,
+                warehouse: { id: 6n, code: 'phoi-son-han' },
+                lengthCap: null,
+              }),
+          );
+          await service.create(steelDto(50), 'u', 'phoi-son-han');
+          expect(steel.slipRemainingByReservationInTx).not.toHaveBeenCalled();
+          expect(prisma.issueSlip.create).toHaveBeenCalled();
+        });
       });
 
       it('vật tư tiêu hao Hàn / Sơn: lọc phiếu chờ ký theo cả công đoạn', async () => {

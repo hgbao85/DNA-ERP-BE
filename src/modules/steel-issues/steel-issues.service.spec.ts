@@ -62,6 +62,7 @@ describe('SteelIssuesService', () => {
   let service: SteelIssuesService;
   let stockLedgerService: { postEntry: jest.Mock };
   let prisma: {
+    issueSlipLine: { groupBy: jest.Mock };
     steelIssue: {
       findUnique: jest.Mock;
       findFirst: jest.Mock;
@@ -201,6 +202,8 @@ describe('SteelIssuesService', () => {
     pendingStepRows = [];
     lockedCutOrderId = null;
     prisma = {
+      // Rà soát 19/12: kế hoạch xuất sắt trừ phiếu chờ ký - mặc định không có.
+      issueSlipLine: { groupBy: jest.fn().mockResolvedValue([]) },
       steelIssue: {
         findUnique: jest.fn(),
         findFirst: jest.fn(),
@@ -2778,6 +2781,25 @@ describe('SteelIssuesService', () => {
       expect(result.physicalStockQty).toBe(50);
     });
 
+    it('19/12: "Còn được xuất" trừ cây trên phiếu XK chờ ký, trả pendingSlipBars', async () => {
+      prisma.cuttingProposalLine.findMany.mockResolvedValue([lineRow]);
+      prisma.material.findMany.mockResolvedValue([
+        { id: 30n, warehouseId: 800n, code: 'ST-18', name: 'Sắt vuông 18x18' },
+      ]);
+      prisma.stockReservation.findMany.mockResolvedValue([
+        { materialId: 30n, quantity: decimal(20), consumedQty: decimal(12) },
+      ]);
+      prisma.stockQuant.findMany.mockResolvedValue([]);
+      prisma.issueSlipLine.groupBy.mockResolvedValue([
+        { materialId: 30n, barLengthMm: 6000, _sum: { qty: decimal(5) } },
+      ]);
+
+      const [result] = await service.getIssuePlan('1');
+
+      expect(result.pendingSlipBars).toBe(5);
+      expect(result.remainingToIssue).toBe(3); // 8 còn giữ chỗ - 5 chờ ký
+    });
+
     // L5 (2026-08-26): 2 SKU dùng chung 1 loại sắt, mỗi SKU có dòng giữ chỗ riêng (2 CuttingProposal
     // khác nhau) - "còn lại" hiển thị cho Phôi phải là TỔNG của cả 2, không phải chỉ 1 dòng (bug cũ:
     // Map theo materialId ghi đè, chỉ thấy giữ chỗ của SKU ghi SAU trong mảng kết quả truy vấn).
@@ -3010,8 +3032,8 @@ describe('SteelIssuesService', () => {
       expect(result.requiredBars).toBe(4);
       expect(result.bestStockLengthMm).toBe(6000);
       expect(result.lengths).toEqual([
-        { lengthMm: 5800, requiredBars: 1, issuedBars: 1, physicalStockQty: 1 },
-        { lengthMm: 6000, requiredBars: 3, issuedBars: 2, physicalStockQty: 7 },
+        { lengthMm: 5800, requiredBars: 1, issuedBars: 1, pendingBars: 0, physicalStockQty: 1 },
+        { lengthMm: 6000, requiredBars: 3, issuedBars: 2, pendingBars: 0, physicalStockQty: 7 },
       ]);
     });
   });
