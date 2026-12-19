@@ -87,11 +87,16 @@ describe('UB2 FloorScanService Gói 2: chặn công nhân, my-mode, my-output, l
     workshop: { findFirst: jest.Mock; findUnique: jest.Mock };
     user: { findUnique: jest.Mock };
     pallet: { findUnique: jest.Mock };
-    productionOrder: { findMany: jest.Mock; findFirst: jest.Mock; findUnique: jest.Mock };
+    productionOrder: {
+      findMany: jest.Mock;
+      findFirst: jest.Mock;
+      findUnique: jest.Mock;
+      findUniqueOrThrow: jest.Mock;
+    };
     productionInvoice: { findUniqueOrThrow: jest.Mock };
     productionBatch: { groupBy: jest.Mock };
     steelIssue: { findMany: jest.Mock; groupBy: jest.Mock; findUnique: jest.Mock };
-    productionInvoiceItem: { findMany: jest.Mock };
+    productionInvoiceItem: { findMany: jest.Mock; findUniqueOrThrow: jest.Mock };
     floorReport: { findMany: jest.Mock; findUnique: jest.Mock };
     pieceStepBatch: { findMany: jest.Mock };
     materialYieldStepBatch: { findMany: jest.Mock };
@@ -167,6 +172,10 @@ describe('UB2 FloorScanService Gói 2: chặn công nhân, my-mode, my-output, l
         findMany: jest.fn().mockResolvedValue([]),
         findFirst: jest.fn(),
         findUnique: jest.fn(),
+        // QA 19/12: báo pallet kiểm SKU đang chạy - mặc định đang chạy.
+        findUniqueOrThrow: jest
+          .fn()
+          .mockResolvedValue({ floorStage: 'ACTIVE', productionInvoiceItemId: 21n }),
       },
       productionInvoice: {
         findUniqueOrThrow: jest.fn().mockResolvedValue({ id: 45n, code: 'PI-45' }),
@@ -179,6 +188,11 @@ describe('UB2 FloorScanService Gói 2: chặn công nhân, my-mode, my-output, l
       },
       productionInvoiceItem: {
         findMany: jest.fn().mockResolvedValue([{ productionInvoiceId: 45n, workshopId: 1n }]),
+        findUniqueOrThrow: jest.fn().mockResolvedValue({
+          lsxCode: 'GP-190',
+          mfgProduct: { factoryCode: 'PB-SP1' },
+          productionInvoice: { code: 'PI-45' },
+        }),
       },
       pieceStepBatch: { findMany: jest.fn().mockResolvedValue([]) },
       materialYieldStepBatch: { findMany: jest.fn().mockResolvedValue([]) },
@@ -639,6 +653,29 @@ describe('UB2 FloorScanService Gói 2: chặn công nhân, my-mode, my-output, l
       await expect(service.paintPalletForStats(12n, '1', actor, {}, 'k-n')).rejects.toThrow(
         'khung Hàn',
       );
+      expect(productionBatches.recordProductionBatch).not.toHaveBeenCalled();
+    });
+
+    it('QA 19/12: SKU đang tạm dừng -> câu chặn nói rõ SKU + LSX đang tạm dừng (không rơi vào câu chung)', async () => {
+      prisma.productionOrder.findUniqueOrThrow.mockResolvedValue({
+        floorStage: 'PAUSED',
+        productionInvoiceItemId: 21n,
+      });
+      await expect(service.paintPalletForStats(12n, '1', actor, {}, 'k-p')).rejects.toThrow(
+        'SKU PB-SP1 của lệnh GP-190 đang tạm dừng',
+      );
+      expect(productionBatches.recordProductionBatch).not.toHaveBeenCalled();
+    });
+
+    it('QA 19/12: gửi lại cùng khoá một lần "Báo thiếu" -> trả short: true theo số đã ghi trên pallet', async () => {
+      pallets.preparePaint.mockResolvedValue({ replay: true });
+      pallets.workerView.mockResolvedValue({
+        enabled: true,
+        pallet: { load: { qty: 12, paintedQty: 9 } },
+      });
+      await expect(
+        service.paintPalletForStats(12n, '1', actor, { qty: 9, shortReason: 'thiếu' }, 'k-r'),
+      ).resolves.toMatchObject({ short: true, productionBatch: null });
       expect(productionBatches.recordProductionBatch).not.toHaveBeenCalled();
     });
   });

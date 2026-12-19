@@ -22,7 +22,10 @@ import type { AuthenticatedUser } from '../../common/interfaces/jwt-payload.inte
 import { parseBigIntId } from '../../common/utils/parse-bigint-id.util';
 import { findFloorReportByKey, loadStatsWorkshop } from '../../common/utils/floor-report.util';
 import { CUT_CONTINUED_ORDER, NOT_CANCELLED_ORDER } from '../../common/utils/cancelled-order.util';
-import { steelReceiveExemptPiWhere } from '../../common/utils/floor-gate.util';
+import {
+  assertOrderSkuRunning,
+  steelReceiveExemptPiWhere,
+} from '../../common/utils/floor-gate.util';
 import { PRISMA_SERVICE, PrismaServiceType } from '../../prisma/prisma.service';
 import { ProductionBatchesService } from '../production-batches/production-batches.service';
 import { SteelIssuesService } from '../steel-issues/steel-issues.service';
@@ -385,10 +388,12 @@ export class FloorScanService {
     }
     const prep = await pallets.preparePaint(palletToken, dto, idempotencyKey);
     if (prep.replay) {
-      return { ...(await pallets.workerView(palletToken)), productionBatch: null, short: false };
+      return this.paintReplayView(pallets, palletToken);
     }
     const p = prep.prepared;
     const workshopId = await workstationQueueWorkshopId(this.prisma, ws.workshopId);
+    // QA 19/12: SKU tạm dừng / chưa Bắt đầu / đã Kết thúc thì báo đúng câu theo SKU (trước rơi vào câu chung "lệnh chưa báo được").
+    await assertOrderSkuRunning(this.prisma, p.productionOrderId);
     const stagePis = await this.stages.listReportablePis(MfgStage.SON, workshopId, [
       p.productionInvoiceId,
     ]);
@@ -443,9 +448,11 @@ export class FloorScanService {
     }
     const prep = await pallets.preparePaint(palletToken, dto, idempotencyKey);
     if (prep.replay) {
-      return { ...(await pallets.workerView(palletToken)), productionBatch: null, short: false };
+      return this.paintReplayView(pallets, palletToken);
     }
     const p = prep.prepared;
+    // QA 19/12: SKU tạm dừng / chưa Bắt đầu / đã Kết thúc thì báo đúng câu theo SKU (trước rơi vào câu chung "lệnh chưa báo được").
+    await assertOrderSkuRunning(this.prisma, p.productionOrderId);
     const stagePis = await this.stages.listReportablePis(MfgStage.SON, workshopId, [
       p.productionInvoiceId,
     ]);
@@ -553,13 +560,13 @@ export class FloorScanService {
     if (prep.replay) {
       const old = await findFloorReportByKey(this.prisma, idempotencyKey);
       return {
-        ...(await pallets.workerView(pallet.qrToken)),
-        productionBatch: null,
-        short: false,
+        ...(await this.paintReplayView(pallets, pallet.qrToken)),
         floorReportId: old ? old.id.toString() : null,
       };
     }
     const p = prep.prepared;
+    // QA 19/12: SKU tạm dừng / chưa Bắt đầu / đã Kết thúc thì báo đúng câu theo SKU (trước rơi vào câu chung "lệnh chưa báo được").
+    await assertOrderSkuRunning(this.prisma, p.productionOrderId);
     const stagePis = await this.stages.listReportablePis(MfgStage.SON, workshopId, [
       p.productionInvoiceId,
     ]);
@@ -595,6 +602,17 @@ export class FloorScanService {
       short: p.short,
       floorReportId: row ? row.id.toString() : null,
     };
+  }
+
+  /**
+   * QA 19/12/2026: gửi lại cùng khoá một lần "Sơn xong" / "Báo thiếu" -> trả lại kết quả cũ, "short" đọc từ số đã ghi trên pallet
+   * (số sơn xong nhỏ hơn số trên pallet = đã báo thiếu).
+   */
+  private async paintReplayView(pallets: PalletsService, token: string) {
+    const view = await pallets.workerView(token);
+    const load = view.pallet?.load;
+    const short = load?.paintedQty != null && load.paintedQty < load.qty;
+    return { ...view, productionBatch: null, short };
   }
 
   /** Mã khu nhận sắt: người nhận đếm rồi tự điền số cây (Sếp chốt, mục 17) - dùng đúng receive() cũ. */
