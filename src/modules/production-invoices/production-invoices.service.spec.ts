@@ -71,6 +71,7 @@ describe('ProductionInvoicesService', () => {
       create: jest.Mock;
       update: jest.Mock;
       findUnique: jest.Mock;
+      findUniqueOrThrow: jest.Mock;
       findFirst: jest.Mock;
       findMany: jest.Mock;
       count: jest.Mock;
@@ -122,6 +123,7 @@ describe('ProductionInvoicesService', () => {
     $queryRaw: jest.Mock;
   };
   let productionOrdersService: {
+    registerBomResyncedFollowUp: jest.Mock;
     createFromApproval: jest.Mock;
     assertActiveBomRevisionExists: jest.Mock;
     assertChoiceMatchesRevision: jest.Mock;
@@ -212,6 +214,7 @@ describe('ProductionInvoicesService', () => {
         create: jest.fn(),
         update: jest.fn(),
         findUnique: jest.fn(),
+        findUniqueOrThrow: jest.fn(),
         findFirst: jest.fn(),
         // Mặc định rỗng cho nextProductionInvoiceCode() (đọc MAX mã hiện có) - hầu hết test không
         // quan tâm đúng mã sinh ra, chỉ cần không throw; test nào cần mã cụ thể tự override.
@@ -322,6 +325,7 @@ describe('ProductionInvoicesService', () => {
       $queryRaw: jest.fn().mockResolvedValue([]),
     };
     productionOrdersService = {
+      registerBomResyncedFollowUp: jest.fn(),
       createFromApproval: jest.fn().mockResolvedValue({ id: 99n }),
       assertActiveBomRevisionExists: jest.fn().mockResolvedValue(undefined),
       assertChoiceMatchesRevision: jest.fn().mockResolvedValue(undefined),
@@ -442,6 +446,62 @@ describe('ProductionInvoicesService', () => {
       const spy = jest.spyOn(service, 'computeNonSteelPurchaseProposals').mockResolvedValue();
       await hook(50n);
       expect(spy).toHaveBeenCalledWith(50n, 'khởi động lại máy chủ');
+      expect(productionOrdersService.registerBomResyncedFollowUp).toHaveBeenCalledTimes(1);
+    });
+
+    describe('rà soát 18/12 V1: sau "Nạp lại định mức"', () => {
+      type Hook = (info: {
+        productionOrderId: bigint;
+        productionInvoiceId: bigint;
+        recalcCutting: boolean;
+        actorUserId?: string;
+      }) => Promise<void>;
+      const hook = (): Hook => {
+        service.onModuleInit();
+        return (productionOrdersService.registerBomResyncedFollowUp.mock.calls[0] as [Hook])[0];
+      };
+
+      it('không có phương án nháp bị bỏ -> tính lại dòng mua ngay, hạ cả dòng đã ký khi giảm', async () => {
+        const spy = jest
+          .spyOn(service, 'computeNonSteelPurchaseProposals')
+          .mockResolvedValue(undefined);
+        await hook()({ productionOrderId: 9n, productionInvoiceId: 500n, recalcCutting: false });
+        expect(spy).toHaveBeenCalledWith(500n, 'nạp lại định mức lệnh 9', {
+          lowerSignedOnDrop: true,
+        });
+      });
+
+      it('có phương án nháp bị bỏ (PI thường) -> tính lại phương án theo lệnh, dòng mua chạy khi tính xong', async () => {
+        const spy = jest
+          .spyOn(service, 'computeNonSteelPurchaseProposals')
+          .mockResolvedValue(undefined);
+        prisma.productionInvoice.findUniqueOrThrow.mockResolvedValue({ isMerged: false });
+        await hook()({
+          productionOrderId: 9n,
+          productionInvoiceId: 500n,
+          recalcCutting: true,
+          actorUserId: 'u1',
+        });
+        expect(cuttingProposalsService.requestForOrder).toHaveBeenCalledWith(
+          9n,
+          expect.objectContaining({ requestedById: 'u1' }),
+        );
+        // mock requestForOrder chạy onComplete ngay -> dòng mua tính SAU phương án (đúng 1 lần)
+        expect(spy).toHaveBeenCalledTimes(1);
+        expect(spy).toHaveBeenCalledWith(500n, 'nạp lại định mức lệnh 9', {
+          lowerSignedOnDrop: true,
+        });
+      });
+
+      it('tính lại phương án lỗi -> vẫn tính lại dòng mua', async () => {
+        const spy = jest
+          .spyOn(service, 'computeNonSteelPurchaseProposals')
+          .mockResolvedValue(undefined);
+        prisma.productionInvoice.findUniqueOrThrow.mockResolvedValue({ isMerged: true });
+        cuttingProposalsService.requestForInvoice.mockRejectedValueOnce(new Error('hàng đợi đầy'));
+        await hook()({ productionOrderId: 9n, productionInvoiceId: 500n, recalcCutting: true });
+        expect(spy).toHaveBeenCalledTimes(1);
+      });
     });
   });
 

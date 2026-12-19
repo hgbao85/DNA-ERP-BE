@@ -15,6 +15,7 @@ import {
   Prisma,
   PrismaClient,
   ProductionInvoiceStatus,
+  StockReservationRefType,
 } from '../../generated/prisma/client';
 import { Paginated } from '../../common/dto/paginated-response.dto';
 import { PaginationQueryDto } from '../../common/dto/pagination-query.dto';
@@ -45,6 +46,15 @@ import { ResyncBomDto } from './dto/resync-bom.dto';
 const FLOOR_START_EARLY_DAYS = 4;
 
 /** Số cây còn chờ về của 1 ô sắt (vật tư × chiều dài × quy cách) trong 1 PI. */
+/** Rà soát 18/12 V1: thông tin cho việc chạy sau "Nạp lại định mức". */
+export interface BomResyncedInfo {
+  productionOrderId: bigint;
+  productionInvoiceId: bigint;
+  /** true = đã bỏ phương án cắt nháp tính theo định mức cũ - cần tính lại phương án rồi mới tính dòng mua. */
+  recalcCutting: boolean;
+  actorUserId?: string;
+}
+
 type WaitingBucket = { materialId: bigint; len: number; qty: number };
 
 type ProductionOrderRow = Prisma.ProductionOrderGetPayload<object>;
@@ -97,6 +107,14 @@ export class ProductionOrdersService {
     private readonly realtime: RealtimeService,
     @Optional() private readonly wovenStock?: WovenStockService,
   ) {}
+
+  /** Rà soát 18/12 V1: việc chạy sau "Nạp lại định mức" (tính lại phương án cắt nháp + dòng mua ngoài sắt). ProductionInvoicesService
+   *  đăng ký lúc khởi động - module đó đã phụ thuộc module này nên không gọi ngược trực tiếp được (vòng phụ thuộc). */
+  private bomResyncedFollowUp?: (info: BomResyncedInfo) => Promise<void>;
+
+  registerBomResyncedFollowUp(fn: (info: BomResyncedInfo) => Promise<void>): void {
+    this.bomResyncedFollowUp = fn;
+  }
 
   /**
    * Cổng xưởng theo phạm vi QLSX (2026-11-12): chỉ QLSX của xưởng chứa lệnh mới Bắt đầu/Tạm dừng/Kết thúc/
@@ -1041,8 +1059,8 @@ export class ProductionOrdersService {
    *      THỂ thấy lệnh này, nên không cần dò riêng từng bảng SteelIssue/MaterialIssue/
    *      WeavingIssue/ProductionBatch: tất cả đều nằm SAU floor-start.
    *   3. Không có CuttingProposal nào APPROVED neo vào lệnh này (solo) hoặc PI chứa nó (gộp) -
-   *      đã chốt phương án cắt thì đổi định mức là đổi ngầm; PurchaseProposal chỉ được tạo SAU
-   *      approve() nên điều kiện này tự bao luôn "chưa mua gì" mà không cần kiểm riêng.
+   *      đã chốt phương án cắt thì đổi định mức là đổi ngầm. Dòng mua ngoài sắt ĐÃ có từ lúc Sếp duyệt (lệnh chỉ
+   *      có sau khi duyệt) - rà soát 18/12 V1: nạp xong thì tính lại dòng mua (và phương án cắt nháp), xem registerBomResyncedFollowUp.
    *   4. Sản phẩm có bản ACTIVE KHÁC bản đang ghim - không có gì để nạp thì không cho bấm.
    *
    * Ghi audit TAY (ProductionOrder không nằm trong AUDITED_MODELS - dòng nghiệp vụ đổi liên tục
@@ -1081,19 +1099,31 @@ export class ProductionOrdersService {
       );
     }
 
+    const piId = order.productionInvoiceItem.productionInvoiceId;
+    const proposalAnchor: Prisma.CuttingProposalWhereInput[] = [
+      { productionOrderId: bigId },
+      ...(piId != null ? [{ productionInvoiceId: piId }] : []),
+    ];
     const approvedProposal = await this.prisma.cuttingProposal.findFirst({
       where: {
         status: CuttingProposalStatus.APPROVED,
-        OR: [
-          { productionOrderId: bigId },
-          { productionInvoiceId: order.productionInvoiceItem.productionInvoiceId },
-        ],
+        OR: proposalAnchor,
       },
       select: { id: true },
     });
     if (approvedProposal) {
       throw new ConflictException(
         `Lệnh sản xuất ${id} đã có phương án cắt ${approvedProposal.id} được duyệt - không nạp lại định mức được nữa (đổi ngầm phương án đã chốt)`,
+      );
+    }
+    // Rà soát 18/12 V1: lượt đang tính đã đọc định mức cũ - tính xong sẽ ra phương án sai; chờ xong rồi nạp lại.
+    const calculating = await this.prisma.cuttingProposal.findFirst({
+      where: { status: CuttingProposalStatus.CALCULATING, OR: proposalAnchor },
+      select: { id: true },
+    });
+    if (calculating) {
+      throw new ConflictException(
+        `Lệnh sản xuất ${id} đang tính phương án cắt (lượt ${calculating.id}) - chờ tính xong rồi tải lại xem có cần "Nạp lại định mức" nữa không`,
       );
     }
 
@@ -1123,20 +1153,54 @@ export class ProductionOrdersService {
     const oldBomRevisionId = order.bomRevisionId;
     // Rà soát 19/12: ghi có điều kiện - bấm "Bắt đầu" (hoặc nạp lại ở tab khác) chen giữa lúc kiểm và lúc ghi thì
     // không đổi định mức của lệnh đã bắt đầu.
-    const { count } = await this.prisma.productionOrder.updateMany({
-      where: {
-        id: bigId,
-        status: 'RELEASED',
-        floorStage: 'PENDING',
-        bomRevisionId: oldBomRevisionId,
-      },
-      data: { bomRevisionId: activeRevision.id },
+    const staleDraftIds = await this.prisma.$transaction(async (tx) => {
+      const { count } = await tx.productionOrder.updateMany({
+        where: {
+          id: bigId,
+          status: 'RELEASED',
+          floorStage: 'PENDING',
+          bomRevisionId: oldBomRevisionId,
+        },
+        data: { bomRevisionId: activeRevision.id },
+      });
+      if (count === 0) {
+        throw new ConflictException(
+          `Lệnh sản xuất ${id} vừa đổi (đã bấm "Bắt đầu" hoặc đã nạp lại ở nơi khác) - tải lại rồi xem lại`,
+        );
+      }
+      // Kiểm lại trong transaction: phương án vừa được duyệt chen giữa lúc kiểm ở trên và lúc ghi -> không đổi ngầm.
+      const approvedNow = await tx.cuttingProposal.findFirst({
+        where: { status: CuttingProposalStatus.APPROVED, OR: proposalAnchor },
+        select: { id: true },
+      });
+      if (approvedNow) {
+        throw new ConflictException(
+          `Lệnh sản xuất ${id} vừa có phương án cắt ${approvedNow.id} được duyệt - không nạp lại định mức được nữa`,
+        );
+      }
+      // Rà soát 18/12 V1: phương án cắt chưa duyệt của lệnh / PI tính theo định mức cũ - bỏ (không ai duyệt nhầm), nhả giữ chỗ
+      // nếu có; việc chạy sau tính lại theo định mức mới.
+      const stale = await tx.cuttingProposal.findMany({
+        where: {
+          status: { in: [CuttingProposalStatus.DRAFT, CuttingProposalStatus.FAILED] },
+          OR: proposalAnchor,
+        },
+        select: { id: true },
+      });
+      if (stale.length > 0) {
+        await tx.cuttingProposal.updateMany({
+          where: { id: { in: stale.map((p) => p.id) } },
+          data: { status: CuttingProposalStatus.SUPERSEDED },
+        });
+        for (const p of stale) {
+          await this.stockReservationsService.releaseByRef(tx, {
+            refType: StockReservationRefType.CUTTING_PROPOSAL,
+            refId: p.id.toString(),
+          });
+        }
+      }
+      return stale.map((p) => p.id);
     });
-    if (count === 0) {
-      throw new ConflictException(
-        `Lệnh sản xuất ${id} vừa đổi (đã bấm "Bắt đầu" hoặc đã nạp lại ở nơi khác) - tải lại rồi xem lại`,
-      );
-    }
     const updated = await this.prisma.productionOrder.findUniqueOrThrow({
       where: { id: bigId },
       include: SALES_ORDER_CODE_INCLUDE,
@@ -1150,6 +1214,23 @@ export class ProductionOrdersService {
       oldValue: { bomRevisionId: oldBomRevisionId.toString() },
       newValue: { bomRevisionId: activeRevision.id.toString(), reason: dto.reason },
     });
+
+    // Rà soát 18/12 V1: dòng mua ngoài sắt (và phương án cắt nháp) tính theo định mức cũ - tính lại. Best-effort: lệnh đã đổi xong,
+    // lỗi chỉ ghi log (bước mua tự báo Admin khi lỗi).
+    if (piId != null && this.bomResyncedFollowUp) {
+      try {
+        await this.bomResyncedFollowUp({
+          productionOrderId: bigId,
+          productionInvoiceId: piId,
+          recalcCutting: staleDraftIds.length > 0,
+          actorUserId: userId,
+        });
+      } catch (error) {
+        this.logger.error(
+          `Tính lại sau nạp lại định mức lệnh ${id} lỗi: ${(error as Error).message}`,
+        );
+      }
+    }
 
     return this.toResponseDto(
       updated,

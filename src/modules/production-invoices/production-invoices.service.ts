@@ -86,7 +86,10 @@ import {
 import { writeAuditLog } from '../../prisma/extensions/audit-log.extension';
 import { PRISMA_SERVICE, PrismaServiceType, PrismaTx } from '../../prisma/prisma.service';
 import { CuttingProposalsService } from '../cutting-proposals/cutting-proposals.service';
-import { ProductionOrdersService } from '../production-orders/production-orders.service';
+import {
+  BomResyncedInfo,
+  ProductionOrdersService,
+} from '../production-orders/production-orders.service';
 import { CloudinaryService } from '../uploads/cloudinary.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { RealtimeService } from '../../realtime/realtime.service';
@@ -277,6 +280,35 @@ export class ProductionInvoicesService implements OnModuleInit {
     this.cuttingProposalsService.registerInterruptedSolveFollowUp((piId) =>
       this.computeNonSteelPurchaseProposals(piId, 'khởi động lại máy chủ'),
     );
+    this.productionOrdersService.registerBomResyncedFollowUp((info) => this.afterBomResynced(info));
+  }
+
+  /**
+   * Rà soát 18/12 V1: "Nạp lại định mức" đổi bản định mức của lệnh chưa Bắt đầu, nhưng dòng mua ngoài sắt đã tính theo bản cũ lúc Sếp
+   * duyệt. Có phương án cắt nháp bị bỏ (tính theo bản cũ) thì tính lại phương án như lúc Sếp duyệt, tính xong mới tính dòng mua; không
+   * có thì tính dòng mua ngay. Dòng mua giảm thì hạ cả dòng đã ký (như huỷ lệnh theo SKU).
+   */
+  private async afterBomResynced(info: BomResyncedInfo): Promise<void> {
+    const piId = info.productionInvoiceId;
+    const context = `nạp lại định mức lệnh ${info.productionOrderId}`;
+    const purchases = () =>
+      this.computeNonSteelPurchaseProposals(piId, context, { lowerSignedOnDrop: true });
+    if (!info.recalcCutting) {
+      await purchases();
+      return;
+    }
+    try {
+      const pi = await this.prisma.productionInvoice.findUniqueOrThrow({
+        where: { id: piId },
+        select: { isMerged: true },
+      });
+      const opts = { requestedById: info.actorUserId, onComplete: purchases };
+      if (pi.isMerged) await this.cuttingProposalsService.requestForInvoice(piId, opts);
+      else await this.cuttingProposalsService.requestForOrder(info.productionOrderId, opts);
+    } catch (error) {
+      this.logger.error(`Tính lại phương án cắt sau ${context} lỗi: ${(error as Error).message}`);
+      await purchases();
+    }
   }
 
   /** Phát realtime SAU KHI transaction đã commit (xem RealtimeService). */
