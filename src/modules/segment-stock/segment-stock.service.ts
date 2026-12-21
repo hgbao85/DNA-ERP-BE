@@ -1210,7 +1210,28 @@ export class SegmentStockService {
         },
         select: { qty: true },
       });
-      const moved = round4(Math.min(remaining, Math.max(0, quant ? quant.qty.toNumber() : 0)));
+      // Rà soát 18/12 N1 (21/12/2026): trừ phần các lệnh KHÁC đang giữ cùng ô (đã khoá ô ở trên) - tồn ô thấp hơn tổng giữ (dữ liệu
+      // cũ âm / kiểm kê giảm) thì lệnh đổi xưởng chỉ mang đi phần không thuộc lệnh khác, phần thiếu nhả bên dưới. Trước đây kẹp theo
+      // tồn ô nên kéo cả đoạn lệnh khác đang giữ, Hàn của lệnh đó báo thiếu.
+      const others = await tx.segmentReservation.aggregate({
+        where: {
+          warehouseId: from.warehouseId,
+          segmentSpecId: from.segmentSpecId,
+          segmentSteps: from.segmentSteps,
+          // Prisma `not` làm rơi NULL - phần giữ cho phương án tính trước (productionInvoiceId null) cũng là của lệnh khác.
+          OR: [
+            { productionInvoiceId: null },
+            { productionInvoiceId: { not: productionInvoiceId } },
+          ],
+        },
+        _sum: { reservedQty: true, consumedQty: true },
+      });
+      const othersHeld = Math.max(
+        0,
+        (others._sum.reservedQty?.toNumber() ?? 0) - (others._sum.consumedQty?.toNumber() ?? 0),
+      );
+      const freeForOrder = Math.max(0, (quant ? quant.qty.toNumber() : 0) - othersHeld);
+      const moved = round4(Math.min(remaining, freeForOrder));
       const dropped = round4(remaining - moved);
 
       await tx.segmentReservation.update({
