@@ -1391,6 +1391,51 @@ describe('StockReservationsService', () => {
       });
     });
 
+    it('N2 (21/12/2026): dòng vừa bị nhả (RELEASED) lúc khoá - bỏ qua, rút dòng còn ACTIVE kế tiếp', async () => {
+      const rows = [
+        {
+          id: 900n,
+          refType: 'CONSUMABLE_MATERIAL_PURCHASE',
+          refId: '50',
+          warehouseId: 800n,
+          quantity: decimal(10),
+          consumedQty: decimal(0),
+        },
+        {
+          id: 901n,
+          refType: 'CONSUMABLE_MATERIAL_PURCHASE',
+          refId: '50',
+          warehouseId: 800n,
+          quantity: decimal(10),
+          consumedQty: decimal(0),
+        },
+      ];
+      prisma.stockReservation.findMany.mockResolvedValue(rows);
+      prisma.$queryRaw.mockImplementation((..._args: unknown[]) => {
+        const id = _args.find((a) => typeof a === 'bigint');
+        return Promise.resolve([
+          {
+            quantity: decimal(10),
+            consumedQty: decimal(0),
+            status: id === 900n ? 'RELEASED' : 'ACTIVE',
+          },
+        ]);
+      });
+
+      await service.drainPoolBestEffort(prisma as unknown as PrismaTx, {
+        productionInvoiceId: 50n,
+        materialId: 30n,
+        qty: 4,
+        warehouseId: 800n,
+      });
+
+      expect(prisma.stockReservation.update).toHaveBeenCalledTimes(1);
+      expect(prisma.stockReservation.update).toHaveBeenCalledWith({
+        where: { id: 901n },
+        data: { consumedQty: { increment: 4 } },
+      });
+    });
+
     it('qty<=0 - no-op, không query pool', async () => {
       await service.drainPoolBestEffort(prisma as unknown as PrismaTx, {
         productionInvoiceId: 50n,

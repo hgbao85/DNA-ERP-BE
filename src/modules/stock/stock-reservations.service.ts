@@ -704,14 +704,19 @@ export class StockReservationsService {
     const lockedRows: { id: bigint; remaining: number }[] = [];
     for (const row of pool) {
       const [locked] = await tx.$queryRaw<
-        { quantity: Prisma.Decimal; consumedQty: Prisma.Decimal }[]
+        { quantity: Prisma.Decimal; consumedQty: Prisma.Decimal; status?: string }[]
       >`
-        SELECT "quantity", "consumedQty" FROM "stock_reservations"
+        SELECT "quantity", "consumedQty", "status"::text AS "status" FROM "stock_reservations"
         WHERE "id" = ${row.id} FOR UPDATE
       `;
       lockedRows.push({
         id: row.id,
-        remaining: locked.quantity.toNumber() - locked.consumedQty.toNumber(),
+        // Rà soát 18/12 N2 (21/12/2026): cùng kiểm như drainPool() - loadPool thấy ACTIVE nhưng lượt tính lại / huỷ lệnh vừa nhả
+        // dòng trước khi ta khoá thì không cộng consumedQty vào dòng đã nhả.
+        remaining:
+          locked.status != null && locked.status !== ReservationStatus.ACTIVE
+            ? 0
+            : locked.quantity.toNumber() - locked.consumedQty.toNumber(),
       });
     }
 

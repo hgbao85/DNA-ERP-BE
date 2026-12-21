@@ -32,3 +32,9 @@
 
 - Lỗi cũ: `findConflictingStockLengthReason` với phương án neo lệnh SX dùng `NOT { productionOrderId: X }`, làm rơi phương án neo PI (`productionOrderId` NULL).
 - Giờ viết rõ `OR [productionOrderId NULL, productionOrderId ≠ X]`.
+
+## Bổ sung tối 21/12: N2 + N3 (ghi chú rà soát kho sắt / phiếu xuất)
+
+- **N2 — `StockReservationsService.drainPoolBestEffort`:** sau khi khoá từng dòng giữ chỗ giờ đọc thêm `status` như `drainPool`; dòng vừa bị nhả (lượt tính lại / huỷ lệnh chen giữa) coi như còn 0, không cộng `consumedQty` vào. Chỉ ảnh hưởng sổ phụ giữ chỗ, tồn thật không đổi.
+- **N3 — lập phiếu XK có nhiều dòng cùng (kho, vật tư):** kiểm tồn lúc lập của dòng đóng gói / phụ kiện giờ trừ phần cùng (kho, vật tư) đã nằm ở dòng trên của chính phiếu (cách dòng sắt vẫn làm). Trước đây mỗi dòng kiểm riêng nên lập được phiếu tổng vượt tồn, đến lúc xác nhận mới 409 cả phiếu. Câu báo ghi rõ "đã có N ở dòng trên của phiếu này". Trần định mức thì đã cộng dồn từ trước (`assertSlipQuotasInTx`).
+- Test: thêm 1 ca `drainPoolBestEffort` (dòng RELEASED bị bỏ qua), 1 ca lập phiếu 3 dòng đóng gói, 1 ca `AccessoryIssuesService.assertStockForSlip`. Đã thử sống trên bản sao: N3 - VTK-352 khả dụng 1, phiếu 2 dòng 1+1 báo 409 "đã có 1 ở dòng trên", 1 dòng thì lập được; N2 - nhả giữ chỗ 139 đúng lúc xác nhận phiếu đóng gói: xác nhận chờ khoá ~6,8s, xuất xong, dòng đã nhả giữ consumedQty 0 (đối chứng không chen giữa thì rút 1).

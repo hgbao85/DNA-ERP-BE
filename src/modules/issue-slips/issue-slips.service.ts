@@ -256,6 +256,7 @@ export class IssueSlipsService {
         // kiểm lúc xác nhận nên lập được 2 phiếu cho cùng 1 số, phiếu sau ký giấy rồi mới bị chặn).
         await this.assertSlipQuotasInTx(tx, checked);
         const steelOnSlip = new Map<string, number>();
+        const otherOnSlip = new Map<string, number>();
         for (const c of checked) {
           if (c.steel) {
             const k = `${c.steel.warehouse.id}:${c.steel.materialId}:${c.steel.barLengthMm}`;
@@ -270,8 +271,22 @@ export class IssueSlipsService {
           if (c.weavingPiece) await this.weaving.assertPieceCapInTx(tx, c.weavingPiece, null);
           // RPK.2: đóng gói + vật tư kèm đan kiểm tồn cả lúc lập (trước đây chỉ lúc xác nhận - lập
           // được phiếu khi kho = 0).
-          if (c.packaging) await this.packaging.assertStockForSlip(tx, c.packaging);
-          if (c.accessory) await this.accessoryOrThrow().assertStockForSlip(tx, c.accessory);
+          // Rà soát 18/12 N3 (21/12/2026): 2 dòng cùng (kho, vật tư) trên 1 phiếu (2 SKU, hoặc đóng gói + phụ kiện) dùng chung
+          // 1 ô tồn - cộng dồn như dòng sắt, không thì lập được phiếu tổng vượt tồn rồi mới 409 lúc xác nhận.
+          if (c.packaging) {
+            const k = `${c.packaging.sourceWarehouse.id}:${c.packaging.materialBigId}`;
+            await this.packaging.assertStockForSlip(tx, c.packaging, otherOnSlip.get(k) ?? 0);
+            otherOnSlip.set(k, (otherOnSlip.get(k) ?? 0) + c.packaging.dto.issuedQty);
+          }
+          if (c.accessory) {
+            const k = `${c.accessory.sourceWarehouse.id}:${c.accessory.materialBigId}`;
+            await this.accessoryOrThrow().assertStockForSlip(
+              tx,
+              c.accessory,
+              otherOnSlip.get(k) ?? 0,
+            );
+            otherOnSlip.set(k, (otherOnSlip.get(k) ?? 0) + c.accessory.issuedQty);
+          }
           if (c.weavingMaterial) {
             await this.weaving.assertMaterialCapInTx(tx, c.weavingMaterial, null);
             await this.weaving.assertMaterialStockForSlip(tx, c.weavingMaterial);

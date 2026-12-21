@@ -1260,12 +1260,51 @@ describe('IssueSlipsService - phiếu xuất XK (Đợt 6, bản v8 YC4)', () =>
       expect(packaging.assertStockForSlip).toHaveBeenCalledWith(
         prisma,
         expect.objectContaining({ dto: expect.objectContaining({ issuedQty: 8 }) as unknown }),
+        0,
       );
 
       prisma.issueSlip.create.mockClear();
       packaging.assertStockForSlip.mockRejectedValueOnce(new ConflictException('thiếu tồn'));
       await expect(service.create(dto, 'u', 'thanh-pham')).rejects.toThrow(ConflictException);
       expect(prisma.issueSlip.create).not.toHaveBeenCalled();
+    });
+
+    it('rà soát 18/12 N3: 2 dòng đóng gói cùng (kho, vật tư) trên 1 phiếu - dòng sau kiểm tồn trừ phần dòng trên', async () => {
+      await service.create(
+        {
+          recipientName: 'Tổ nhận',
+          lines: [
+            {
+              kind: IssueSlipLineKind.PACKAGING,
+              materialId: '20',
+              productionOrderId: '70',
+              qty: 8,
+            },
+            {
+              kind: IssueSlipLineKind.PACKAGING,
+              materialId: '20',
+              productionOrderId: '71',
+              qty: 5,
+            },
+            {
+              kind: IssueSlipLineKind.PACKAGING,
+              materialId: '22',
+              productionOrderId: '71',
+              qty: 3,
+            },
+          ],
+        },
+        'u',
+        'thanh-pham',
+      );
+      const earlier = (
+        packaging.assertStockForSlip.mock.calls as [
+          unknown,
+          { order: { id: bigint }; materialBigId: bigint },
+          number,
+        ][]
+      ).map(([, p, e]) => `${p.order.id}:${p.materialBigId}=${e}`);
+      expect(earlier).toEqual(['70:20=0', '71:20=8', '71:22=0']);
     });
 
     describe('rà soát 18/12: trần định mức lúc lập phiếu trừ phiếu chờ ký', () => {
@@ -1566,6 +1605,7 @@ describe('IssueSlipsService - phiếu xuất XK (Đợt 6, bản v8 YC4)', () =>
       expect(accessory.assertStockForSlip).toHaveBeenCalledWith(
         prisma,
         expect.objectContaining({ issuedQty: 12 }),
+        0,
       );
       const data = (
         prisma.issueSlip.create.mock.calls[0] as [
