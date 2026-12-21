@@ -468,6 +468,7 @@ describe('ProductionInvoicesService', () => {
         await hook()({ productionOrderId: 9n, productionInvoiceId: 500n, recalcCutting: false });
         expect(spy).toHaveBeenCalledWith(500n, 'nạp lại định mức lệnh 9', {
           lowerSignedOnDrop: true,
+          dropUnneeded: true,
         });
       });
 
@@ -490,6 +491,7 @@ describe('ProductionInvoicesService', () => {
         expect(spy).toHaveBeenCalledTimes(1);
         expect(spy).toHaveBeenCalledWith(500n, 'nạp lại định mức lệnh 9', {
           lowerSignedOnDrop: true,
+          dropUnneeded: true,
         });
       });
 

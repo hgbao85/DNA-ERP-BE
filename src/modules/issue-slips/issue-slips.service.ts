@@ -383,7 +383,7 @@ export class IssueSlipsService {
           key: `steel-slip:${p.productionInvoiceId}:${p.materialId}:res:${p.barLengthMm}`,
           materialId: p.materialId,
           basis: `theo giữ chỗ cây ${p.barLengthMm}mm ở ${p.warehouse.code}`,
-          emptyHint: `Kho chưa có cây ${p.barLengthMm}mm giữ cho lệnh này (chưa mua về, hoặc đang giữ ở kho xưởng khác) - hàng về rồi mới lập phiếu.`,
+          emptyHint: `Kho chưa có cây ${p.barLengthMm}mm giữ cho lệnh này (chưa mua về, đang giữ ở kho xưởng khác, hoặc phần giữ chỗ chung đã dành cho phiếu chờ ký chiều dài khác) - hàng về hoặc xác nhận / huỷ phiếu chờ ký kia rồi mới lập phiếu.`,
           draftWhere: { ...base, barLengthMm: p.barLengthMm },
           remaining: async (tx, onThisSlip) => {
             // Sang review 19/12 (L1): cây chờ ký của chiều dài khác ở cùng kho (phiếu khác + dòng trên của phiếu này).
