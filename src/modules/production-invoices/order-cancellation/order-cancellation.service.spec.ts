@@ -274,6 +274,7 @@ describe('OrderCancellationService - 2 lỗi Cao đợt 1', () => {
       'huỷ lệnh 70',
       {
         lowerSignedOnDrop: true,
+        dropUnneeded: true,
       },
     );
   });

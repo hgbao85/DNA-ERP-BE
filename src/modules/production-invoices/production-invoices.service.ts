@@ -86,6 +86,7 @@ import {
 import { writeAuditLog } from '../../prisma/extensions/audit-log.extension';
 import { PRISMA_SERVICE, PrismaServiceType, PrismaTx } from '../../prisma/prisma.service';
 import { CuttingProposalsService } from '../cutting-proposals/cutting-proposals.service';
+import { dropUnneededNonSteelLines } from './drop-unneeded-purchase.util';
 import {
   BomResyncedInfo,
   ProductionOrdersService,
@@ -292,7 +293,10 @@ export class ProductionInvoicesService implements OnModuleInit {
     const piId = info.productionInvoiceId;
     const context = `nạp lại định mức lệnh ${info.productionOrderId}`;
     const purchases = () =>
-      this.computeNonSteelPurchaseProposals(piId, context, { lowerSignedOnDrop: true });
+      this.computeNonSteelPurchaseProposals(piId, context, {
+        lowerSignedOnDrop: true,
+        dropUnneeded: true,
+      });
     if (!info.recalcCutting) {
       await purchases();
       return;
@@ -3047,7 +3051,12 @@ export class ProductionInvoicesService implements OnModuleInit {
     piId: bigint,
     context: string,
     /** lowerSignedOnDrop: luồng huỷ lệnh theo SKU (23/11/2026) - xem planSignedLowering. */
-    opts: { rethrow?: boolean; lowerSignedOnDrop?: boolean } = {},
+    opts: {
+      rethrow?: boolean;
+      lowerSignedOnDrop?: boolean;
+      /** 21/12/2026: hạ dòng mua của vật tư lệnh không còn dùng (Nạp lại định mức, huỷ lệnh theo SKU) - xem dropUnneededNonSteelLines. */
+      dropUnneeded?: boolean;
+    } = {},
   ): Promise<void> {
     // Chỉ luồng huỷ lệnh truyền thêm tuỳ chọn - lời gọi thường giữ nguyên chữ ký cũ (1 tham số).
     const recomputeOpts: [{ lowerSignedOnDrop: true }] | [] = opts.lowerSignedOnDrop
@@ -3101,6 +3110,19 @@ export class ProductionInvoicesService implements OnModuleInit {
     }
     // Đề xuất số 2 của IT (13/11/2026): đường tự động lỗi thì báo Admin (trước đây chỉ log); chạy đủ 3 khối thì đóng thông
     // báo cũ (kể cả khi Admin bấm "Tạo lại" thành công). Admin bấm "Tạo lại" mà vẫn lỗi thì đã thấy lỗi ngay trên màn hình.
+    // Chỉ khi cả 3 nguồn đã tính xong: thiếu 1 nguồn thì không biết đủ vật tư nào còn cần, hạ là hạ nhầm.
+    if (opts.dropUnneeded && failed.length === 0) {
+      try {
+        await dropUnneededNonSteelLines(this.prisma, this.notifications, piId, {
+          lowerSignedOnDrop: opts.lowerSignedOnDrop,
+        });
+      } catch (error) {
+        failed.push('hạ dòng mua vật tư không còn dùng');
+        this.logger.error(
+          `Hạ dòng mua vật tư không còn dùng lỗi cho ${context}: ${(error as Error).message}`,
+        );
+      }
+    }
     if (failed.length === 0) {
       await this.resolvePiNotifications('PRODUCTION_INVOICE', piId, ['NON_STEEL_PURCHASE_FAILED']);
     } else if (!opts.rethrow) {

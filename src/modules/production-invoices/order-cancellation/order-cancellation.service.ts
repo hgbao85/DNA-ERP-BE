@@ -1526,6 +1526,7 @@ export class OrderCancellationService {
           `huỷ lệnh ${outcome.orderId}`,
           {
             lowerSignedOnDrop: true,
+            dropUnneeded: true,
           },
         );
       });
@@ -1595,6 +1596,7 @@ export class OrderCancellationService {
           }
           await this.productionInvoices.computeNonSteelPurchaseProposals(piId, context, {
             lowerSignedOnDrop: true,
+            dropUnneeded: true,
           });
         },
       });
