@@ -5678,10 +5678,14 @@ export class CuttingProposalsService implements OnApplicationBootstrap {
       where: { id: proposalId },
       select: { productionOrderId: true, productionInvoiceId: true },
     });
-    const sameAnchor: Prisma.CuttingProposalWhereInput | null = self?.productionOrderId
-      ? { productionOrderId: self.productionOrderId }
+    // Rà soát 18/12 N3 (21/12/2026): loại phương án CÙNG neo. Neo lệnh SX: KHÔNG viết NOT { productionOrderId: X } - Prisma dịch ra
+    // NOT ("productionOrderId" = X), phương án neo PI (productionOrderId NULL) bị rơi khỏi so cỡ cây. Giữ nhánh NULL tường minh.
+    const notSameAnchor: Prisma.CuttingProposalWhereInput | null = self?.productionOrderId
+      ? {
+          OR: [{ productionOrderId: null }, { productionOrderId: { not: self.productionOrderId } }],
+        }
       : self?.productionInvoiceId
-        ? { productionInvoiceId: self.productionInvoiceId, productionOrderId: null }
+        ? { NOT: { productionInvoiceId: self.productionInvoiceId, productionOrderId: null } }
         : null;
 
     const myLines = await db.cuttingProposalLine.findMany({
@@ -5709,7 +5713,7 @@ export class CuttingProposalsService implements OnApplicationBootstrap {
               },
             },
           ],
-          ...(sameAnchor ? { NOT: sameAnchor } : {}),
+          ...(notSameAnchor ? { AND: [notSameAnchor] } : {}),
         },
       },
       select: { materialId: true, bestStockLengthMm: true },

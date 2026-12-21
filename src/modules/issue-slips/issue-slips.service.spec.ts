@@ -142,9 +142,16 @@ describe('IssueSlipsService - phiếu xuất XK (Đợt 6, bản v8 YC4)', () =>
       },
       // Lỗi C: sắt là vật tư VÀO của công thức đã bật tồn chung thì xuất Dùng chung được (mặc định: chưa có công thức nào bật).
       materialYieldRecipe: { findFirst: jest.fn().mockResolvedValue(null) },
-      productionOrder: { findMany: jest.fn().mockResolvedValue([]) },
+      productionOrder: {
+        findMany: jest.fn().mockResolvedValue([]),
+        // Xuất đan: đọc lại trạng thái lệnh / SKU trong transaction xác nhận (mặc định còn chạy).
+        findUniqueOrThrow: jest.fn().mockResolvedValue({ status: 'RELEASED' }),
+      },
       productionInvoice: { findMany: jest.fn().mockResolvedValue([]) },
-      productionInvoiceItem: { findMany: jest.fn().mockResolvedValue([]) },
+      productionInvoiceItem: {
+        findMany: jest.fn().mockResolvedValue([]),
+        findUniqueOrThrow: jest.fn().mockResolvedValue({ cancelledAt: null }),
+      },
       $queryRaw: jest.fn().mockResolvedValue([{ lastSeq: 1, status: IssueSlipStatus.DRAFT }]),
       $executeRaw: jest.fn().mockResolvedValue(1),
       $transaction: jest.fn((cb: (tx: unknown) => unknown) => cb(prisma)),
@@ -1061,6 +1068,22 @@ describe('IssueSlipsService - phiếu xuất XK (Đợt 6, bản v8 YC4)', () =>
         data: { weavingIssueId: 500n },
       });
       expect(weaving.afterPieceIssue).toHaveBeenCalledWith({ id: 500n }, 'u-son');
+      // Khoá dòng lệnh SX trong transaction rồi mới đọc lại "SKU đã huỷ".
+      const sqls = (prisma.$queryRaw.mock.calls as unknown as Array<[string[]]>).map((c) =>
+        c[0].join(''),
+      );
+      expect(sqls.some((q) => q.includes('production_orders') && q.includes('FOR UPDATE'))).toBe(
+        true,
+      );
+    });
+
+    // Rà soát 18/12 (21/12/2026): Sếp duyệt huỷ SKU giữa lúc chuẩn bị và xác nhận phiếu.
+    it('xác nhận phiếu mảnh: SKU vừa bị huỷ -> 409, không ghi WeavingIssue', async () => {
+      prisma.productionInvoiceItem.findUniqueOrThrow.mockResolvedValue({ cancelledAt: new Date() });
+      await expect(
+        service.confirm('9', ['u1'], 'u-son', 'phoi-son-han-son-pa', 'key-1'),
+      ).rejects.toThrow(/SKU này đã bị huỷ.*xuất đan/);
+      expect(weaving.createPieceIssueInTx).not.toHaveBeenCalled();
     });
 
     it('xác nhận phiếu vật tư kèm: ghi WeavingIssueMaterial qua lõi xuất đan; phiếu mảnh đã huỷ thì chặn', async () => {

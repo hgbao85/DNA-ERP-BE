@@ -7104,6 +7104,47 @@ describe('CuttingProposalsService', () => {
     });
   });
 
+  // Rà soát 18/12 N3 (21/12/2026): phương án neo lệnh SX so cỡ cây với phương án neo PI (productionOrderId NULL) - không để Prisma `not` làm rơi NULL.
+  describe('findConflictingStockLengthReason - loại đúng phương án cùng neo', () => {
+    type Finder = {
+      findConflictingStockLengthReason: (id: bigint, piId: bigint | null) => Promise<string | null>;
+    };
+    const siblingWhere = () =>
+      (
+        prisma.cuttingProposalLine.findMany.mock.calls as unknown as Array<
+          [{ where: { cuttingProposal?: Record<string, unknown> } }]
+        >
+      ).find((c) => c[0].where.cuttingProposal)?.[0].where.cuttingProposal;
+
+    it('neo lệnh SX: giữ nhánh productionOrderId NULL (phương án neo PI)', async () => {
+      prisma.cuttingProposal.findUnique.mockResolvedValue({
+        productionOrderId: 7n,
+        productionInvoiceId: null,
+      });
+      prisma.cuttingProposalLine.findMany.mockResolvedValueOnce([
+        { materialId: 200n, bestStockLengthMm: 6000 },
+      ]);
+      await (service as unknown as Finder).findConflictingStockLengthReason(70n, 50n);
+      expect(siblingWhere()).toMatchObject({
+        AND: [{ OR: [{ productionOrderId: null }, { productionOrderId: { not: 7n } }] }],
+      });
+    });
+
+    it('neo PI: loại đúng phương án neo cùng PI (không ghim lệnh SX)', async () => {
+      prisma.cuttingProposal.findUnique.mockResolvedValue({
+        productionOrderId: null,
+        productionInvoiceId: 50n,
+      });
+      prisma.cuttingProposalLine.findMany.mockResolvedValueOnce([
+        { materialId: 200n, bestStockLengthMm: 6000 },
+      ]);
+      await (service as unknown as Finder).findConflictingStockLengthReason(70n, 50n);
+      expect(siblingWhere()).toMatchObject({
+        AND: [{ NOT: { productionInvoiceId: 50n, productionOrderId: null } }],
+      });
+    });
+  });
+
   describe('C5 16/11 - countNeedsAction đếm thẳng bằng COUNT', () => {
     type DraftCond = {
       hasInfeasibleLine?: boolean;

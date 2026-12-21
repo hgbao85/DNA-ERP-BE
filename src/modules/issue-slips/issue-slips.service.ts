@@ -17,6 +17,10 @@ import {
 } from '../../generated/prisma/client';
 import { MATERIAL_GROUP_SYSTEM_KEYS } from '../../common/constants/material-group-system-keys.constant';
 import { lockBusinessKey } from '../../common/utils/advisory-lock.util';
+import {
+  assertItemNotCancelled,
+  assertOrderNotCancelled,
+} from '../../common/utils/floor-gate.util';
 import { loadLenhDisplayCodes } from '../../common/utils/lenh-code.util';
 import { loadBomOptionExclusions } from '../bom-revisions/bom-option.util';
 import { parseBigIntId } from '../../common/utils/parse-bigint-id.util';
@@ -521,6 +525,20 @@ export class IssueSlipsService {
    * khoá (cùng thứ tự vật tư mà xác nhận dùng để ghi dòng). Trước đây lập phiếu xếp theo chuỗi khoá, xác nhận theo vật tư -> 2 phiếu
    * chạm cùng vật tư có thể khoá chéo (Postgres báo deadlock, người lập nhận lỗi 500).
    */
+  /**
+   * Rà soát 18/12 (21/12/2026): dòng xuất đan chỉ kiểm "SKU đã huỷ" lúc chuẩn bị (ngoài transaction). Sếp duyệt huỷ SKU đúng khe giữa
+   * chuẩn bị và xác nhận thì vẫn xuất mảnh / vật tư kèm cho SKU vừa huỷ. Khoá dòng lệnh SX (lượt duyệt huỷ khoá cùng dòng, FOR UPDATE)
+   * rồi đọc lại trong transaction - cùng cách assertItemPiHasActiveFloorLocked của các loại dòng khác.
+   */
+  private async assertWeavingOrderNotCancelledInTx(
+    tx: PrismaTx,
+    order: { id: bigint; productionInvoiceItemId: bigint },
+  ): Promise<void> {
+    await tx.$queryRaw`SELECT "id" FROM "production_orders" WHERE "id" = ${order.id} FOR UPDATE`;
+    await assertOrderNotCancelled(tx, order.id, 'xuất đan');
+    await assertItemNotCancelled(tx, order.productionInvoiceItemId, 'xuất đan');
+  }
+
   private async lockSlipQuotasInTx(tx: PrismaTx, quotas: readonly SlipQuota[]): Promise<void> {
     const seen = new Set<string>();
     const sorted = [...quotas].sort((a, b) => {
@@ -1065,6 +1083,7 @@ export class IssueSlipsService {
             continue;
           }
           if (p.kind === 'WEAVING_PIECE') {
+            await this.assertWeavingOrderNotCancelledInTx(tx, p.prepared.order);
             await this.weaving.assertPieceCapInTx(tx, p.prepared, slip.id);
             const issue = await this.weaving.createPieceIssueInTx(tx, p.prepared, userId, key);
             await tx.issueSlipLine.update({
@@ -1075,6 +1094,7 @@ export class IssueSlipsService {
             continue;
           }
           if (p.kind === 'WEAVING_MATERIAL') {
+            await this.assertWeavingOrderNotCancelledInTx(tx, p.prepared.order);
             const row = await this.weaving.createMaterialIssueInTx(
               tx,
               p.prepared,

@@ -20,6 +20,9 @@ function makeEnv(opts: {
   surplus?: number;
   /** Dòng dư đã để lại ở KHO MỚI từ lần đổi xưởng trước (đổi về lại). */
   backLeftover?: number;
+  /** Lệnh KHÁC đang giữ cùng ô ở kho cũ (còn giữ = reserved - consumed). */
+  othersReserved?: number;
+  othersConsumed?: number;
 }) {
   const res = {
     id: 1n,
@@ -74,6 +77,14 @@ function makeEnv(opts: {
       ),
       update: jest.fn(() => Promise.resolve({ id: 2n })),
       create: jest.fn(() => Promise.resolve({ id: 2n })),
+      aggregate: jest.fn(() =>
+        Promise.resolve({
+          _sum: {
+            reservedQty: opts.othersReserved == null ? null : dec(opts.othersReserved),
+            consumedQty: opts.othersConsumed == null ? null : dec(opts.othersConsumed),
+          },
+        }),
+      ),
     },
     segmentReservationLog: { create: jest.fn(() => Promise.resolve({})) },
     stockQuant: {
@@ -154,6 +165,40 @@ describe('SegmentStockService.transferOrderHoldings', () => {
     expect(tx.segmentReservationLog.create).toHaveBeenLastCalledWith({
       data: expect.objectContaining({ kind: SegmentReservationLogKind.RELEASE, qty: 15 }),
     });
+  });
+
+  // Rà soát 18/12 N1 (21/12/2026): ô DAP tồn 4, lệnh A (đổi xưởng) giữ 4, lệnh B giữ 4 -> A không được kéo 4 cây của B.
+  it('lệnh khác giữ cùng ô, tồn ô thấp hơn tổng giữ -> chỉ mang phần không thuộc lệnh khác, phần thiếu nhả', async () => {
+    const { ledger, run, tx } = makeEnv({
+      reserved: 4,
+      consumed: 0,
+      oldQty: 4,
+      othersReserved: 4,
+      othersConsumed: 0,
+    });
+    const out = await run();
+    expect(out).toEqual({ movedQty: 0, droppedQty: 4, reservationCount: 1 });
+    expect(ledger.postEntry).not.toHaveBeenCalled();
+    // Gồm cả phần giữ cho phương án tính trước (productionInvoiceId NULL) - Prisma `not` làm rơi NULL nên phải có nhánh riêng.
+    expect(tx.segmentReservation.aggregate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          OR: [{ productionInvoiceId: null }, { productionInvoiceId: { not: PI } }],
+        }) as unknown,
+      }),
+    );
+  });
+
+  it('lệnh khác giữ cùng ô, tồn đủ cho cả hai -> chuyển đủ', async () => {
+    const { run } = makeEnv({
+      reserved: 4,
+      consumed: 0,
+      oldQty: 9,
+      othersReserved: 6,
+      othersConsumed: 1,
+    });
+    const out = await run();
+    expect(out).toEqual({ movedQty: 4, droppedQty: 0, reservationCount: 1 });
   });
 
   it('kho cũ tồn ≤ 0: không ghi sổ, nhả hết phần giữ', async () => {
