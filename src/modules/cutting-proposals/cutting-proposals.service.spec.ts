@@ -5945,6 +5945,78 @@ describe('CuttingProposalsService', () => {
           await expect(service.assertReadyForApproval(70n, 50n)).resolves.toBeDefined();
           expect(prisma.stockQuant.findFirst).not.toHaveBeenCalled();
         });
+
+        // Rà soát 18/12 mục 3 (21/12/2026): cổng cây lẻ CÓ KHOÁ trong transaction ghi APPROVED.
+        describe('assertPreSolvedOddBarsInTx', () => {
+          const tx = () =>
+            prisma as unknown as Parameters<typeof service.assertPreSolvedOddBarsInTx>[0];
+
+          it('đủ cây lẻ, không lệnh nào đang chờ giữ -> qua, có khoá dòng tồn (FOR UPDATE)', async () => {
+            setup();
+            stockQty = 4;
+            await expect(
+              service.assertPreSolvedOddBarsInTx(tx(), 70n, 50n),
+            ).resolves.toBeUndefined();
+            const sqls = (prisma.$queryRaw.mock.calls as unknown as Array<[string[]]>).map((c) =>
+              c[0].join(''),
+            );
+            expect(sqls.some((q) => q.includes('stock_quant') && q.includes('FOR UPDATE'))).toBe(
+              true,
+            );
+          });
+
+          it('lệnh khác vừa được Sếp duyệt dùng chung cây lẻ (chưa giữ chỗ) -> 409 trước khi ghi APPROVED', async () => {
+            setup();
+            stockQty = 4;
+            prisma.cuttingProposal.findMany.mockResolvedValueOnce([
+              {
+                id: 71n,
+                productionInvoiceId: 51n,
+                lines: [{ ...line, id: 301n, totalBars: 2 }],
+              },
+            ]);
+            prisma.cuttingProposalPattern.findMany.mockImplementation(
+              ({ where }: { where: { lineId: { in: bigint[] } } }) =>
+                Promise.resolve(
+                  where.lineId.in.includes(301n)
+                    ? [{ lineId: 301n, stockLengthMm: 4000, barCount: 2 }]
+                    : [
+                        { lineId: 300n, stockLengthMm: 4000, barCount: 4 },
+                        { lineId: 300n, stockLengthMm: 6000, barCount: 6 },
+                      ],
+                ),
+            );
+            await expect(service.assertPreSolvedOddBarsInTx(tx(), 70n, 50n)).rejects.toThrow(
+              /SAT-200 cây lẻ 4000 mm: nháp dùng 4 cây.*còn 2 cây.*2 cây vừa được Sếp duyệt cho lệnh khác/,
+            );
+            // Chỉ tìm phương án KHÁC còn DRAFT có SKU Sếp đã duyệt.
+            expect(prisma.cuttingProposal.findMany).toHaveBeenCalledWith(
+              expect.objectContaining({
+                where: expect.objectContaining({ id: { not: 70n }, status: 'DRAFT' }) as unknown,
+              }),
+            );
+          });
+
+          it('kho đã bị giữ bớt -> 409', async () => {
+            setup();
+            stockQty = 4;
+            stockReservationsService.getAvailableQty.mockResolvedValueOnce(3);
+            await expect(service.assertPreSolvedOddBarsInTx(tx(), 70n, 50n)).rejects.toThrow(
+              ConflictException,
+            );
+          });
+
+          it('phương án chỉ dùng cây chiều dài mua -> không khoá, không chặn', async () => {
+            setup();
+            prisma.cuttingProposalPattern.findMany.mockResolvedValue([
+              { lineId: 300n, stockLengthMm: 6000, barCount: 10 },
+            ]);
+            await expect(
+              service.assertPreSolvedOddBarsInTx(tx(), 70n, 50n),
+            ).resolves.toBeUndefined();
+            expect(prisma.cuttingProposal.findMany).not.toHaveBeenCalled();
+          });
+        });
       });
 
       it('CHẶN khi vật tư của phương án chưa được gán Kho - trước khi ghi APPROVED', async () => {

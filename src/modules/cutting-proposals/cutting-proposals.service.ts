@@ -15,6 +15,7 @@ import { createHash } from 'crypto';
 import { AppConfig } from '../../config/configuration';
 import {
   BomRevisionStatus,
+  CuttingProposalLine,
   CuttingProposalStatus,
   Prisma,
   PurchaseProposalStatus,
@@ -2329,6 +2330,172 @@ export class CuttingProposalsService implements OnApplicationBootstrap {
     }
   }
 
+  /**
+   * Cây lẻ (chiều dài khác chiều dài mua) mà phương án tính trước dùng, gom theo (kho thật, vật tư, chiều dài). Kho = kho Phôi của
+   * xưởng làm lệnh (xưởng gia công ngoài -> xưởng cấp), cùng cách approve() giữ chỗ. Vật tư chưa có Kho thì bỏ qua (báo riêng).
+   */
+  private async preSolvedOddBarNeeds(
+    db: PrismaTx | PrismaServiceType,
+    proposal: { lines: CuttingProposalLine[] },
+    ownWorkshopId: bigint | null,
+  ): Promise<
+    Array<{
+      warehouseId: bigint;
+      warehouseCode: string;
+      materialId: bigint;
+      materialCode: string;
+      lengthMm: number;
+      bars: number;
+    }>
+  > {
+    const lines = proposal.lines.filter(
+      (l) => l.feasible && l.totalBars != null && l.totalBars > 0,
+    );
+    if (lines.length === 0) return [];
+    const resolver = new WorkshopWarehouseResolver(db);
+    const workshopId = await resolver.supplyWorkshopIdOf(ownWorkshopId);
+    const patterns = await db.cuttingProposalPattern.findMany({
+      where: { lineId: { in: lines.map((l) => l.id) } },
+      select: { lineId: true, stockLengthMm: true, barCount: true },
+    });
+    const materials = await db.material.findMany({
+      where: { id: { in: [...new Set(lines.map((l) => l.materialId))] } },
+      select: {
+        id: true,
+        code: true,
+        warehouse: { select: { id: true, code: true, kind: true, workshopId: true } },
+      },
+    });
+    const matById = new Map(materials.map((m) => [m.id, m]));
+    // (vật tư, chiều dài cây lẻ) -> số cây phương án dùng
+    const need = new Map<string, { materialId: bigint; lengthMm: number; bars: number }>();
+    for (const line of lines) {
+      const purchaseLengthMm = line.bestStockLengthMm ?? 0;
+      const byLen = barsByStockLength(
+        line,
+        patterns.filter((p) => p.lineId === line.id),
+      );
+      for (const [lengthMm, bars] of byLen) {
+        if (lengthMm === purchaseLengthMm || bars <= 0) continue;
+        const k = `${line.materialId}:${lengthMm}`;
+        const cur = need.get(k) ?? { materialId: line.materialId, lengthMm, bars: 0 };
+        cur.bars += bars;
+        need.set(k, cur);
+      }
+    }
+    const out: Array<{
+      warehouseId: bigint;
+      warehouseCode: string;
+      materialId: bigint;
+      materialCode: string;
+      lengthMm: number;
+      bars: number;
+    }> = [];
+    for (const n of need.values()) {
+      const m = matById.get(n.materialId);
+      if (!m?.warehouse) continue; // thiếu Kho: assertReadyForApproval / approve() báo riêng
+      const wh = await resolver.resolve(m.warehouse, workshopId ?? null);
+      out.push({
+        warehouseId: wh.id,
+        warehouseCode: wh.code,
+        materialId: n.materialId,
+        materialCode: m.code,
+        lengthMm: n.lengthMm,
+        bars: n.bars,
+      });
+    }
+    return out;
+  }
+
+  /**
+   * Rà soát 18/12 mục 3 (21/12/2026): cổng cây lẻ CÓ KHOÁ, gọi trong CÙNG transaction ghi "Sếp đã duyệt" SKU. Cổng sớm
+   * (assertPreSolvedStockStillAvailable) chỉ đọc: 2 lệnh dùng chung 1 cây lẻ được Sếp duyệt cùng lúc thì cả 2 qua, lệnh sau đã
+   * APPROVED + có lệnh SX rồi approve() mới 409 (phương án kẹt DRAFT, "Tạo lại" 409 mãi). Ở đây khoá đúng dòng tồn approve() khoá
+   * (stock_quant FOR UPDATE, chiều dài tăng dần) và trừ thêm cây lẻ của phương án tính trước KHÁC mà Sếp đã duyệt SKU nhưng
+   * approve() chưa giữ chỗ xong (còn DRAFT) - lượt sau thấy phần đó và bị chặn TRƯỚC khi ghi APPROVED.
+   */
+  async assertPreSolvedOddBarsInTx(
+    tx: PrismaTx,
+    cuttingProposalId: bigint,
+    invoiceId: bigint,
+  ): Promise<void> {
+    const proposal = await tx.cuttingProposal.findUnique({
+      where: { id: cuttingProposalId },
+      include: { lines: true },
+    });
+    if (!proposal) return;
+    const ownWorkshopId = await new WorkshopWarehouseResolver(tx).workshopIdOfPi(invoiceId);
+    const needs = await this.preSolvedOddBarNeeds(tx, proposal, ownWorkshopId);
+    if (needs.length === 0) return;
+    // Phương án tính trước khác: Sếp đã duyệt SKU nhưng còn DRAFT (approve() đang chạy hoặc lỗi chờ Admin) - cây lẻ của nó chưa giữ chỗ.
+    const inFlight = await tx.cuttingProposal.findMany({
+      where: {
+        id: { not: cuttingProposalId },
+        status: CuttingProposalStatus.DRAFT,
+        productionInvoiceId: { not: null },
+        items: {
+          some: { productionInvoiceItem: { prodApprovalStatus: ProdApprovalStatus.APPROVED } },
+        },
+      },
+      include: { lines: true },
+    });
+    const inFlightNeeds: Array<Awaited<ReturnType<typeof this.preSolvedOddBarNeeds>>> = [];
+    for (const other of inFlight) {
+      const otherWorkshopId = await new WorkshopWarehouseResolver(tx).workshopIdOfPi(
+        other.productionInvoiceId,
+      );
+      inFlightNeeds.push(await this.preSolvedOddBarNeeds(tx, other, otherWorkshopId));
+    }
+    const ordered = [...needs].sort((x, y) =>
+      x.warehouseId !== y.warehouseId
+        ? x.warehouseId < y.warehouseId
+          ? -1
+          : 1
+        : x.materialId !== y.materialId
+          ? x.materialId < y.materialId
+            ? -1
+            : 1
+          : x.lengthMm - y.lengthMm,
+    );
+    const shorts: string[] = [];
+    for (const n of ordered) {
+      const locked = await tx.$queryRaw<{ qty: Prisma.Decimal }[]>`
+        SELECT "qty" FROM "stock_quant"
+        WHERE "warehouseId" = ${n.warehouseId} AND "materialId" = ${n.materialId}
+          AND "stockLengthMm" = ${n.lengthMm} AND "spec" = ''
+        FOR UPDATE
+      `;
+      const onHand = Math.floor(locked[0]?.qty.toNumber() ?? 0);
+      const available = await this.stockReservationsService.getAvailableQty(
+        tx,
+        n.warehouseId,
+        n.materialId,
+        onHand,
+        n.lengthMm,
+      );
+      const pending = inFlightNeeds
+        .flat()
+        .filter(
+          (o) =>
+            o.warehouseId === n.warehouseId &&
+            o.materialId === n.materialId &&
+            o.lengthMm === n.lengthMm,
+        )
+        .reduce((t, o) => t + o.bars, 0);
+      const free = available - pending;
+      if (free < n.bars) {
+        shorts.push(
+          `${n.materialCode} cây lẻ ${n.lengthMm} mm: nháp dùng ${n.bars} cây, kho ${n.warehouseCode} còn ${Math.max(0, free)} cây chưa thuộc lệnh nào${pending > 0 ? ` (${pending} cây vừa được Sếp duyệt cho lệnh khác)` : ''}`,
+        );
+      }
+    }
+    if (shorts.length > 0) {
+      throw new ConflictException(
+        `Tồn kho đã thay đổi từ lúc tính cắt nháp - ${shorts.join('; ')}. Sếp từ chối lệnh này để QLSX tính lại nháp với tồn mới.`,
+      );
+    }
+  }
+
   private async preSolvedStockShortReason(
     cuttingProposalId: bigint,
     invoiceId: bigint,
@@ -2345,69 +2512,32 @@ export class CuttingProposalsService implements OnApplicationBootstrap {
       workshopIdOverride !== undefined
         ? workshopIdOverride
         : await resolver.workshopIdOfPi(invoiceId);
-    const workshopId = await resolver.supplyWorkshopIdOf(ownWorkshopId);
     const shorts: string[] = [];
 
     // 1. Cây lẻ.
-    const lines = proposal.lines.filter(
-      (l) => l.feasible && l.totalBars != null && l.totalBars > 0,
-    );
-    if (lines.length > 0) {
-      const patterns = await this.prisma.cuttingProposalPattern.findMany({
-        where: { lineId: { in: lines.map((l) => l.id) } },
-        select: { lineId: true, stockLengthMm: true, barCount: true },
-      });
-      const materials = await this.prisma.material.findMany({
-        where: { id: { in: [...new Set(lines.map((l) => l.materialId))] } },
-        select: {
-          id: true,
-          code: true,
-          warehouse: { select: { id: true, code: true, kind: true, workshopId: true } },
+    const needs = await this.preSolvedOddBarNeeds(this.prisma, proposal, ownWorkshopId);
+    for (const n of needs) {
+      const quant = await this.prisma.stockQuant.findFirst({
+        where: {
+          warehouseId: n.warehouseId,
+          materialId: n.materialId,
+          stockLengthMm: n.lengthMm,
+          spec: '',
         },
+        select: { qty: true },
       });
-      const matById = new Map(materials.map((m) => [m.id, m]));
-      // (vật tư, chiều dài cây lẻ) -> số cây phương án dùng
-      const need = new Map<string, { materialId: bigint; lengthMm: number; bars: number }>();
-      for (const line of lines) {
-        const purchaseLengthMm = line.bestStockLengthMm ?? 0;
-        const byLen = barsByStockLength(
-          line,
-          patterns.filter((p) => p.lineId === line.id),
+      const onHand = Math.floor(quant?.qty.toNumber() ?? 0);
+      const available = await this.stockReservationsService.getAvailableQty(
+        undefined,
+        n.warehouseId,
+        n.materialId,
+        onHand,
+        n.lengthMm,
+      );
+      if (available < n.bars) {
+        shorts.push(
+          `${n.materialCode} cây lẻ ${n.lengthMm} mm: nháp dùng ${n.bars} cây, kho ${n.warehouseCode} nay còn ${Math.max(0, available)} cây chưa bị giữ`,
         );
-        for (const [lengthMm, bars] of byLen) {
-          if (lengthMm === purchaseLengthMm || bars <= 0) continue;
-          const k = `${line.materialId}:${lengthMm}`;
-          const cur = need.get(k) ?? { materialId: line.materialId, lengthMm, bars: 0 };
-          cur.bars += bars;
-          need.set(k, cur);
-        }
-      }
-      for (const n of need.values()) {
-        const m = matById.get(n.materialId);
-        if (!m?.warehouse) continue; // thiếu Kho: assertReadyForApproval / approve() báo riêng
-        const wh = await resolver.resolve(m.warehouse, workshopId ?? null);
-        const quant = await this.prisma.stockQuant.findFirst({
-          where: {
-            warehouseId: wh.id,
-            materialId: n.materialId,
-            stockLengthMm: n.lengthMm,
-            spec: '',
-          },
-          select: { qty: true },
-        });
-        const onHand = Math.floor(quant?.qty.toNumber() ?? 0);
-        const available = await this.stockReservationsService.getAvailableQty(
-          undefined,
-          wh.id,
-          n.materialId,
-          onHand,
-          n.lengthMm,
-        );
-        if (available < n.bars) {
-          shorts.push(
-            `${m.code} cây lẻ ${n.lengthMm} mm: nháp dùng ${n.bars} cây, kho ${wh.code} nay còn ${Math.max(0, available)} cây chưa bị giữ`,
-          );
-        }
       }
     }
 

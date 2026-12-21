@@ -139,6 +139,7 @@ describe('ProductionInvoicesService', () => {
     findPreSolvedForInvoice: jest.Mock;
     assertReadyForApproval: jest.Mock;
     assertPreSolvedStockStillAvailable: jest.Mock;
+    assertPreSolvedOddBarsInTx: jest.Mock;
     releaseForInvoice: jest.Mock;
     approve: jest.Mock;
     registerInterruptedSolveFollowUp: jest.Mock;
@@ -370,6 +371,7 @@ describe('ProductionInvoicesService', () => {
         .fn()
         .mockResolvedValue({ revisionByItemId: new Map<bigint, bigint>() }),
       assertPreSolvedStockStillAvailable: jest.fn().mockResolvedValue(undefined),
+      assertPreSolvedOddBarsInTx: jest.fn().mockResolvedValue(undefined),
       releaseForInvoice: jest.fn().mockResolvedValue(undefined),
       approve: jest.fn().mockResolvedValue({ id: '1000' }),
     };
@@ -1578,6 +1580,42 @@ describe('ProductionInvoicesService', () => {
       );
     });
 
+    // Rà soát 18/12 mục 3 (21/12): cổng cây lẻ có khoá chạy trong cùng transaction ghi APPROVED.
+    it('approveItem: cổng cây lẻ có khoá chạy trước khi ghi APPROVED, cùng transaction', async () => {
+      prisma.productionInvoice.findUnique.mockResolvedValue(pi());
+      prisma.productionInvoiceItem.findUnique.mockResolvedValue(
+        piItem({ prodApprovalStatus: 'WAITING_BOSS' }),
+      );
+      prisma.productionInvoiceItem.count.mockResolvedValue(0);
+
+      await service.approveItem('7', '20', 'user-boss');
+
+      expect(cuttingProposalsService.assertPreSolvedOddBarsInTx).toHaveBeenCalledWith(
+        prisma,
+        1000n,
+        7n,
+      );
+      expect(
+        cuttingProposalsService.assertPreSolvedOddBarsInTx.mock.invocationCallOrder[0],
+      ).toBeLessThan(prisma.productionInvoiceItem.updateMany.mock.invocationCallOrder[0]);
+    });
+
+    it('approveItem: cây lẻ vừa bị lệnh khác duyệt lấy -> 409, không ghi APPROVED / không tạo PO', async () => {
+      prisma.productionInvoice.findUnique.mockResolvedValue(pi());
+      prisma.productionInvoiceItem.findUnique.mockResolvedValue(
+        piItem({ prodApprovalStatus: 'WAITING_BOSS' }),
+      );
+      cuttingProposalsService.assertPreSolvedOddBarsInTx.mockRejectedValue(
+        new ConflictException('SAT-001 cây lẻ 6200 mm: nháp dùng 1 cây, kho còn 0 cây'),
+      );
+
+      await expect(service.approveItem('7', '20', 'user-boss')).rejects.toThrow(ConflictException);
+
+      expect(prisma.productionInvoiceItem.updateMany).not.toHaveBeenCalled();
+      expect(productionOrdersService.createFromApproval).not.toHaveBeenCalled();
+      expect(cuttingProposalsService.approve).not.toHaveBeenCalled();
+    });
+
     it('approveItem: phương án lỗi thời -> 409 TRƯỚC khi ghi APPROVED/tạo PO', async () => {
       prisma.productionInvoice.findUnique.mockResolvedValue(pi());
       prisma.productionInvoiceItem.findUnique.mockResolvedValue(
@@ -1633,6 +1671,12 @@ describe('ProductionInvoicesService', () => {
       await service.approveBatch('50', 'user-boss');
 
       expect(cuttingProposalsService.assertReadyForApproval).toHaveBeenCalledWith(1000n, 50n);
+      // Rà soát 18/12 mục 3: cổng cây lẻ có khoá trong transaction ghi APPROVED cả cụm.
+      expect(cuttingProposalsService.assertPreSolvedOddBarsInTx).toHaveBeenCalledWith(
+        prisma,
+        1000n,
+        50n,
+      );
       expect(productionOrdersService.createFromApproval).toHaveBeenCalledWith(20n, 2n, 10, 555n);
       expect(productionOrdersService.createFromApproval).toHaveBeenCalledWith(21n, 3n, 10, 556n);
       expect(cuttingProposalsService.approve).toHaveBeenCalledTimes(1);

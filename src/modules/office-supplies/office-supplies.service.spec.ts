@@ -4,7 +4,8 @@ import {
   ForbiddenException,
   NotFoundException,
 } from '@nestjs/common';
-import { OfficeSupplyLedgerReason } from '../../generated/prisma/client';
+import { OfficeSupplyLedgerReason, Prisma } from '../../generated/prisma/client';
+import { IdempotencyKeyReusedException } from '../../common/utils/idempotency.util';
 import { PrismaServiceType } from '../../prisma/prisma.service';
 import { OfficeSuppliesService } from './office-supplies.service';
 
@@ -34,9 +35,11 @@ describe('OfficeSuppliesService', () => {
       create: jest.Mock;
       findMany: jest.Mock;
       count: jest.Mock;
+      findUnique: jest.Mock;
     };
     warehouse: { findUnique: jest.Mock };
     $transaction: jest.Mock;
+    $queryRaw: jest.Mock;
   };
 
   const warehousePsh = { id: 1n, code: 'phoi-son-han', name: 'Kho Phôi Sơn Hàn' };
@@ -72,8 +75,10 @@ describe('OfficeSuppliesService', () => {
         create: jest.fn().mockResolvedValue(undefined),
         findMany: jest.fn().mockResolvedValue([]),
         count: jest.fn().mockResolvedValue(0),
+        findUnique: jest.fn().mockResolvedValue(null),
       },
       warehouse: { findUnique: jest.fn().mockResolvedValue(warehousePsh) },
+      $queryRaw: jest.fn().mockResolvedValue([{ ok: true }]),
       // Mock $transaction chạy callback với chính `prisma` giả này làm `tx` - đủ để test logic
       // Nghiệp vụ trong adjustQuantity() mà không cần Prisma thật (khớp idiom MaterialsService.spec).
       $transaction: jest.fn((cb: (tx: unknown) => unknown) => cb(prisma)),
@@ -360,6 +365,140 @@ describe('OfficeSuppliesService', () => {
         ),
       ).rejects.toThrow(BadRequestException);
       expect(prisma.officeSupply.updateMany).not.toHaveBeenCalled();
+    });
+  });
+
+  // 21/12/2026 (rà soát 18/12 T2): nhập/xuất chống gửi trùng bằng Idempotency-Key.
+  describe('adjustQuantity - chống gửi trùng', () => {
+    const storedEntry = (over: Record<string, unknown> = {}) => ({
+      id: 9n,
+      officeSupplyId: 1n,
+      changeQty: new Prisma.Decimal(5),
+      quantityAfter: new Prisma.Decimal(15),
+      reason: OfficeSupplyLedgerReason.IMPORT,
+      createdByUserId: 'user-1',
+      idempotencyKey: 'k-1',
+      officeSupply: { ...existingSupply, quantity: 15 },
+      ...over,
+    });
+
+    it('khoá mới: try-lock trong transaction rồi lưu khoá trên bút toán', async () => {
+      prisma.officeSupply.findUnique.mockResolvedValue(existingSupply);
+      prisma.officeSupply.updateMany.mockResolvedValue({ count: 1 });
+      prisma.officeSupply.findUniqueOrThrow.mockResolvedValue({ ...existingSupply, quantity: 15 });
+
+      await service.adjustQuantity(
+        '1',
+        { changeQty: 5, reason: OfficeSupplyLedgerReason.IMPORT },
+        'user-1',
+        'phoi-son-han',
+        '  k-1  ',
+      );
+
+      expect(prisma.$queryRaw).toHaveBeenCalledTimes(1);
+      expect(prisma.officeSupplyLedgerEntry.findUnique).toHaveBeenCalledTimes(2);
+      expect(lastCallField(prisma.officeSupplyLedgerEntry.create, 'data')).toMatchObject({
+        changeQty: 5,
+        idempotencyKey: 'k-1',
+      });
+    });
+
+    it('gửi lại cùng khoá, cùng nội dung -> trả tồn hiện tại, không cộng lần 2', async () => {
+      prisma.officeSupplyLedgerEntry.findUnique.mockResolvedValue(storedEntry());
+
+      const result = await service.adjustQuantity(
+        '1',
+        { changeQty: 5, reason: OfficeSupplyLedgerReason.IMPORT },
+        'user-1',
+        'phoi-son-han',
+        'k-1',
+      );
+
+      expect(result.quantity).toBe(15);
+      expect(prisma.$transaction).not.toHaveBeenCalled();
+      expect(prisma.officeSupply.updateMany).not.toHaveBeenCalled();
+      expect(prisma.officeSupplyLedgerEntry.create).not.toHaveBeenCalled();
+    });
+
+    it('cùng khoá nhưng khác số -> 422, không đụng tồn', async () => {
+      prisma.officeSupplyLedgerEntry.findUnique.mockResolvedValue(storedEntry());
+
+      await expect(
+        service.adjustQuantity(
+          '1',
+          { changeQty: 6, reason: OfficeSupplyLedgerReason.IMPORT },
+          'user-1',
+          'phoi-son-han',
+          'k-1',
+        ),
+      ).rejects.toThrow(IdempotencyKeyReusedException);
+      expect(prisma.officeSupply.updateMany).not.toHaveBeenCalled();
+    });
+
+    it('cùng khoá nhưng khác người -> 422', async () => {
+      prisma.officeSupplyLedgerEntry.findUnique.mockResolvedValue(storedEntry());
+
+      await expect(
+        service.adjustQuantity(
+          '1',
+          { changeQty: 5, reason: OfficeSupplyLedgerReason.IMPORT },
+          'user-2',
+          'phoi-son-han',
+          'k-1',
+        ),
+      ).rejects.toThrow(IdempotencyKeyReusedException);
+    });
+
+    it('bản trùng ghi xong giữa lúc đọc nhanh và lấy khoá -> đọc lại trong transaction trả kết quả cũ', async () => {
+      prisma.officeSupply.findUnique.mockResolvedValue(existingSupply);
+      prisma.officeSupplyLedgerEntry.findUnique
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce(storedEntry());
+
+      const result = await service.adjustQuantity(
+        '1',
+        { changeQty: 5, reason: OfficeSupplyLedgerReason.IMPORT },
+        'user-1',
+        'phoi-son-han',
+        'k-1',
+      );
+
+      expect(result.quantity).toBe(15);
+      expect(prisma.officeSupply.updateMany).not.toHaveBeenCalled();
+      expect(prisma.officeSupplyLedgerEntry.create).not.toHaveBeenCalled();
+    });
+
+    it('gửi lại cùng khoá từ kho khác -> 403', async () => {
+      prisma.officeSupplyLedgerEntry.findUnique.mockResolvedValue(storedEntry());
+
+      await expect(
+        service.adjustQuantity(
+          '1',
+          { changeQty: 5, reason: OfficeSupplyLedgerReason.IMPORT },
+          'user-1',
+          'thanh-pham',
+          'k-1',
+        ),
+      ).rejects.toThrow(ForbiddenException);
+    });
+
+    it('không gửi khoá -> chạy như cũ, không try-lock', async () => {
+      prisma.officeSupply.findUnique.mockResolvedValue(existingSupply);
+      prisma.officeSupply.updateMany.mockResolvedValue({ count: 1 });
+      prisma.officeSupply.findUniqueOrThrow.mockResolvedValue({ ...existingSupply, quantity: 15 });
+
+      await service.adjustQuantity(
+        '1',
+        { changeQty: 5, reason: OfficeSupplyLedgerReason.IMPORT },
+        'user-1',
+        'phoi-son-han',
+      );
+
+      expect(prisma.$queryRaw).not.toHaveBeenCalled();
+      expect(prisma.officeSupplyLedgerEntry.findUnique).not.toHaveBeenCalled();
+      expect(lastCallField(prisma.officeSupplyLedgerEntry.create, 'data')).toMatchObject({
+        idempotencyKey: undefined,
+      });
     });
   });
 
