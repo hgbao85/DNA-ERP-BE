@@ -3,6 +3,7 @@ import {
   Controller,
   Delete,
   Get,
+  Headers,
   HttpCode,
   HttpStatus,
   Param,
@@ -84,8 +85,16 @@ export class OfficeSuppliesController {
     @Body() dto: AdjustOfficeSupplyQuantityDto,
     @CurrentUser('id') userId: string,
     @CurrentUser('warehouseScope') warehouseScope: string | null,
+    // 21/12/2026: chống gửi trùng (không bắt buộc - client cũ không gửi vẫn chạy như trước).
+    @Headers('Idempotency-Key') idempotencyKey: string | undefined,
   ) {
-    return this.officeSuppliesService.adjustQuantity(id, dto, userId, warehouseScope);
+    return this.officeSuppliesService.adjustQuantity(
+      id,
+      dto,
+      userId,
+      warehouseScope,
+      idempotencyKey,
+    );
   }
 
   @Delete(':id')

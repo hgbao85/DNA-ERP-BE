@@ -773,6 +773,9 @@ model OfficeSupplyLedgerEntry {
   createdByUserId String?
   createdByUser   User?                    @relation(fields: [createdByUserId], references: [id])
   createdAt       DateTime                 @default(now())
+  /// Chống gửi trùng (21/12/2026): client gửi lại cùng khoá (mạng chập chờn, bấm 2 lần) -> trả kết quả cũ, không cộng/trừ
+  /// lần 2. Cùng quy ước Idempotency-Key 20/11 (common/utils/idempotency.util.ts). NULL cho bút toán cũ / client không gửi khoá.
+  idempotencyKey  String?                  @unique
 
   @@index([officeSupplyId, createdAt])
   @@map("office_supply_ledger_entries")

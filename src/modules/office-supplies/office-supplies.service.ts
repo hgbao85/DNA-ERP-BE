@@ -11,6 +11,11 @@ import { Paginated } from '../../common/dto/paginated-response.dto';
 import { PaginationQueryDto } from '../../common/dto/pagination-query.dto';
 import { parseBigIntId } from '../../common/utils/parse-bigint-id.util';
 import { paginate } from '../../common/utils/paginate.util';
+import {
+  assertSameIdempotentRequest,
+  lockIdempotencyKey,
+  normalizeIdempotencyKey,
+} from '../../common/utils/idempotency.util';
 import { sortOrderBy } from '../../common/utils/sort-order-by.util';
 import { PRISMA_SERVICE, PrismaServiceType } from '../../prisma/prisma.service';
 import { AdjustOfficeSupplyQuantityDto } from './dto/adjust-office-supply-quantity.dto';
@@ -231,8 +236,18 @@ export class OfficeSuppliesService {
     dto: AdjustOfficeSupplyQuantityDto,
     userId: string | null,
     warehouseScope: string | null,
+    idempotencyKeyRaw?: string,
   ): Promise<OfficeSupplyResponseDto> {
     const bigId = parseBigIntId(id);
+    // 21/12/2026 (rà soát 18/12 T2): mạng chập chờn tự gửi lại / bấm 2 lần thì nhập bị cộng 2 lần. Cùng khoá -> trả tồn
+    // hiện tại, không ghi bút toán thứ 2 (quy ước common/utils/idempotency.util.ts).
+    const idempotencyKey = normalizeIdempotencyKey(idempotencyKeyRaw, false);
+    const fingerprint = {
+      officeSupplyId: bigId,
+      changeQty: dto.changeQty,
+      reason: dto.reason,
+      createdByUserId: userId ?? null,
+    };
     if (!dto.changeQty) {
       throw new BadRequestException('changeQty không được bằng 0');
     }
@@ -243,10 +258,24 @@ export class OfficeSuppliesService {
     if (dto.reason === OfficeSupplyLedgerReason.EXPORT && dto.changeQty >= 0) {
       throw new BadRequestException('Xuất kho: số lượng phải ghi số âm');
     }
+    if (idempotencyKey) {
+      // Đọc nhanh ngoài transaction (lần gửi lại thường tới sau khi lần đầu đã xong). Kể cả vật tư đã bị xoá sau đó.
+      const replay = await this.replayAdjust(this.prisma, idempotencyKey, fingerprint);
+      if (replay) {
+        this.assertWarehouseScope(warehouseScope, replay.warehouseCode);
+        return replay.dto;
+      }
+    }
     const existing = await this.findOneOrThrow(id);
     this.assertWarehouseScope(warehouseScope, existing.warehouse.code);
 
     return this.prisma.$transaction(async (tx) => {
+      if (idempotencyKey) {
+        // Câu ĐẦU transaction: try-lock (bản trùng đang chạy -> 409) rồi đọc lại theo khoá.
+        await lockIdempotencyKey(tx, 'office_supply_ledger', idempotencyKey);
+        const replay = await this.replayAdjust(tx, idempotencyKey, fingerprint);
+        if (replay) return replay.dto;
+      }
       const where: Prisma.OfficeSupplyWhereInput = {
         id: bigId,
         deletedAt: null,
@@ -274,11 +303,46 @@ export class OfficeSuppliesService {
           reason: dto.reason,
           note: dto.note,
           createdByUserId: userId ?? undefined,
+          idempotencyKey,
         },
       });
 
       return this.toResponseDto(supply);
     });
+  }
+
+  /**
+   * Gửi lại cùng khoá: khác vân tay (khác vật tư / số / loại / người) -> 422; giống -> trả tồn HIỆN TẠI của vật tư, không ghi
+   * gì thêm. null = khoá chưa dùng.
+   */
+  private async replayAdjust(
+    db: Pick<PrismaServiceType, 'officeSupplyLedgerEntry'>,
+    key: string,
+    incoming: {
+      officeSupplyId: bigint;
+      changeQty: number;
+      reason: OfficeSupplyLedgerReason;
+      createdByUserId: string | null;
+    },
+  ): Promise<{ dto: OfficeSupplyResponseDto; warehouseCode: string } | null> {
+    const row = await db.officeSupplyLedgerEntry.findUnique({
+      where: { idempotencyKey: key },
+      include: { officeSupply: { include: OFFICE_SUPPLY_INCLUDE } },
+    });
+    if (!row) return null;
+    assertSameIdempotentRequest(
+      {
+        officeSupplyId: row.officeSupplyId,
+        changeQty: row.changeQty,
+        reason: row.reason,
+        createdByUserId: row.createdByUserId,
+      },
+      incoming,
+    );
+    return {
+      dto: this.toResponseDto(row.officeSupply),
+      warehouseCode: row.officeSupply.warehouse.code,
+    };
   }
 
   async listLedger(
