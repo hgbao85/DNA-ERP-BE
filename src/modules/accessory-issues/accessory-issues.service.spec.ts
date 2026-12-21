@@ -340,6 +340,14 @@ describe('AccessoryIssuesService', () => {
         ConflictException,
       );
     });
+
+    it('N3 (21/12/2026): trừ phần cùng (kho, vật tư) đã có ở dòng trên của phiếu', async () => {
+      physicalStockQty = 5;
+      await expect(service.assertStockForSlip(tx(), prepared(30n, 2), 3)).resolves.toBeUndefined();
+      await expect(service.assertStockForSlip(tx(), prepared(30n, 3), 3)).rejects.toThrow(
+        'đã có 3 ở dòng trên của phiếu này',
+      );
+    });
   });
 
   describe('getBulkPlan', () => {

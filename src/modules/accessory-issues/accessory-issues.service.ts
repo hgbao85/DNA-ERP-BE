@@ -144,7 +144,12 @@ export class AccessoryIssuesService {
   }
 
   /** Tồn khả dụng lúc LẬP phiếu (RPK.2) - cùng cách tính createInTx() nhưng không khoá. */
-  async assertStockForSlip(tx: PrismaTx, p: PreparedAccessoryIssue): Promise<void> {
+  /** `earlierOnSlip`: số cùng (kho, vật tư) đã nằm ở dòng trên của chính phiếu đang lập (rà soát 18/12 N3, 21/12/2026). */
+  async assertStockForSlip(
+    tx: PrismaTx,
+    p: PreparedAccessoryIssue,
+    earlierOnSlip = 0,
+  ): Promise<void> {
     const onHand = await this.readOnHand(tx, p.sourceWarehouse.id, p.materialBigId, false);
     const availableQty = await this.stockReservationsService.getAvailableQty(
       tx,
@@ -154,9 +159,10 @@ export class AccessoryIssuesService {
       undefined,
       await this.piIdOf(tx, p.order),
     );
-    if (p.issuedQty > availableQty) {
+    const left = round4(availableQty - earlierOnSlip);
+    if (p.issuedQty > left) {
       throw new ConflictException(
-        `Tồn kho khả dụng (${availableQty}) không đủ xuất ${p.issuedQty} cho vật tư ${await this.materialLabel(tx, p.materialBigId)} - kiểm tra lại tồn kho thực tế trước khi lập phiếu`,
+        `Tồn kho khả dụng (${availableQty}${earlierOnSlip > 0 ? `, đã có ${earlierOnSlip} ở dòng trên của phiếu này` : ''}) không đủ xuất ${p.issuedQty} cho vật tư ${await this.materialLabel(tx, p.materialBigId)} - kiểm tra lại tồn kho thực tế trước khi lập phiếu`,
       );
     }
   }

@@ -218,7 +218,12 @@ export class PackagingIssuesService {
    * Tồn khả dụng lúc LẬP phiếu XK (13/11/2026, quy tắc RPK.2 "kiểm tồn cả lúc lập và lúc xác nhận"): trước đây chỉ kiểm lúc xác
    * nhận nên phiếu vẫn lập được khi kho = 0. Cùng cách tính với createInTx() (tồn trừ giữ chỗ của PI khác) nhưng không khoá.
    */
-  async assertStockForSlip(tx: PrismaTx, p: PreparedPackagingIssue): Promise<void> {
+  async assertStockForSlip(
+    tx: PrismaTx,
+    p: PreparedPackagingIssue,
+    /** Số cùng (kho, vật tư) đã nằm ở dòng trên của chính phiếu đang lập (rà soát 18/12 N3, 21/12/2026). */
+    earlierOnSlip = 0,
+  ): Promise<void> {
     // K1 16/11: chỉ đọc ô độ dài 0 / quy cách rỗng - cùng ô ghi sổ, xem createInTx().
     const [stockRow] = await tx.$queryRaw<{ qty: Prisma.Decimal }[]>`
       SELECT "qty" FROM "stock_quant"
@@ -238,9 +243,10 @@ export class PackagingIssuesService {
       undefined,
       piItem.productionInvoiceId!,
     );
-    if (p.dto.issuedQty > availableQty) {
+    const left = round4(availableQty - earlierOnSlip);
+    if (p.dto.issuedQty > left) {
       throw new ConflictException(
-        `Tồn kho khả dụng (${availableQty}) không đủ xuất ${p.dto.issuedQty} cho vật tư ${await this.materialLabel(tx, p.materialBigId)} - kiểm tra lại tồn kho thực tế trước khi lập phiếu`,
+        `Tồn kho khả dụng (${availableQty}${earlierOnSlip > 0 ? `, đã có ${earlierOnSlip} ở dòng trên của phiếu này` : ''}) không đủ xuất ${p.dto.issuedQty} cho vật tư ${await this.materialLabel(tx, p.materialBigId)} - kiểm tra lại tồn kho thực tế trước khi lập phiếu`,
       );
     }
   }
