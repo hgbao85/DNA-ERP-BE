@@ -3338,6 +3338,7 @@ describe('ProductionInvoicesService', () => {
       prisma.productionInvoiceItem.findUnique.mockResolvedValue(
         piItem({ lsxCode: null, ...itemOverrides }),
       );
+      prisma.productionInvoiceItem.findMany.mockResolvedValue([]);
     };
 
     it('chuẩn hoá "my 313" -> "MY-313", ghi audit + realtime và trả dòng đọc lại từ DB', async () => {
@@ -3408,12 +3409,15 @@ describe('ProductionInvoicesService', () => {
 
     it('trùng số ở dòng của lệnh khác -> 409 nêu mã hiển thị của lệnh đó + SKU', async () => {
       setup();
-      prisma.productionInvoiceItem.findFirst.mockResolvedValue({
-        id: 30n,
-        productionInvoiceId: 9n,
-        lsxCode: 'MY-313',
-        mfgProduct: { factoryCode: 'GHE-9' },
-      });
+      prisma.productionInvoiceItem.findMany.mockResolvedValueOnce([
+        {
+          id: 30n,
+          productionInvoiceId: 9n,
+          lsxCode: 'MY-313',
+          cancelledAt: null,
+          mfgProduct: { factoryCode: 'GHE-9' },
+        },
+      ]);
       prisma.productionInvoice.findMany.mockResolvedValue([{ id: 9n, code: 'PI-9' }]);
       prisma.productionInvoiceItem.findMany.mockResolvedValue([
         { productionInvoiceId: 9n, lsxCode: 'MY-313' },
@@ -3428,25 +3432,67 @@ describe('ProductionInvoicesService', () => {
 
     it('trùng với SKU chưa gom vào lệnh -> câu "SKU chưa gom vào lệnh"', async () => {
       setup();
-      prisma.productionInvoiceItem.findFirst.mockResolvedValue({
-        id: 30n,
-        productionInvoiceId: null,
-        mfgProduct: { factoryCode: 'GHE-9' },
-      });
+      prisma.productionInvoiceItem.findMany.mockResolvedValueOnce([
+        {
+          id: 30n,
+          productionInvoiceId: null,
+          cancelledAt: null,
+          mfgProduct: { factoryCode: 'GHE-9' },
+        },
+      ]);
       await expect(service.updateItemLsx('7', '20', 'MY-313', khsx)).rejects.toThrow(
         'Số LSX MY-313 đang dùng ở lệnh SKU chưa gom vào lệnh (SKU GHE-9)',
       );
     });
 
+    // Quản lý chốt 21/12/2026 (câu 1): làm lại SKU đã huỷ thì giữ số LSX cũ.
+    it('số chỉ còn ở dòng ĐÃ HUỶ của chính dòng đơn này -> dòng làm lại dùng lại được', async () => {
+      setup({ salesOrderItemId: 55n });
+      prisma.productionInvoiceItem.findMany.mockResolvedValueOnce([
+        {
+          id: 30n,
+          productionInvoiceId: 9n,
+          salesOrderItemId: 55n,
+          cancelledAt: new Date(),
+          mfgProduct: { factoryCode: 'GHE-1' },
+        },
+      ]);
+      await service.updateItemLsx('7', '20', 'MY-313', khsx);
+      expect(prisma.productionInvoiceItem.update).toHaveBeenCalledWith({
+        where: { id: 20n },
+        data: { lsxCode: 'MY-313' },
+      });
+    });
+
+    it('số của dòng đã huỷ thuộc đơn KHÁC -> 409, không cho dùng', async () => {
+      setup({ salesOrderItemId: 56n });
+      prisma.productionInvoiceItem.findMany.mockResolvedValueOnce([
+        {
+          id: 30n,
+          productionInvoiceId: 9n,
+          salesOrderItemId: 55n,
+          cancelledAt: new Date(),
+          mfgProduct: { factoryCode: 'GHE-9' },
+        },
+      ]);
+      await expect(service.updateItemLsx('7', '20', 'MY-313', khsx)).rejects.toThrow(
+        'đã dùng ở SKU GHE-9 (đã huỷ)',
+      );
+      expect(prisma.productionInvoiceItem.update).not.toHaveBeenCalled();
+    });
+
     it('P2002 lúc update (2 người cùng lúc) -> 409 cùng câu', async () => {
       setup();
-      prisma.productionInvoiceItem.findFirst
-        .mockResolvedValueOnce(null) // kiểm trước: chưa ai giữ
-        .mockResolvedValueOnce({
-          id: 31n,
-          productionInvoiceId: null,
-          mfgProduct: { factoryCode: 'GHE-9' },
-        }); // sau khi unique index chặn: đã có người giữ
+      prisma.productionInvoiceItem.findMany
+        .mockResolvedValueOnce([]) // kiểm trước: chưa ai giữ
+        .mockResolvedValueOnce([
+          {
+            id: 31n,
+            productionInvoiceId: null,
+            cancelledAt: null,
+            mfgProduct: { factoryCode: 'GHE-9' },
+          },
+        ]); // sau khi unique index chặn: đã có người giữ
       prisma.productionInvoiceItem.update.mockRejectedValue(
         new Prisma.PrismaClientKnownRequestError('Unique constraint failed', {
           code: 'P2002',
@@ -5568,6 +5614,21 @@ describe('ProductionInvoicesService', () => {
         expect(prisma.$executeRaw.mock.invocationCallOrder[0]).toBeLessThan(
           prisma.packagingRecord.aggregate.mock.invocationCallOrder[0],
         );
+        expect(prisma.packagingRecord.create).not.toHaveBeenCalled();
+      });
+
+      it('Phiếu chuyển kho thành phẩm 22/12: hàng đang chuyển tới giữ chỗ - đóng thêm vượt phần còn lại thì 400', async () => {
+        prisma.productionInvoice.findUnique.mockResolvedValue(pi());
+        prisma.productionInvoiceItem.findUnique.mockResolvedValue(piItem());
+        prisma.productionOrder.findUnique.mockResolvedValue(productionOrder);
+        prisma.packagingRecord.aggregate.mockResolvedValue({
+          _sum: { boxesPacked: productionOrder.quantity - 3 },
+        });
+        prisma.cancelledGoodsTransfer.aggregate.mockResolvedValue({ _sum: { qty: 2 } });
+
+        await expect(
+          service.recordPackaging('7', '20', { boxesPacked: 2 }, 'user-kho', ADMIN_ACTOR),
+        ).rejects.toThrow('chỉ đóng thêm được 1 bộ');
         expect(prisma.packagingRecord.create).not.toHaveBeenCalled();
       });
 

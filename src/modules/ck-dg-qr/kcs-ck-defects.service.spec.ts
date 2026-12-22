@@ -113,6 +113,28 @@ describe('KcsCkDefectsService', () => {
     expect(prisma.transferCheckKcsDefect.create).not.toHaveBeenCalled();
   });
 
+  // Quản lý chốt 21/12/2026 (câu 2): ghi nhiều lần vẫn được, vượt số đang chờ thì phải xác nhận.
+  it('tổng lỗi đã ghi + lần này vượt số chờ nhập đạt -> 409 đòi xác nhận; có confirmOver thì ghi', async () => {
+    pis.listTransferCheckPiecesBatch.mockResolvedValue({ '70': [piece({ kcsDefectQty: 3 })] });
+    await expect(service.record(dto(), 'u')).rejects.toThrow(
+      'đã ghi 3 lỗi, thêm 2 là 5, nhiều hơn 4 mảnh đang chờ nhập đạt',
+    );
+    await expect(service.record(dto(), 'u')).rejects.toBeInstanceOf(ConflictException);
+    expect(prisma.transferCheckKcsDefect.create).not.toHaveBeenCalled();
+    await service.record(dto({ confirmOver: true }), 'u');
+    expect(prisma.transferCheckKcsDefect.create).toHaveBeenCalledTimes(1);
+    // Xác nhận không vượt được trần của MỘT lần ghi.
+    await expect(
+      service.record(dto({ frameQty: 5, weaveQty: 0, confirmOver: true }), 'u'),
+    ).rejects.toThrow(/chỉ còn 4 mảnh/);
+  });
+
+  it('tổng lỗi đúng bằng số chờ nhập đạt -> ghi thẳng, không hỏi', async () => {
+    pis.listTransferCheckPiecesBatch.mockResolvedValue({ '70': [piece({ kcsDefectQty: 2 })] });
+    await service.record(dto(), 'u');
+    expect(prisma.transferCheckKcsDefect.create).toHaveBeenCalledTimes(1);
+  });
+
   it('mảnh không đan: ghi lỗi đan -> 400; chỉ lỗi khung thì ghi frameQty = qty', async () => {
     prisma.bomPiece.findUnique.mockResolvedValue({ isWoven: false, piece: { name: 'Pat' } });
     await expect(service.record(dto(), 'u')).rejects.toThrow(BadRequestException);

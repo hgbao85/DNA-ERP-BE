@@ -305,6 +305,7 @@ export class ProductionBatchesService {
     // Gói 2 (Q5): xưởng bật thống kê nhập thì "Ghi nhận" cũ (không ghi sổ người làm) bị chặn - dùng "Lưu đợt". Đặt SAU đoạn trả lại kết
     // quả cũ của cùng khoá (Q12).
     await this.assertNotStatsWorkshop(order.productionInvoiceItemId, dto.stage);
+    await this.assertHanNotOutsourced(order.productionInvoiceItemId, dto.stage);
     await assertItemPiHasActiveFloor(this.prisma, order.productionInvoiceItemId, 'báo sản lượng');
     const pieceBigId = parseBigIntId(dto.pieceId);
     await this.assertPieceInBom(order.bomRevisionId, pieceBigId, dto.stage);
@@ -356,6 +357,23 @@ export class ProductionBatchesService {
     });
     if (item?.productionInvoiceId == null) return null;
     return queueWorkshopIdOfPi(this.prisma, stage, item.productionInvoiceId);
+  }
+
+  /**
+   * Quản lý chốt 21/12/2026 (câu 5): khung của lệnh xưởng gia công ngoài (Phú Tài) do xưởng đó nhập (OutsourceBatchesService) - tổ
+   * Hàn trong nhà không báo Hàn cho lệnh này.
+   */
+  private async assertHanNotOutsourced(itemId: bigint, stage: MfgStage): Promise<void> {
+    if (stage !== MfgStage.HAN) return;
+    const item = await this.prisma.productionInvoiceItem.findUnique({
+      where: { id: itemId },
+      select: { workshop: { select: { isOutsourced: true, name: true } } },
+    });
+    if (item?.workshop?.isOutsourced) {
+      throw new BadRequestException(
+        `Lệnh này làm ở ${workshopLabel(item.workshop.name)} (gia công ngoài) - khung do xưởng đó nhập khi giao về, tổ Hàn không báo`,
+      );
+    }
   }
 
   /** Gói 2 (Q5): chặn "Ghi nhận" cũ ở xưởng bật thống kê nhập. */
@@ -415,6 +433,7 @@ export class ProductionBatchesService {
     const replay = await this.replayRecordedBatch(this.prisma, idempotencyKey, expected);
     if (replay) return replay;
     const order = await this.findOrderOrThrow(productionOrderId);
+    await this.assertHanNotOutsourced(order.productionInvoiceItemId, dto.stage);
     await assertItemPiHasActiveFloor(
       this.prisma,
       order.productionInvoiceItemId,

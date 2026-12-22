@@ -45,6 +45,7 @@ describe('SkusService', () => {
     forkForAdminOverride: jest.Mock;
     activateForAdminOverride: jest.Mock;
     discardReopenDraft: jest.Mock;
+    restoreBranchFromActive: jest.Mock;
   };
   let cloudinaryService: { deleteByUrl: jest.Mock };
   let notificationsService: { emit: jest.Mock; resolve: jest.Mock };
@@ -250,6 +251,7 @@ describe('SkusService', () => {
       forkForAdminOverride: jest.fn().mockResolvedValue(11n),
       activateForAdminOverride: jest.fn(),
       discardReopenDraft: jest.fn(),
+      restoreBranchFromActive: jest.fn().mockResolvedValue({ draftId: 11n, activeId: 10n }),
     };
     cloudinaryService = { deleteByUrl: jest.fn().mockResolvedValue(undefined) };
     notificationsService = {
@@ -3293,7 +3295,7 @@ describe('SkusService', () => {
       );
       prisma.planForm.findUniqueOrThrow.mockResolvedValue(planForm({ status: 'APPROVED' }));
 
-      await service.cancelReopen('5', 'user-spec');
+      await service.cancelReopen('5', 'user-spec', ['ADMIN']);
 
       expect(prisma.planForm.updateMany).toHaveBeenCalledWith({
         where: { id: 5n, status: 'IN_PROGRESS' },
@@ -3319,9 +3321,13 @@ describe('SkusService', () => {
       prisma.planForm.findUnique.mockResolvedValue(
         planForm({ status: 'APPROVED', ...approvedBoth }),
       );
-      await expect(service.cancelReopen('5', 'user-spec')).rejects.toThrow(ConflictException);
+      await expect(service.cancelReopen('5', 'user-spec', ['ADMIN'])).rejects.toThrow(
+        ConflictException,
+      );
       prisma.planForm.findUnique.mockResolvedValue(planForm({ status: 'IN_PROGRESS' }));
-      await expect(service.cancelReopen('5', 'user-spec')).rejects.toThrow(ConflictException);
+      await expect(service.cancelReopen('5', 'user-spec', ['ADMIN'])).rejects.toThrow(
+        ConflictException,
+      );
       expect(bomRevisionsService.discardReopenDraft).not.toHaveBeenCalled();
     });
 
@@ -3513,7 +3519,7 @@ describe('SkusService', () => {
           detailReviews: [{ group: 'DAY_SON', status: 'REJECTED' }],
         });
 
-        await service.cancelReopen('5', 'user-spec');
+        await service.cancelReopen('5', 'user-spec', ['ADMIN']);
 
         expect(notificationsService.emit).toHaveBeenCalledWith('SKU_REOPEN_CANCELLED', {
           entityId: '5',
@@ -3532,9 +3538,117 @@ describe('SkusService', () => {
           detailReviews: [{ group: 'DAY_SON', status: 'APPROVED' }],
         });
 
-        await service.cancelReopen('5', 'user-spec');
+        await service.cancelReopen('5', 'user-spec', ['ADMIN']);
 
         expect(notificationsService.emit).not.toHaveBeenCalled();
+      });
+
+      // Quản lý chốt 21/12/2026 (câu 7): mỗi người chỉ huỷ được bản sửa của phần mình.
+      it('2 nhánh cùng đang sửa, định mức sắt huỷ -> chỉ nhánh mảnh về như đang dùng, chi tiết giữ nguyên', async () => {
+        mockReopened('IN_PROGRESS', {
+          manhReviews: [{ group: 'SAT', status: null }],
+          detailReviews: [{ group: 'DAY_SON', status: 'REJECTED' }],
+        });
+        prisma.planForm.findUniqueOrThrow.mockResolvedValue(
+          planForm({ status: 'IN_PROGRESS', manhForwardedAt: t0, detailForwardedAt: null }),
+        );
+
+        await service.cancelReopen('5', 'user-spec', ['SPEC_STEEL_STAFF']);
+
+        expect(bomRevisionsService.restoreBranchFromActive).toHaveBeenCalledWith(
+          prisma,
+          5n,
+          2n,
+          'manh',
+        );
+        expect(bomRevisionsService.discardReopenDraft).not.toHaveBeenCalled();
+        expect(prisma.planFormManhReview.updateMany).toHaveBeenCalledTimes(1);
+        expect(prisma.planFormDetailReview.updateMany).not.toHaveBeenCalled();
+        expect(prisma.planForm.update).not.toHaveBeenCalled();
+        expect(notificationsService.emit).toHaveBeenCalledWith('SKU_REOPEN_CANCELLED', {
+          entityId: '5',
+          actorId: 'user-spec',
+          params: expect.objectContaining({
+            trackLabel: 'Định mức mảnh',
+            otherTrackLabel: 'Định mức chi tiết',
+            skipBoss: true,
+          }) as unknown,
+        });
+      });
+
+      it('nhánh kia đã được KHSX xác nhận xong -> đủ 2 nhánh, gửi Sếp luôn (không kẹt đang làm)', async () => {
+        mockReopened('IN_PROGRESS', {
+          manhReviews: [{ group: 'SAT', status: 'REJECTED' }],
+          detailReviews: [{ group: 'DAY_SON', status: 'APPROVED' }],
+          detailForwardedAt: t0,
+        });
+        prisma.bomAccessoryItem.findMany = forRevs([
+          accessory(1n, ACTIVE, 1),
+          accessory(2n, DRAFT, 2),
+        ]);
+        prisma.planForm.findUniqueOrThrow.mockResolvedValue(
+          planForm({ status: 'IN_PROGRESS', manhForwardedAt: t0, detailForwardedAt: t0 }),
+        );
+        prisma.planForm.update.mockResolvedValue(planForm({ status: 'WAITING_BOSS_APPROVAL' }));
+
+        await service.cancelReopen('5', 'user-spec', ['SPEC_STEEL_STAFF']);
+
+        expect(prisma.planForm.update).toHaveBeenCalledWith(
+          expect.objectContaining({ data: { status: 'WAITING_BOSS_APPROVAL' } }),
+        );
+        expect(notificationsService.emit).toHaveBeenCalledWith(
+          'SKU_SENT_TO_BOSS',
+          expect.objectContaining({ actorId: 'user-spec' }),
+        );
+      });
+
+      it('chỉ phần chi tiết có bản sửa: định mức sắt huỷ -> 409; định mức chi tiết huỷ -> bỏ cả bản nháp', async () => {
+        mockReopened('WAITING_BOSS_APPROVAL', {
+          manhReviews: [{ group: 'SAT', status: 'APPROVED' }],
+          detailReviews: [{ group: 'DAY_SON', status: 'APPROVED' }],
+        });
+        prisma.bomAccessoryItem.findMany = forRevs([
+          accessory(1n, ACTIVE, 1),
+          accessory(2n, DRAFT, 2),
+        ]);
+
+        await expect(service.cancelReopen('5', 'u', ['SPEC_STEEL_STAFF'])).rejects.toThrow(
+          'Định mức mảnh của SKU SKU-01 không có bản sửa để huỷ',
+        );
+        expect(bomRevisionsService.discardReopenDraft).not.toHaveBeenCalled();
+
+        await service.cancelReopen('5', 'u', ['SPEC_ACCESSORY_PACKAGING_STAFF']);
+        expect(bomRevisionsService.discardReopenDraft).toHaveBeenCalledTimes(1);
+        expect(bomRevisionsService.restoreBranchFromActive).not.toHaveBeenCalled();
+      });
+
+      it('chỉ đổi danh sách màu dây (không đổi dòng nào) vẫn tính là phần mảnh có bản sửa', async () => {
+        mockReopened('WAITING_BOSS_APPROVAL', {
+          manhReviews: [{ group: 'SAT', status: 'APPROVED' }],
+          detailReviews: [{ group: 'DAY_SON', status: 'APPROVED' }],
+        });
+        const wire = (rev: bigint, materialId: bigint) => ({
+          bomRevisionId: rev,
+          kind: 'WIRE',
+          materialId,
+          material: {
+            id: materialId,
+            code: `DAY-${materialId}`,
+            name: 'Dây',
+            spec: null,
+            unit: 'Kg',
+          },
+        });
+        prisma.bomOption.findMany.mockResolvedValue([
+          wire(ACTIVE, 1n),
+          wire(DRAFT, 1n),
+          wire(DRAFT, 2n),
+        ]);
+        await expect(
+          service.cancelReopen('5', 'u', ['SPEC_ACCESSORY_PACKAGING_STAFF']),
+        ).rejects.toThrow('Định mức chi tiết của SKU SKU-01 không có bản sửa');
+        await service.cancelReopen('5', 'u', ['SPEC_STEEL_STAFF']);
+        expect(bomRevisionsService.discardReopenDraft).toHaveBeenCalledTimes(1);
       });
 
       it('huỷ lúc chờ Sếp -> báo cả Giám đốc + KHSX (không skipBoss), nhãn nhánh suy từ bảng thay đổi', async () => {
@@ -3547,7 +3661,7 @@ describe('SkusService', () => {
           accessory(2n, DRAFT, 2),
         ]);
 
-        await service.cancelReopen('5', 'user-spec');
+        await service.cancelReopen('5', 'user-spec', ['ADMIN']);
 
         const call = notificationsService.emit.mock.calls.find(
           (c: unknown[]) => c[0] === 'SKU_REOPEN_CANCELLED',

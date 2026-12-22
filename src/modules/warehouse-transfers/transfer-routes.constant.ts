@@ -41,9 +41,20 @@ const KIND_SHORT: Record<string, string> = {
   GO: 'GO',
 };
 
+/** Chữ đầu phần tên riêng của kho thành phẩm: "Kho thành phẩm Tây Xuân" -> "TX". */
+const nameInitials = (name: string): string =>
+  name
+    .replace(/^\s*kho\s+(thành phẩm|tp)\s*/i, '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/đ/gi, 'D')
+    .split(/[^A-Za-z]+/)
+    .map((x) => x.charAt(0).toUpperCase())
+    .join('');
+
 /**
  * Mã kho giao trong số phiếu chuyển kho CK-<mã>-NNN (v8 4.8, ví dụ CK-PA.PHOI-001): PA.PHOI, PA.HAN, PA.SON, PA.PK,
- * PA.TP1/TP2/TP3 (số lấy theo tên kho), PHA.PHOI, PHA.HAN, PT.PHOI, PT.HAN, PA.GO (kho Gỗ, 12/12/2026). Kho chưa phân loại dùng mã kho viết hoa.
+ * PA.TP1/TP2/TP3 (số lấy theo tên kho; tên không có số thì TP.<chữ đầu>, vd Tây Xuân = TP.TX - 22/12/2026), PHA.PHOI, PHA.HAN, PT.PHOI, PT.HAN, PA.GO (kho Gỗ, 12/12/2026). Kho chưa phân loại dùng mã kho viết hoa.
  */
 export function transferWarehouseShortCode(w: {
   code: string;
@@ -52,7 +63,10 @@ export function transferWarehouseShortCode(w: {
   workshopCode: string | null;
 }): string {
   const ws = (w.workshopCode && WORKSHOP_SHORT[w.workshopCode]) || 'PA';
-  if (w.kind === 'THANH_PHAM') return `PA.TP${/(\d+)/.exec(w.name)?.[1] ?? '1'}`;
+  if (w.kind === 'THANH_PHAM') {
+    const no = /(\d+)/.exec(w.name)?.[1] ?? (w.code === 'thanh-pham' ? '1' : null);
+    return no ? `PA.TP${no}` : `TP.${nameInitials(w.name) || w.code.toUpperCase()}`;
+  }
   if (w.kind && KIND_SHORT[w.kind]) {
     return w.kind === 'PHU_KIEN' ? `PA.${KIND_SHORT[w.kind]}` : `${ws}.${KIND_SHORT[w.kind]}`;
   }

@@ -156,13 +156,7 @@ describe('SkusService - huỷ sửa lại: tin rút bản sửa + bảng thay đ
     );
   });
 
-  // L1-8 (Người bấm có thể được truyền vào làm tham số thứ 2; ép kiểu để test không vướng chữ ký hiện tại.)
-  const cancelAs = (actorId: string) =>
-    (service.cancelReopen as (id: string, actorUserId?: string) => Promise<unknown>).call(
-      service,
-      '5',
-      actorId,
-    );
+  const cancelAs = (actorId: string) => service.cancelReopen('5', actorId, ['ADMIN']);
 
   it('L1-8: huỷ sửa lại lúc chờ Sếp -> phát tin SKU_REOPEN_CANCELLED, loại trừ người bấm', async () => {
     await cancelAs('user-spec');

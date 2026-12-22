@@ -32,6 +32,7 @@ describe('WarehouseTransfersService', () => {
   let prisma: {
     warehouse: { findUnique: jest.Mock };
     material: { findMany: jest.Mock };
+    cancelledGoodsTransfer: { findMany: jest.Mock };
     warehouseTransfer: {
       create: jest.Mock;
       findUnique: jest.Mock;
@@ -144,6 +145,7 @@ describe('WarehouseTransfersService', () => {
           Promise.resolve(args.where.id.in.map((id) => ({ id, name: 'Sat 25', unit: 'kg' }))),
         ),
       },
+      cancelledGoodsTransfer: { findMany: jest.fn().mockResolvedValue([]) },
       warehouseTransfer: {
         create: jest.fn(),
         findUnique: jest.fn(),

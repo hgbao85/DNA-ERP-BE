@@ -38,6 +38,10 @@ import {
   assertFinishedGoodsKeeper,
   isFinishedGoodsKeeper,
 } from '../production-invoices/fg-keeper.util';
+import {
+  sumPackedFromTransfers,
+  sumPackedInTransit,
+} from '../production-invoices/order-cancellation/packed-transfer.util';
 import { ProductionInvoicesService } from '../production-invoices/production-invoices.service';
 import { PIECE_TRANSFER_LEAVES_FRAME } from '../warehouse-transfers/transfer-routes.constant';
 import { isViTriKhoEnabled } from '../vi-tri-kho/vi-tri-kho.config';
@@ -779,8 +783,10 @@ export class CkDgQrService {
       select: { quantity: true, bomRevisionId: true },
     });
     if (!order) return null;
-    const [sets, packed] = await Promise.all([
+    const [sets, receivedQty, inTransitQty, packed] = await Promise.all([
       loadSetsPassed(this.prisma, order.bomRevisionId, itemId),
+      sumPackedFromTransfers(this.prisma, itemId),
+      sumPackedInTransit(this.prisma, itemId),
       this.prisma.packagingRecord.aggregate({
         where: { productionInvoiceItemId: itemId },
         _sum: { boxesPacked: true },
@@ -791,7 +797,13 @@ export class CkDgQrService {
       totalQty: order.quantity,
       packedQty,
       setsPassed: sets,
-      availableQty: packingAvailable({ orderQty: order.quantity, setsPassed: sets, packedQty }),
+      availableQty: packingAvailable({
+        orderQty: order.quantity,
+        setsPassed: sets,
+        packedQty,
+        receivedQty,
+        inTransitQty,
+      }),
     };
   }
 

@@ -33,6 +33,7 @@ function fakeTx(f: { packed: number; inBins: number; cont?: number; codes?: stri
       ),
     },
     bookingLine: { groupBy: jest.fn().mockResolvedValue([]) },
+    cancelledGoodsTransfer: { groupBy: jest.fn().mockResolvedValue([]) },
   };
 }
 

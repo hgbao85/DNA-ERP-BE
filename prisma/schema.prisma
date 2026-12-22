@@ -1964,9 +1964,11 @@ model ProductionInvoiceItem {
   rejectReason             String?
   // Phần A – Đợt 2 (V3-1, YC12)
   /// Số LSX nhà máy của DÒNG SKU này (vd "MY-313") - mã lệnh hiển thị chính (lệnh gộp hiện đủ số các dòng, xem
-  /// lenh-code.util.ts). KHÔNG trùng toàn hệ thống (người dùng chốt 04/11), lưu đã chuẩn hoá in hoa. KHSX nhập; bắt buộc trước
+  /// lenh-code.util.ts). KHÔNG trùng giữa các dòng CHƯA HUỶ (người dùng chốt 04/11), lưu đã chuẩn hoá in hoa. KHSX nhập; bắt buộc trước
   /// khi gửi QLSX. Lệnh cũ để NULL (hiện mã PI), bổ sung sau được. Đi theo dòng SKU (gộp/cắt riêng lại vẫn giữ).
-  lsxCode                  String?             @unique
+  /// Quản lý chốt 21/12/2026 (câu 1): SKU huỷ rồi làm lại thì dòng làm lại GIỮ số LSX cũ, dòng đã huỷ cũng giữ số để tra lịch sử -
+  /// nên unique là index một phần (WHERE "cancelledAt" IS NULL, raw SQL production_invoice_items_lsxCode_live_key), không khai @unique.
+  lsxCode                  String?
   /// Xưởng cơ khí QLSX chọn cùng lúc chọn kho thành phẩm (gửi Sếp) - ĐI CÙNG VÒNG ĐỜI warehouseCode: chỗ nào xoá
   /// warehouseCode (gộp/cắt riêng lại) thì xoá luôn cột này. Mọi dòng của 1 PI cùng 1 xưởng (xuất sắt/giữ chỗ theo PI).
   workshopId               BigInt?
@@ -2011,6 +2013,7 @@ model ProductionInvoiceItem {
   @@index([mfgProductId])
   @@index([salesOrderId])
   @@index([salesOrderItemId])
+  @@index([lsxCode])
   @@index([workshopId])
   @@map("production_invoice_items")
 }
@@ -2559,6 +2562,12 @@ model CancelledGoodsTransfer {
   receivedAt        DateTime?
   /// Ảnh phiếu chuyển đã ký - bắt buộc ≥ 1 khi xác nhận nhận (cùng luật phiếu chuyển kho CK).
   signedSlipUrls    String[]                     @default([])
+  /// Hàng đã đóng gói sang kho thành phẩm khác (22/12/2026): số phiếu CK-<mã kho giao>-NNN, chung dãy số với phiếu chuyển kho.
+  slipCode          String?                      @unique
+  /// Số bộ ghi trên phiếu. `qty` = số tính là đã rời kho giao: lúc chờ = sentQty, nhận xong = số thực nhận, phiếu huỷ = 0.
+  sentQty           Int?
+  /// Lý do kho nhận không nhận / nhận thiếu, hoặc KHSX huỷ phiếu.
+  closeReason       String?
 
   cancelRequest   ProductionOrderCancelRequest @relation(fields: [cancelRequestId], references: [id])
   packagingRecord PackagingRecord?
@@ -2573,6 +2582,8 @@ model CancelledGoodsTransfer {
 enum CancelledGoodsReceiveStatus {
   PENDING
   RECEIVED
+  /// Chỉ PACKED (22/12/2026): phiếu huỷ / kho nhận không nhận bộ nào - hàng về lại kho giao, giữ dòng để tra số phiếu.
+  CANCELLED
 }
 
 /// Nghiệp vụ 26/11 câu 2: thủ kho Phôi xác nhận số cây trả về rồi mới ghi sổ kho.
@@ -5712,6 +5723,8 @@ enum LocationMovementKind {
   ASSIGN
   /// Sales sửa gán nhầm: trả hàng về "chưa rõ PO" (hàng còn ở ô) - lượt 6c.
   UNASSIGN
+  /// Hàng đã đóng gói của SKU đã huỷ chuyển sang lệnh khác / kho thành phẩm khác (22/12/2026).
+  TRANSFER
 }
 
 /// Lịch sử dịch chuyển (cất, chuyển chỗ, lấy cho booking, trả về). Idempotency-Key của route công nhân / thủ kho.

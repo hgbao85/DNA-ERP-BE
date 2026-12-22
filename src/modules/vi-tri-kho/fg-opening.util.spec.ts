@@ -2,6 +2,7 @@ import {
   canAssignForCustomer,
   mergeParts,
   roomOf,
+  inTransitProblem,
   roomProblem,
   splitIntoLocation,
   unplacedOf,
@@ -53,5 +54,13 @@ describe('fg-opening.util (lượt 6c)', () => {
       { salesOrderItemId: '1', qty: 7 },
       { salesOrderItemId: '2', qty: 4 },
     ]);
+  });
+});
+
+describe('inTransitProblem (22/12/2026)', () => {
+  it('hàng đang chuyển tới giữ chỗ; không có hàng chuyển thì không chặn ở đây', () => {
+    expect(inTransitProblem(3, 10, 5, 2, 'X')).toBeNull();
+    expect(inTransitProblem(4, 10, 5, 2, 'X')).toContain('chỉ ghi thêm được 3 bộ');
+    expect(inTransitProblem(9, 10, 5, 0, 'X')).toBeNull();
   });
 });

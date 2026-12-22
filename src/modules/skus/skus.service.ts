@@ -1,6 +1,7 @@
 import {
   BadRequestException,
   ConflictException,
+  ForbiddenException,
   Inject,
   Injectable,
   InternalServerErrorException,
@@ -33,7 +34,7 @@ import {
   processStepLabel,
   sortProcessSteps,
 } from '../../common/constants/process-steps.constant';
-import { DEFAULT_ROLES } from '../../common/constants/roles.constant';
+import { BUSINESS_ROLES, DEFAULT_ROLES } from '../../common/constants/roles.constant';
 import { Paginated } from '../../common/dto/paginated-response.dto';
 import { PaginationQueryDto } from '../../common/dto/pagination-query.dto';
 import { AppClsStore } from '../../common/interfaces/cls-store.interface';
@@ -50,6 +51,7 @@ import { auditEvent } from '../../common/utils/audit-event.util';
 import { SKU_HISTORY_TABLE, SkuHistoryEntryDto, SkuHistoryEvent } from './sku-history';
 import { BomRevisionsService } from '../bom-revisions/bom-revisions.service';
 import { loadWoodFabricIds } from '../bom-revisions/bom-option.util';
+import type { QuotaBranch } from '../bom-revisions/bom-revisions.service';
 import { CloudinaryService } from '../uploads/cloudinary.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { NotificationType, SkuNotificationParams } from '../notifications/notification-types';
@@ -147,6 +149,11 @@ const PIECE_MATERIAL_LISTS = [
   'finishedComponent',
   'wood',
 ] as const;
+
+const QUOTA_BRANCH_LABEL: Record<QuotaBranch, string> = {
+  manh: 'Định mức mảnh',
+  detail: 'Định mức chi tiết',
+};
 
 /** Công đoạn theo thứ tự nghiệp vụ (thứ tự tick trong DB không ổn định - tránh báo đổi giả). */
 const stepsText = (steps: string[] | undefined): string =>
@@ -1508,13 +1515,41 @@ export class SkusService {
   /**
    * "Huỷ sửa lại": bỏ bản DRAFT sao ra lúc mở lại, SKU về APPROVED với đúng định mức đang dùng (bản ACTIVE chưa từng bị
    * đụng). Cả 2 nhánh về APPROVED + có mốc forward. Gọi được lúc đang sửa hoặc đang chờ Sếp duyệt bản sửa.
+   *
+   * Quản lý chốt 21/12/2026 (câu 7): tài khoản định mức sắt / chi tiết chỉ huỷ được bản sửa của PHẦN MÌNH; phần kia còn bản sửa thì
+   * giữ nguyên, SKU vẫn ở trạng thái đang sửa lại (cancelReopenBranch). Admin (hoặc người giữ cả 2 vai) huỷ cả SKU.
    */
-  async cancelReopen(id: string, actorUserId: string): Promise<SkuResponseDto> {
+  async cancelReopen(
+    id: string,
+    actorUserId: string,
+    actorRoles: string[],
+  ): Promise<SkuResponseDto> {
     const pf = await this.findOneOrThrow(id);
     if (pf.status === PlanFormStatus.APPROVED || !(await this.isReopened(pf))) {
       throw new ConflictException(
         `SKU ${pf.mfgProduct.factoryCode} không ở trạng thái đang sửa lại mã đã duyệt - không có gì để huỷ`,
       );
+    }
+    const isAdmin = actorRoles.includes(DEFAULT_ROLES.ADMIN);
+    const mine: QuotaBranch[] = isAdmin
+      ? ['manh', 'detail']
+      : [
+          ...(actorRoles.includes(BUSINESS_ROLES.SPEC_STEEL_STAFF) ? (['manh'] as const) : []),
+          ...(actorRoles.includes(BUSINESS_ROLES.SPEC_ACCESSORY_PACKAGING_STAFF)
+            ? (['detail'] as const)
+            : []),
+        ];
+    if (mine.length < 2) {
+      const own = mine[0];
+      if (!own) throw new ForbiddenException('Chỉ người nhập định mức hoặc Admin huỷ được bản sửa');
+      const other: QuotaBranch = own === 'manh' ? 'detail' : 'manh';
+      const changed = await this.changedReopenBranches(pf);
+      if (!changed.has(own)) {
+        throw new ConflictException(
+          `${QUOTA_BRANCH_LABEL[own]} của SKU ${pf.mfgProduct.factoryCode} không có bản sửa để huỷ - ${QUOTA_BRANCH_LABEL[other].toLowerCase()} do người khác mở, người đó hoặc Admin mới huỷ được`,
+        );
+      }
+      if (changed.has(other)) return this.cancelReopenBranch(pf, own, other, actorUserId);
     }
     // Quyết định người nhận tin "đã rút bản sửa" TRƯỚC khi bỏ bản nháp (bản nháp còn mới so được nhánh nào bị sửa).
     const notice = await this.reopenCancelNotice(pf);
@@ -1558,6 +1593,163 @@ export class SkusService {
         'SKU_REOPEN_CANCELLED',
         pf.id,
         { ...this.skuParams(pf), ...notice },
+        actorUserId,
+      );
+    }
+    return this.toResponseDtoWithQuota(updated);
+  }
+
+  /**
+   * Nhánh nào của SKU đang sửa lại CÒN bản sửa: nhánh chưa được KHSX duyệt lại (vừa mở, đã nộp, bị trả về), hoặc đã duyệt mà nội dung
+   * khác bản đang dùng (dòng định mức, danh sách màu Sales được chọn).
+   */
+  private async changedReopenBranches(pf: PlanFormWithRefs): Promise<Set<QuotaBranch>> {
+    const out = new Set<QuotaBranch>();
+    if (!this.isAllApproved(pf.manhReviews, MANH_GROUPS)) out.add('manh');
+    if (!this.isAllApproved(pf.detailReviews, DETAIL_GROUPS)) out.add('detail');
+    if (out.size === 2) return out;
+    const diff = await this.buildReopenDiff(pf);
+    for (const l of diff.lines) out.add(l.branch === 'MANH' ? 'manh' : 'detail');
+    if (out.size === 2 || !diff.activeRevisionId || !diff.draftRevisionId) return out;
+    const [activeId, draftId] = [BigInt(diff.activeRevisionId), BigInt(diff.draftRevisionId)];
+    const [options, woodOld, woodNew] = await Promise.all([
+      this.prisma.bomOption.findMany({
+        where: { bomRevisionId: { in: [activeId, draftId] } },
+        select: { bomRevisionId: true, kind: true, materialId: true },
+      }),
+      loadWoodFabricIds(this.prisma, activeId),
+      loadWoodFabricIds(this.prisma, draftId),
+    ]);
+    // Vải sofa nằm chung tick CUSHION nhưng do Định mức mảnh quyết (syncWoodFabricOptions) - không tính là chi tiết bị sửa.
+    const keysOf = (rev: bigint, kind: BomOptionKind) =>
+      options
+        .filter((o) => o.bomRevisionId === rev && o.kind === kind)
+        .map((o) => o.materialId.toString())
+        .filter((m) => kind === BomOptionKind.WIRE || (!woodOld.has(m) && !woodNew.has(m)))
+        .sort()
+        .join(',');
+    if (keysOf(activeId, BomOptionKind.WIRE) !== keysOf(draftId, BomOptionKind.WIRE)) {
+      out.add('manh');
+    }
+    if (keysOf(activeId, BomOptionKind.CUSHION) !== keysOf(draftId, BomOptionKind.CUSHION)) {
+      out.add('detail');
+    }
+    return out;
+  }
+
+  /**
+   * Huỷ bản sửa của riêng nhánh `own`, nhánh `other` còn bản sửa nên giữ: dòng nhánh này trong bản nháp trở về như bản đang dùng, review
+   * về đã duyệt + có mốc xác nhận. Đang chờ Sếp thì vẫn chờ (Sếp duyệt phần còn lại); đang sửa mà nhánh kia đã được KHSX xác nhận xong
+   * thì đủ 2 nhánh -> gửi Sếp luôn, không để SKU kẹt "đang làm" mà không còn ai có việc.
+   */
+  private async cancelReopenBranch(
+    pf: PlanFormWithRefs,
+    own: QuotaBranch,
+    other: QuotaBranch,
+    actorUserId: string,
+  ): Promise<SkuResponseDto> {
+    const now = new Date();
+    const submitted = (own === 'manh' ? pf.manhReviews : pf.detailReviews).some(
+      (r) => r.status == null,
+    );
+    const { updated, sentToBoss } = await this.prisma.$transaction(
+      async (tx) => {
+        const { count } = await tx.planForm.updateMany({
+          where: { id: pf.id, status: pf.status },
+          data:
+            own === 'manh'
+              ? {
+                  manhForwardedAt: pf.manhForwardedAt ?? now,
+                  manhDraft: Prisma.JsonNull,
+                  manhDraftSavedAt: null,
+                  manhDraftSavedBy: null,
+                }
+              : {
+                  detailForwardedAt: pf.detailForwardedAt ?? now,
+                  detailDraft: Prisma.JsonNull,
+                  detailDraftSavedAt: null,
+                  detailDraftSavedBy: null,
+                },
+        });
+        if (count === 0) {
+          throw new ConflictException(
+            `SKU ${pf.mfgProduct.factoryCode} vừa được 1 thao tác khác đổi trạng thái - tải lại trang rồi thử lại`,
+          );
+        }
+        // Vải sofa đang khai ở mảnh gỗ của bản nháp TRƯỚC khi trả lại - để gỡ tick màu chỉ có ở bản sửa.
+        const draftBefore = await tx.bomRevision.findFirst({
+          where: { sourcePlanFormId: pf.id, status: BomRevisionStatus.DRAFT },
+          select: { id: true },
+        });
+        const draftWood = draftBefore
+          ? await loadWoodFabricIds(tx, draftBefore.id)
+          : new Set<string>();
+        const { draftId, activeId } = await this.bomRevisionsService.restoreBranchFromActive(
+          tx,
+          pf.id,
+          pf.mfgProductId,
+          own,
+        );
+        // Vải sofa khai ở mảnh gỗ phải luôn có trong tick CUSHION của bản nháp, và chỉ những màu còn khai.
+        await this.syncWoodFabricOptions(
+          tx,
+          draftId,
+          pf.mfgProductId,
+          own === 'manh' ? draftWood : await loadWoodFabricIds(tx, activeId),
+        );
+        const approved = { status: ReviewDecision.APPROVED, reason: null, reviewedAt: now };
+        if (own === 'manh') {
+          await tx.planFormManhReview.updateMany({ where: { planFormId: pf.id }, data: approved });
+        } else {
+          await tx.planFormDetailReview.updateMany({
+            where: { planFormId: pf.id },
+            data: approved,
+          });
+        }
+        const fresh = await tx.planForm.findUniqueOrThrow({
+          where: { id: pf.id },
+          include: PLAN_FORM_INCLUDE,
+        });
+        const both = fresh.manhForwardedAt != null && fresh.detailForwardedAt != null;
+        if (fresh.status !== PlanFormStatus.IN_PROGRESS || !both) {
+          return { updated: fresh, sentToBoss: false };
+        }
+        await this.assertContainerLoadReady(tx, pf);
+        return {
+          sentToBoss: true,
+          updated: await tx.planForm.update({
+            where: { id: pf.id },
+            data: { status: PlanFormStatus.WAITING_BOSS_APPROVAL },
+            include: PLAN_FORM_INCLUDE,
+          }),
+        };
+      },
+      { timeout: QUOTA_TRANSACTION_TIMEOUT_MS },
+    );
+    await this.recordHistory(pf.id, 'sku.reopen_cancelled', QUOTA_BRANCH_LABEL[own]);
+    await this.resolveSkuNotifications(
+      pf.id,
+      own === 'manh'
+        ? ['SKU_MANH_QUOTA_SUBMITTED', 'SKU_MANH_QUOTA_REJECTED']
+        : ['SKU_DETAIL_QUOTA_SUBMITTED', 'SKU_DETAIL_QUOTA_REJECTED'],
+    );
+    if (sentToBoss) {
+      await this.recordHistory(pf.id, 'sku.sent_for_boss_approval');
+      await this.resolveSkuNotifications(pf.id, ['SKU_REJECTED_BY_BOSS']);
+      await this.notifySku('SKU_SENT_TO_BOSS', pf.id, this.skuParams(updated), actorUserId);
+    }
+    // Đang chờ Sếp: Giám đốc + KHSX biết bản sửa bớt 1 phần. Đang sửa mà nhánh này đã nộp: chỉ KHSX (việc duyệt nhánh biến mất).
+    const wasWaitingBoss = pf.status === PlanFormStatus.WAITING_BOSS_APPROVAL;
+    if (wasWaitingBoss || submitted) {
+      await this.notifySku(
+        'SKU_REOPEN_CANCELLED',
+        pf.id,
+        {
+          ...this.skuParams(pf),
+          trackLabel: QUOTA_BRANCH_LABEL[own],
+          otherTrackLabel: QUOTA_BRANCH_LABEL[other],
+          ...(wasWaitingBoss ? {} : { skipBoss: true }),
+        },
         actorUserId,
       );
     }

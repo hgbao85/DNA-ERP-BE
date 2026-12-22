@@ -15,6 +15,7 @@ import { parseBigIntId } from '../../common/utils/parse-bigint-id.util';
 import { PRISMA_SERVICE, PrismaServiceType, type PrismaTx } from '../../prisma/prisma.service';
 import { packagingLockKey } from '../ck-dg-qr/ck-dg-caps.util';
 import { NotificationsService } from '../notifications/notifications.service';
+import { sumPackedInTransit } from '../production-invoices/order-cancellation/packed-transfer.util';
 import {
   addLocationStock,
   isUniqueViolationAny,
@@ -36,6 +37,7 @@ import { ViTriKhoService } from './vi-tri-kho.service';
 import { tripleText } from './vi-tri-kho.util';
 import {
   canAssignForCustomer,
+  inTransitProblem,
   mergeParts,
   roomOf,
   roomProblem,
@@ -666,6 +668,16 @@ export class FgOpeningService {
     const { openingPacked } = splitIntoLocation(qty, flow);
     let packagingRecordId: bigint | null = null;
     if (openingPacked > 0) {
+      // 22/12/2026: hàng của SKU đã huỷ đang chuyển tới giữ chỗ - ghi thêm đầu kỳ thì lúc thủ kho nhận bị dư.
+      const inTransit = await sumPackedInTransit(tx, item.id);
+      const clash = inTransitProblem(
+        openingPacked,
+        label.orderQty,
+        flow?.packed ?? 0,
+        inTransit,
+        tripleText(label),
+      );
+      if (clash) throw new BadRequestException(clash);
       const rec = await tx.packagingRecord.create({
         data: {
           productionInvoiceItemId: item.id,

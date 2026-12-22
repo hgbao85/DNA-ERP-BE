@@ -24,6 +24,7 @@ import { NOT_CANCELLED_ORDER } from '../../common/utils/cancelled-order.util';
 import { DEFAULT_ROLES } from '../../common/constants/roles.constant';
 import { loadLenhDisplayCodes } from '../../common/utils/lenh-code.util';
 import { parseBigIntId } from '../../common/utils/parse-bigint-id.util';
+import { WorkshopScopeService } from '../../common/workshop-scope/workshop-scope.service';
 import {
   compareSegmentCodes,
   isNormalizedSegmentSteps,
@@ -162,6 +163,7 @@ export class StageHandoverService {
     private readonly segmentStock: SegmentStockService,
     private readonly stockLedger: StockLedgerService,
     private readonly notifications: NotificationsService,
+    private readonly workshopScope: WorkshopScopeService,
   ) {}
 
   assertEnabled(): void {
@@ -759,7 +761,35 @@ export class StageHandoverService {
 
   // ─── QLSX mở chặn ─────────────────────────────────────────────────────────────────────────
 
-  async createOverride(dto: CreateStageHandoverOverrideDto, userId: string) {
+  /**
+   * Quản lý chốt 21/12/2026 (câu 6): QLSX gắn xưởng chỉ mở chặn cho lệnh của xưởng mình (gồm lệnh xưởng gia công ngoài do xưởng
+   * mình cấp vật tư), như các thao tác QLSX khác; Admin và QLSX chưa gắn xưởng thì mở được mọi xưởng.
+   */
+  private async overrideScope(piId: bigint, actor: { id: string; roles: string[] }) {
+    if (actor.roles.includes(DEFAULT_ROLES.ADMIN)) return null;
+    const scope = await this.workshopScope.getScope(actor.id);
+    if (scope.workshopId == null) return null;
+    const items = await this.prisma.productionInvoiceItem.findMany({
+      where: { productionInvoiceId: piId },
+      select: { workshopId: true },
+    });
+    return { scope, workshopIds: items.map((i) => i.workshopId) };
+  }
+
+  private async canOverride(
+    piId: bigint,
+    actor?: { id: string; roles: string[] },
+  ): Promise<boolean> {
+    if (!actor) return true;
+    const s = await this.overrideScope(piId, actor);
+    return !s || s.workshopIds.every((w) => this.workshopScope.canManage(s.scope, w));
+  }
+
+  async createOverride(
+    dto: CreateStageHandoverOverrideDto,
+    actor: { id: string; roles: string[] },
+  ) {
+    const userId = actor.id;
     this.assertEnabled();
     const piId = parseBigIntId(dto.productionInvoiceId);
     const reason = dto.reason.trim();
@@ -771,6 +801,8 @@ export class StageHandoverService {
     });
     if (!pi) throw new NotFoundException(`Không tìm thấy lệnh sản xuất ${dto.productionInvoiceId}`);
     this.assertPiOpen(pi);
+    const limited = await this.overrideScope(piId, actor);
+    if (limited) this.workshopScope.assertCanManage(limited.scope, limited.workshopIds, 'lệnh này');
 
     if (dto.stage === MfgStage.DAN) {
       throw new BadRequestException('Mở chặn chỉ cho tổ Phôi, Hàn, Sơn');
@@ -1769,7 +1801,7 @@ export class StageHandoverService {
    * từng tổ Hàn / Sơn: kho đoạn đã nhận (đã giao chưa làm), từng mảnh đã nhận / đã làm / còn, có bị chặn không, mở chặn đã cấp.
    * Không truyền lệnh: tóm tắt các lệnh đang chạy.
    */
-  async getBoard(productionInvoiceId?: string) {
+  async getBoard(productionInvoiceId?: string, actor?: { id: string; roles: string[] }) {
     const enabled = isStageHandoverEnabled();
     if (!productionInvoiceId) {
       // Tắt công tắc: QLSX mở "Sản lượng xưởng" chỉ để biết có tab Giao nhận không - trả ngay, không dựng bảng từng lệnh.
@@ -1826,6 +1858,8 @@ export class StageHandoverService {
       lenhCode: lenh.get(pi.id.toString()) ?? pi.code,
       ...board,
       overrides,
+      /** QLSX gắn xưởng khác xưởng của lệnh: chỉ xem, không mở chặn (câu 6, 21/12/2026). */
+      canOverride: await this.canOverride(pi.id, actor),
     };
   }
 

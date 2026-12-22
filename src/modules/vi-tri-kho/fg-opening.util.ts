@@ -47,6 +47,19 @@ export function roomProblem(
   return `${label}: lệnh ${orderQty} bộ, đã ở ô / đã xuất ${orderQty - room} bộ - chỉ nhận thêm được ${room} bộ, không nhận ${qty} bộ`;
 }
 
+/** 22/12/2026: ghi thêm "đóng gói đầu kỳ" mà lấn chỗ hàng đang chuyển tới (chờ thủ kho nhận); null = được. */
+export function inTransitProblem(
+  openingPacked: number,
+  orderQty: number,
+  packed: number,
+  inTransit: number,
+  label: string,
+): string | null {
+  const left = Math.max(0, orderQty - packed - inTransit);
+  if (inTransit <= 0 || openingPacked <= left) return null;
+  return `${label}: có ${inTransit} bộ đang chuyển từ kho khác tới - chỉ ghi thêm được ${left} bộ`;
+}
+
 /** Câu 3b: Sales phụ trách khách mới được gán; khách chưa khai Sales phụ trách -> mọi Sales; Admin luôn được. */
 export function canAssignForCustomer(input: {
   userId: string;

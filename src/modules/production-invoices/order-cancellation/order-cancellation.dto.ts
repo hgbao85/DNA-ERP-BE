@@ -15,8 +15,10 @@ import {
   MinLength,
   ValidateNested,
 } from 'class-validator';
+import { IsSystemUploadUrl } from '../../../common/validators/system-upload-url.validator';
 import {
   CancelledGoodsKind,
+  CancelledGoodsReceiveStatus,
   ProductionOrderCancelStatus,
   ProductionOrderCutDecision,
 } from '../../../generated/prisma/client';
@@ -192,6 +194,61 @@ export interface WovenInTransitDto {
   createdAt: string;
   /** Lệnh nhận đã huỷ khi khung còn đang chuyển: nhận bao nhiêu thành tồn ở kho này, phần không nhận về lại kho nguồn. */
   targetCancelled: boolean;
+}
+
+/** Phiếu chuyển hàng đã đóng gói giữa 2 kho thành phẩm (22/12/2026). */
+export interface PackedTransferDto {
+  id: string;
+  slipCode: string;
+  status: CancelledGoodsReceiveStatus;
+  /** Số bộ ghi trên phiếu. */
+  sentQty: number;
+  /** Chờ = số gửi, đã nhận = số thực nhận, huỷ = 0. */
+  qty: number;
+  factoryCode: string;
+  productName: string;
+  wireName: string | null;
+  cushionName: string | null;
+  sourceLenhCode: string;
+  targetLenhCode: string;
+  fromWarehouseCode: string;
+  fromWarehouseName: string;
+  toWarehouseCode: string;
+  toWarehouseName: string;
+  note: string | null;
+  createdByName: string;
+  createdAt: string;
+  /** Lệnh nhận đã huỷ khi hàng còn đang chuyển: nhận bao nhiêu thành hàng của SKU đã huỷ ở kho này. */
+  targetCancelled: boolean;
+}
+
+export class ReceivePackedTransferDto {
+  /** Ảnh phiếu chuyển đã ký (bắt buộc ≥ 1 khi nhận > 0 bộ) - chỉ tệp do hệ thống tải lên. */
+  @ApiProperty({ type: [String] })
+  @IsArray()
+  @ArrayMaxSize(20)
+  @IsString({ each: true })
+  @IsSystemUploadUrl({ each: true })
+  signedSlipUrls!: string[];
+
+  @ApiProperty({ description: 'Số bộ thực nhận (0..số gửi). Phần không nhận về lại kho giao.' })
+  @IsInt()
+  @Min(0)
+  receivedQty!: number;
+
+  @ApiPropertyOptional({ description: 'Bắt buộc khi nhận ít hơn số gửi' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  reason?: string;
+}
+
+export class CancelPackedTransferDto {
+  @ApiProperty()
+  @IsString()
+  @MinLength(1)
+  @MaxLength(500)
+  reason!: string;
 }
 
 export class ConfirmWovenReceivedDto {

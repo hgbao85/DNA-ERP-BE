@@ -1,4 +1,5 @@
 /* eslint-disable @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-unsafe-member-access, @typescript-eslint/no-unsafe-call, @typescript-eslint/no-unsafe-return, @typescript-eslint/no-explicit-any -- prisma mock */
+import { WorkshopScopeService } from '../../common/workshop-scope/workshop-scope.service';
 import { BadRequestException, ConflictException, ForbiddenException } from '@nestjs/common';
 import { MfgStage, Prisma } from '../../generated/prisma/client';
 import { PrismaServiceType, PrismaTx } from '../../prisma/prisma.service';
@@ -75,6 +76,7 @@ describe('StageHandoverService - đầu kỳ ngày bật (câu 2, 28/11/2026)', 
       {} as SegmentStockService,
       { postEntry } as unknown as StockLedgerService,
       {} as NotificationsService,
+      {} as WorkshopScopeService,
     );
 
   describe('cổng báo tính đầu kỳ là đã nhận thật', () => {

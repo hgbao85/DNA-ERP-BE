@@ -356,12 +356,23 @@ export class WorkQueueService {
   /** null warehouseScope = tổng kho (Admin/Boss dùng role WAREHOUSE_STAFF hiếm khi xảy ra) - không
    *  lọc gì, đếm mọi kho. */
   private async countWarehouseTransferPending(warehouseScope: string | null): Promise<number> {
-    return this.prisma.warehouseTransfer.count({
-      where: {
-        status: 'PENDING',
-        ...(warehouseScope ? { toWarehouse: { code: warehouseScope } } : {}),
-      },
-    });
+    const [slips, packed] = await Promise.all([
+      this.prisma.warehouseTransfer.count({
+        where: {
+          status: 'PENDING',
+          ...(warehouseScope ? { toWarehouse: { code: warehouseScope } } : {}),
+        },
+      }),
+      // Phiếu chuyển hàng đã đóng gói giữa 2 kho thành phẩm - cũng nhận ở "Nhập nội bộ" (22/12/2026).
+      this.prisma.cancelledGoodsTransfer.count({
+        where: {
+          kind: 'PACKED',
+          receiveStatus: 'PENDING',
+          ...(warehouseScope ? { toWarehouseCode: warehouseScope } : {}),
+        },
+      }),
+    ]);
+    return slips + packed;
   }
 
   /** Mirror đúng cách PurchaseProposalsService.receiveItem() xác định kho nhận: ưu tiên

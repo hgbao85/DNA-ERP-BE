@@ -186,6 +186,8 @@ export interface SkuNotificationParams {
   hasSalesOrder?: boolean;
   /** SKU_REOPEN_CANCELLED: nhánh bị huỷ sửa lại ("Định mức mảnh" / "Định mức chi tiết"); thiếu thì ghi chung "Định mức". */
   trackLabel?: string;
+  /** SKU_REOPEN_CANCELLED: chỉ huỷ 1 nhánh, nhánh này (nhãn) vẫn còn bản sửa. */
+  otherTrackLabel?: string;
   /** SKU_REOPEN_CANCELLED: true = chỉ báo KHSX (bản sửa mới ở bước KHSX duyệt, chưa tới Sếp). */
   skipBoss?: boolean;
 }
@@ -446,6 +448,16 @@ export interface SteelReturnShortNotificationParams {
   lengthMm: number;
   recordedBars: number;
   countedBars: number;
+}
+
+/** Phiếu chuyển hàng đã đóng gói giữa 2 kho thành phẩm (22/12/2026). */
+export interface PackedTransferNotificationParams {
+  slipCode: string;
+  factoryCode: string;
+  qty: number;
+  targetLenhCode: string;
+  fromWarehouseName: string;
+  toWarehouseName: string;
 }
 
 const deadlineChangeCodes = (codes: string[]) =>
@@ -1111,7 +1123,9 @@ const notificationTypeDefinitions = {
     entityType: 'SKU',
     title: (p: SkuNotificationParams) => `Đã rút bản sửa định mức: ${p.factoryCode}`,
     message: (p: SkuNotificationParams) =>
-      `${p.trackLabel ?? 'Định mức'} huỷ sửa lại - định mức đang dùng giữ nguyên, không cần duyệt nữa.`,
+      p.otherTrackLabel
+        ? `${p.trackLabel ?? 'Định mức'} huỷ sửa lại, giữ như đang dùng. Bản sửa ${p.otherTrackLabel.toLowerCase()} vẫn còn, duyệt như thường.`
+        : `${p.trackLabel ?? 'Định mức'} huỷ sửa lại - định mức đang dùng giữ nguyên, không cần duyệt nữa.`,
     // Sếp mở về Tổng hợp chờ duyệt; KHSX (không vào được phân hệ Sếp) mở về Kế hoạch SX › Duyệt SKU.
     link: () => ({
       module: 'boss',
@@ -3067,6 +3081,45 @@ const notificationTypeDefinitions = {
     link: () => ({ module: 'production', page: 'sat-sku-huy' }),
     recipients: () => ({ roles: [BUSINESS_ROLES.PRODUCTION_MANAGER] }),
   } satisfies NotificationTypeDef<SteelReturnShortNotificationParams>,
+
+  /** Phiếu chuyển hàng đã đóng gói giữa 2 kho thành phẩm (22/12/2026): kho giao in phiếu + xuất hàng, kho nhận xác nhận. Tự đóng
+   *  khi kho nhận xác nhận hoặc KHSX huỷ phiếu. */
+  PACKED_TRANSFER_CREATED: {
+    category: 'ACTION_REQUIRED',
+    severity: 'INFO',
+    entityType: 'CANCELLED_GOODS_TRANSFER',
+    title: (p: PackedTransferNotificationParams) =>
+      `Phiếu ${p.slipCode}: chuyển ${p.qty} bộ ${p.factoryCode} đã đóng gói`,
+    message: (p: PackedTransferNotificationParams) =>
+      `Từ ${p.fromWarehouseName} sang ${p.toWarehouseName}, cho lệnh ${p.targetLenhCode}. Kho giao in phiếu và xuất hàng, kho nhận đếm rồi xác nhận.`,
+    link: () => ({ module: 'inbound_warehouse', page: 'nhap-kho', params: { sub: 'noi-bo' } }),
+    recipients: (
+      p: PackedTransferNotificationParams & { fromWarehouseCode: string; toWarehouseCode: string },
+    ) => ({
+      warehouseIds: [p.fromWarehouseCode, p.toWarehouseCode],
+      warehouseScopeRoles: [BUSINESS_ROLES.WAREHOUSE_STAFF],
+      warehouseScopeExcludeRoles: [BUSINESS_ROLES.PURCHASER],
+    }),
+  } satisfies NotificationTypeDef<
+    PackedTransferNotificationParams & { fromWarehouseCode: string; toWarehouseCode: string }
+  >,
+
+  /** Kho nhận không nhận đủ: báo người lập phiếu (KHSX) - phần thiếu đã về lại kho giao. */
+  PACKED_TRANSFER_SHORT: {
+    category: 'RESULT',
+    severity: 'WARNING',
+    entityType: 'CANCELLED_GOODS_TRANSFER',
+    title: (p: PackedTransferNotificationParams & { receivedQty: number }) =>
+      `Phiếu ${p.slipCode}: kho nhận ${p.receivedQty}/${p.qty} bộ ${p.factoryCode}`,
+    message: (p: PackedTransferNotificationParams & { receivedQty: number; reason: string }) =>
+      `${p.qty - p.receivedQty} bộ không nhận tính về lại ${p.fromWarehouseName}. Lý do: ${reasonText(p.reason)}.`,
+    link: () => ({ module: 'production_plan', page: 'hang-sku-huy' }),
+    recipients: (p: PackedTransferNotificationParams & { createdById: string }) => ({
+      userIds: [p.createdById],
+    }),
+  } satisfies NotificationTypeDef<
+    PackedTransferNotificationParams & { receivedQty: number; reason: string; createdById: string }
+  >,
 
   // ─── 04/12/2026: số mua sắt sai (tính lại sau khi Phôi đã xuất sắt; khởi động lại giữa lượt tính) ───
   /** Tính lại phương án cắt: nhu cầu mới của lệnh thấp hơn số cây Phôi ĐÃ xuất. Phần dư nằm ở tổ Phôi - phần mềm không tự tạo

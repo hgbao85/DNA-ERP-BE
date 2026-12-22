@@ -159,7 +159,17 @@ describe('FloorStageService', () => {
       expect(arg.where).toEqual({
         status: { notIn: ['DONE', 'CANCELLED'] },
         items: { some: { productionOrder: { floorStage: 'ACTIVE' } } },
+        // Quản lý chốt 21/12/2026 (câu 5): lệnh xưởng gia công ngoài (Phú Tài) không hiện ở tổ Hàn.
+        NOT: { items: { some: { workshop: { isOutsourced: true } } } },
       });
+    });
+
+    it('Sơn: lệnh gia công ngoài vẫn hiện (sơn ở xưởng mình) - truy vấn không loại', async () => {
+      await service.listReportablePis(MfgStage.SON, PHU_AN);
+      const arg = (prisma.productionInvoice.findMany.mock.calls as unknown[][])[0][0] as {
+        where: Record<string, unknown>;
+      };
+      expect(arg.where).not.toHaveProperty('NOT');
     });
 
     it('Hàn: lệnh có mảnh Phôi đạt KCS hiện; lệnh chưa có thì không; thứ tự hạn giao rồi mã', async () => {
