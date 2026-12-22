@@ -18,6 +18,9 @@ import { parseBigIntId } from '../../../common/utils/parse-bigint-id.util';
 import { PRISMA_SERVICE, PrismaServiceType, PrismaTx } from '../../../prisma/prisma.service';
 import { RealtimeService } from '../../../realtime/realtime.service';
 import { TransferCancelledGoodsDto, WovenInTransitDto } from './order-cancellation.dto';
+import { PackedTransferService } from './packed-transfer.service';
+import { sumPackedInTransit } from './packed-transfer.util';
+import { moveLocationStockForTransfer } from '../../vi-tri-kho/location-transfer.tx';
 import { WovenStockService, tpWarehouseOf } from '../../woven-stock/woven-stock.service';
 
 /** 1 dòng SKU đang chạy nhận được hàng của SKU đã huỷ. */
@@ -32,6 +35,13 @@ export interface GoodsTargetDto {
   sameWire: boolean;
   /** Cùng vải nệm (thêm điều kiện cho hàng đã đóng gói). */
   sameCushion: boolean;
+  /** Kho thành phẩm của dòng nhận. */
+  warehouseCode: string;
+  warehouseName: string;
+  /** Cùng kho thành phẩm với hàng của SKU huỷ - khác kho thì phần mềm lập phiếu chuyển kho (22/12/2026). */
+  sameWarehouse: boolean;
+  /** Lệnh nhận chưa Bắt đầu / đang tạm dừng (vẫn nhận được hàng đã đóng gói). */
+  floorStage: string | null;
 }
 
 export interface CancelledGoodsRowDto {
@@ -56,6 +66,11 @@ export interface CancelledGoodsRowDto {
     pieceName: string | null;
     targetLenhCode: string;
     createdAt: Date;
+    /** Chỉ hàng đã đóng gói sang kho thành phẩm khác: số phiếu + trạng thái nhận. */
+    slipCode: string | null;
+    receiveStatus: CancelledGoodsReceiveStatus | null;
+    sentQty: number | null;
+    closeReason: string | null;
   }[];
 }
 
@@ -72,6 +87,7 @@ export class CancelledGoodsService {
     @Inject(PRISMA_SERVICE) private readonly prisma: PrismaServiceType,
     private readonly realtime: RealtimeService,
     private readonly wovenStock: WovenStockService,
+    private readonly packedTransfers: PackedTransferService,
   ) {}
 
   /** Đề nghị huỷ đã duyệt có hàng đã đóng gói / khung đã đan còn chuyển được. */
@@ -190,6 +206,8 @@ export class CancelledGoodsService {
           productionInvoiceId: true,
           wireMaterialId: true,
           cushionMaterialId: true,
+          warehouseCode: true,
+          productionOrder: { select: { floorStage: true } },
           salesOrder: { select: { orderCode: true, customer: { select: { name: true } } } },
         },
         orderBy: { id: 'asc' },
@@ -204,6 +222,10 @@ export class CancelledGoodsService {
           pieceId: true,
           targetItemId: true,
           createdAt: true,
+          slipCode: true,
+          receiveStatus: true,
+          sentQty: true,
+          closeReason: true,
         },
         orderBy: { id: 'asc' },
       }),
@@ -240,6 +262,18 @@ export class CancelledGoodsService {
     );
     const wc = tpWarehouseOf(item.warehouseCode);
     const wh = await db.warehouse.findUnique({ where: { code: wc }, select: { name: true } });
+    const otherCodes = [
+      ...new Set(targetRows.map((t) => tpWarehouseOf(t.warehouseCode)).filter((c) => c !== wc)),
+    ];
+    const whNames = new Map<string, string>([[wc, wh?.name ?? wc]]);
+    if (otherCodes.length) {
+      for (const w of await db.warehouse.findMany({
+        where: { code: { in: otherCodes } },
+        select: { code: true, name: true },
+      })) {
+        whNames.set(w.code, w.name);
+      }
+    }
     const pieceById = new Map(pieces.map((p) => [p.id.toString(), p]));
     const allPieceIds = transfers.map((t) => t.pieceId).filter((x): x is bigint => x != null);
     const transferPieces = allPieceIds.length
@@ -280,6 +314,11 @@ export class CancelledGoodsService {
         packedQty: packedByItem.get(t.id.toString()) ?? 0,
         sameWire: nullableEq(t.wireMaterialId, item.wireMaterialId),
         sameCushion: nullableEq(t.cushionMaterialId, item.cushionMaterialId),
+        warehouseCode: tpWarehouseOf(t.warehouseCode),
+        warehouseName:
+          whNames.get(tpWarehouseOf(t.warehouseCode)) ?? tpWarehouseOf(t.warehouseCode),
+        sameWarehouse: tpWarehouseOf(t.warehouseCode) === wc,
+        floorStage: t.productionOrder?.floorStage ?? null,
       })),
       transfers: transfers.map((t) => ({
         id: t.id.toString(),
@@ -288,11 +327,15 @@ export class CancelledGoodsService {
         pieceName: t.pieceId != null ? (transferPieceName.get(t.pieceId.toString()) ?? null) : null,
         targetLenhCode: lenhOfItem.get(t.targetItemId.toString()) ?? `#${t.targetItemId}`,
         createdAt: t.createdAt,
+        slipCode: t.slipCode,
+        receiveStatus: t.receiveStatus,
+        sentQty: t.sentQty,
+        closeReason: t.closeReason,
       })),
     };
   }
 
-  /** KHSX chuyển hàng của SKU đã huỷ sang 1 dòng SKU đang chạy. */
+  /** KHSX chuyển hàng của SKU đã huỷ sang 1 dòng SKU khác chưa Kết thúc (đang chạy, tạm dừng hoặc chưa Bắt đầu). */
   async transfer(
     actorId: string,
     requestId: string,
@@ -313,10 +356,15 @@ export class CancelledGoodsService {
     }
     const src = head.productionOrder.productionInvoiceItem;
 
-    await this.prisma.$transaction(async (tx) => {
+    const slipId = await this.prisma.$transaction(async (tx) => {
       // Khoá nguồn rồi khoá đích (cùng khoá với tổ đóng gói / chuyền kiểm của đích) - 2 lần chuyển cùng lúc không vượt số còn.
       await lockBusinessKey(tx, `cancelled-goods:${src.id}`);
-      await lockBusinessKey(tx, `packaging:${targetItemId}`);
+      // Khoá cả packaging của nguồn: huỷ lần báo đóng gói của SKU huỷ đúng lúc này không làm "đã đóng" thấp hơn số đã chuyển.
+      for (const itemId of src.id < targetItemId
+        ? [src.id, targetItemId]
+        : [targetItemId, src.id]) {
+        await lockBusinessKey(tx, `packaging:${itemId}`);
+      }
 
       const target = await tx.productionInvoiceItem.findUnique({
         where: { id: targetItemId },
@@ -326,6 +374,7 @@ export class CancelledGoodsService {
           mfgProductId: true,
           wireMaterialId: true,
           cushionMaterialId: true,
+          warehouseCode: true,
           productionOrder: {
             select: {
               id: true,
@@ -353,6 +402,12 @@ export class CancelledGoodsService {
         throw new BadRequestException('Khác vải nệm - không chuyển hàng đã đóng gói được');
       }
 
+      // Quản lý chốt 21/12/2026 (câu 4): dòng nhận đang tạm dừng / chưa Bắt đầu vẫn nhận được (hàng đóng sẵn). Khác kho thành phẩm
+      // thì lập phiếu chuyển kho CK (22/12/2026): kho giao trừ ngay, dòng nhận chỉ được cộng khi thủ kho nơi nhận xác nhận.
+      const srcWh = tpWarehouseOf(src.warehouseCode);
+      const dstWh = tpWarehouseOf(target.warehouseCode);
+      const crossWarehouse = srcWh !== dstWh;
+
       const { packedAvailable } = await this.availability(tx, src.id);
       if (dto.qty > packedAvailable) {
         throw new BadRequestException(`Chỉ còn ${packedAvailable} bộ đã đóng gói chuyển được`);
@@ -362,11 +417,39 @@ export class CancelledGoodsService {
         _sum: { boxesPacked: true },
       });
       const soFar = packed._sum.boxesPacked ?? 0;
-      if (soFar + dto.qty > order.quantity) {
+      const inTransit = await sumPackedInTransit(tx, target.id);
+      const room = Math.max(0, order.quantity - soFar - inTransit);
+      if (dto.qty > room) {
         throw new BadRequestException(
-          `Dòng nhận cần ${order.quantity} bộ, đã đóng ${soFar} - nhận thêm tối đa ${Math.max(0, order.quantity - soFar)} bộ`,
+          `Dòng nhận cần ${order.quantity} bộ, đã đóng ${soFar}` +
+            (inTransit > 0 ? `, ${inTransit} bộ đang chuyển tới` : '') +
+            ` - nhận thêm tối đa ${room} bộ`,
         );
       }
+      const slip = crossWarehouse
+        ? {
+            fromWarehouseCode: srcWh,
+            toWarehouseCode: dstWh,
+            receiveStatus: CancelledGoodsReceiveStatus.PENDING,
+            slipCode: await this.packedTransfers.nextSlipCode(tx, srcWh),
+            sentQty: dto.qty,
+          }
+        : {};
+      const picks = await moveLocationStockForTransfer(tx, {
+        sourceItemId: src.id,
+        targetItemId: target.id,
+        qty: dto.qty,
+        available: packedAvailable,
+        sameWarehouse: !crossWarehouse,
+        actorId,
+        note: crossWarehouse
+          ? `Phiếu ${'slipCode' in slip ? slip.slipCode : ''} chuyển kho thành phẩm`
+          : `Chuyển từ SKU đã huỷ (đề nghị ${id})`,
+      });
+      const pickNote =
+        crossWarehouse && picks.length > 0
+          ? `Lấy ở ô ${picks.map((k) => `${k.code} (${k.qty})`).join(', ')}`
+          : null;
       const row = await tx.cancelledGoodsTransfer.create({
         data: {
           cancelRequestId: id,
@@ -374,10 +457,12 @@ export class CancelledGoodsService {
           sourceItemId: src.id,
           targetItemId: target.id,
           qty: dto.qty,
-          note: dto.note?.trim() || null,
+          note: [dto.note?.trim(), pickNote].filter(Boolean).join(' · ') || null,
+          ...slip,
           createdById: actorId,
         },
       });
+      if (crossWarehouse) return row.id;
       await tx.packagingRecord.create({
         data: {
           productionInvoiceItemId: target.id,
@@ -387,7 +472,9 @@ export class CancelledGoodsService {
           transferId: row.id,
         },
       });
+      return null;
     });
+    if (slipId != null) await this.packedTransfers.notifyCreated(actorId, slipId);
     this.realtime.publishEntityChanged({
       entity: 'PRODUCTION_ORDER',
       entityId: head.productionOrder.id,
@@ -513,6 +600,7 @@ export class CancelledGoodsService {
       const row = await tx.cancelledGoodsTransfer.findUnique({
         where: { id },
         select: {
+          kind: true,
           receiveStatus: true,
           toWarehouseCode: true,
           targetItemId: true,
@@ -520,7 +608,10 @@ export class CancelledGoodsService {
           qty: true,
         },
       });
-      if (!row) throw new NotFoundException(`Không tìm thấy dòng chuyển khung ${transferId}`);
+      // Hàng đã đóng gói có đường nhận riêng (PackedTransferService) - nhận nhầm ở đây thì dòng nhận không được cộng.
+      if (!row || row.kind !== CancelledGoodsKind.WOVEN) {
+        throw new NotFoundException(`Không tìm thấy dòng chuyển khung ${transferId}`);
+      }
       if (row.receiveStatus !== CancelledGoodsReceiveStatus.PENDING) {
         throw new ConflictException(
           'Dòng chuyển khung này không còn chờ nhận (đã nhận rồi hoặc không cần chuyển)',

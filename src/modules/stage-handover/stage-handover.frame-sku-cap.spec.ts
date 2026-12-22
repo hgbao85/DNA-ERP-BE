@@ -1,4 +1,5 @@
 /* eslint-disable @typescript-eslint/no-unsafe-member-access, @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-explicit-any, @typescript-eslint/no-unsafe-call -- prisma mock */
+import { WorkshopScopeService } from '../../common/workshop-scope/workshop-scope.service';
 import { BadRequestException } from '@nestjs/common';
 import { PrismaServiceType, PrismaTx } from '../../prisma/prisma.service';
 import { NotificationsService } from '../notifications/notifications.service';
@@ -38,6 +39,7 @@ describe('assertFrameCapInTx - trần theo SKU', () => {
       {} as SegmentStockService,
       {} as StockLedgerService,
       {} as NotificationsService,
+      {} as WorkshopScopeService,
     );
     return { db, service };
   };

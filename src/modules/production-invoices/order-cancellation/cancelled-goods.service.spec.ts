@@ -41,10 +41,17 @@ describe('CancelledGoodsService.transfer (Q5/Q6)', () => {
       shipped?: number;
       transfersOut?: { kind: string; pieceId: bigint | null; qty: number }[];
       targetPacked?: number;
+      inTransit?: number;
     } = {},
   ) {
     const tx = {
       $executeRaw: jest.fn(),
+      warehouse: {
+        findMany: jest.fn().mockResolvedValue([
+          { code: 'thanh-pham', name: 'Kho TP Phú An' },
+          { code: 'tp-2', name: 'Kho TP Tây Xuân' },
+        ]),
+      },
       productionInvoiceItem: {
         findUnique: jest.fn().mockResolvedValue(opts.target === undefined ? target() : opts.target),
       },
@@ -62,6 +69,7 @@ describe('CancelledGoodsService.transfer (Q5/Q6)', () => {
       cancelledGoodsTransfer: {
         findMany: jest.fn().mockResolvedValue(opts.transfersOut ?? []),
         create: jest.fn().mockResolvedValue({ id: 900n }),
+        aggregate: jest.fn().mockResolvedValue({ _sum: { qty: opts.inTransit ?? null } }),
       },
     };
     const prisma = {
@@ -76,12 +84,21 @@ describe('CancelledGoodsService.transfer (Q5/Q6)', () => {
     };
     const realtime = { publishEntityChanged: jest.fn() };
     const wovenStock = { loadStock: jest.fn().mockResolvedValue([]) };
-    const svc = new CancelledGoodsService(prisma as never, realtime as never, wovenStock as never);
+    const packedTransfers = {
+      nextSlipCode: jest.fn().mockResolvedValue('CK-PA.TP1-007'),
+      notifyCreated: jest.fn(),
+    };
+    const svc = new CancelledGoodsService(
+      prisma as never,
+      realtime as never,
+      wovenStock as never,
+      packedTransfers as never,
+    );
     // Phần đọc lại sau khi chuyển không phải đối tượng test.
     (svc as unknown as { buildRow: jest.Mock }).buildRow = jest
       .fn()
       .mockResolvedValue({ ok: true });
-    return { svc, tx, realtime };
+    return { svc, tx, realtime, packedTransfers };
   }
 
   const packed = (qty: number, targetItemId = '106') => ({
@@ -120,6 +137,52 @@ describe('CancelledGoodsService.transfer (Q5/Q6)', () => {
     t.productionOrder.floorStage = 'FINISHED';
     await expect(setup({ target: t }).svc.transfer('u1', '7', packed(1))).rejects.toThrow(
       'đã Kết thúc',
+    );
+  });
+
+  // Quản lý chốt 21/12/2026 (câu 4).
+  it.each(['PAUSED', 'PENDING'])('đích %s vẫn nhận được hàng đã đóng gói', async (floorStage) => {
+    const t = target();
+    t.productionOrder.floorStage = floorStage;
+    const { svc, tx } = setup({ target: t, packed: 5 });
+    await svc.transfer('u1', '7', packed(2));
+    expect(tx.packagingRecord.create).toHaveBeenCalledTimes(1);
+  });
+
+  it('khác kho thành phẩm: tự lập phiếu CK chờ nhận, chưa cộng đóng gói cho dòng nhận, báo 2 kho', async () => {
+    const { svc, tx, packedTransfers } = setup({
+      target: target({ warehouseCode: 'tp-2' }),
+      packed: 5,
+    });
+    await svc.transfer('u1', '7', { ...packed(2), note: 'gấp' });
+    expect(packedTransfers.nextSlipCode).toHaveBeenCalledWith(tx, 'thanh-pham');
+    expect(tx.cancelledGoodsTransfer.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        slipCode: 'CK-PA.TP1-007',
+        fromWarehouseCode: 'thanh-pham',
+        toWarehouseCode: 'tp-2',
+        receiveStatus: 'PENDING',
+        qty: 2,
+        sentQty: 2,
+        note: 'gấp',
+      }),
+    });
+    expect(tx.packagingRecord.create).not.toHaveBeenCalled();
+    expect(packedTransfers.notifyCreated).toHaveBeenCalledWith('u1', 900n);
+  });
+
+  it('cùng kho: không lập phiếu, cộng ngay như cũ', async () => {
+    const { svc, tx, packedTransfers } = setup({ packed: 5 });
+    await svc.transfer('u1', '7', packed(2));
+    expect(packedTransfers.nextSlipCode).not.toHaveBeenCalled();
+    expect(packedTransfers.notifyCreated).not.toHaveBeenCalled();
+    expect(tx.packagingRecord.create).toHaveBeenCalledTimes(1);
+  });
+
+  it('hàng đang chuyển tới giữ chỗ trong số lượng của dòng nhận', async () => {
+    const { svc } = setup({ packed: 5, targetPacked: 5, inTransit: 4 });
+    await expect(svc.transfer('u1', '7', packed(2))).rejects.toThrow(
+      '4 bộ đang chuyển tới - nhận thêm tối đa 1 bộ',
     );
   });
 
@@ -174,7 +237,8 @@ describe('CancelledGoodsService.transfer (Q5/Q6)', () => {
         transferId: 900n,
       }),
     });
-    expect(tx.$executeRaw).toHaveBeenCalledTimes(2);
+    // nguồn (cancelled-goods) + packaging của cả nguồn và đích
+    expect(tx.$executeRaw).toHaveBeenCalledTimes(3);
     expect(realtime.publishEntityChanged).toHaveBeenCalledWith(
       expect.objectContaining({ entity: 'PRODUCTION_ORDER', entityId: 66n }),
     );
@@ -188,6 +252,7 @@ describe('CancelledGoodsService.confirmWovenReceived', () => {
       $executeRaw: jest.fn(),
       cancelledGoodsTransfer: {
         findUnique: jest.fn().mockResolvedValue({
+          kind: 'WOVEN',
           receiveStatus: opts.status ?? 'PENDING',
           toWarehouseCode: 'thanh-pham-2',
           targetItemId: 109n,
@@ -206,7 +271,12 @@ describe('CancelledGoodsService.confirmWovenReceived', () => {
     };
     const realtime = { publishEntityChanged: jest.fn() };
     const wovenStock = { allocateAll: jest.fn() };
-    const svc = new CancelledGoodsService(prisma as never, realtime as never, wovenStock as never);
+    const svc = new CancelledGoodsService(
+      prisma as never,
+      realtime as never,
+      wovenStock as never,
+      {} as never,
+    );
     (svc as unknown as { listWovenInTransit: jest.Mock }).listWovenInTransit = jest
       .fn()
       .mockResolvedValue([]);

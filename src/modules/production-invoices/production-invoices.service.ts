@@ -12,6 +12,10 @@ import {
 import { ClsService } from 'nestjs-cls';
 import { WOVEN_TRANSFER_RECEIVED } from '../woven-stock/woven-stock.service';
 import {
+  sumPackedFromTransfers,
+  sumPackedInTransit,
+} from './order-cancellation/packed-transfer.util';
+import {
   BomRevisionStatus,
   CancelledGoodsKind,
   AuditAction,
@@ -1534,7 +1538,7 @@ export class ProductionInvoicesService implements OnModuleInit {
         'Lệnh đã được Sếp duyệt - số LSX chỉ được bổ sung khi đang trống; muốn đổi phải nhờ Admin',
       );
     }
-    if (next !== null) await this.assertLsxNotTaken(next, item.id);
+    if (next !== null) await this.assertLsxNotTaken(next, item);
 
     try {
       await this.prisma.productionInvoiceItem.update({
@@ -1548,7 +1552,7 @@ export class ProductionInvoicesService implements OnModuleInit {
         error.code === 'P2002'
       ) {
         // 2 người nhập cùng số cùng lúc: unique index chặn người thứ hai.
-        await this.assertLsxNotTaken(next, item.id);
+        await this.assertLsxNotTaken(next, item);
         throw new ConflictException(`Số LSX ${next} đang được dùng ở một lệnh khác`);
       }
       throw error;
@@ -1564,14 +1568,31 @@ export class ProductionInvoicesService implements OnModuleInit {
     return this.toItemResponseDto(await this.findItemOrThrow(pi.id, itemId));
   }
 
-  /** Số LSX đã có ở dòng khác -> 409 kèm mã lệnh đang giữ số. */
-  private async assertLsxNotTaken(lsxCode: string, exceptItemId: bigint): Promise<void> {
-    const holder = await this.prisma.productionInvoiceItem.findFirst({
+  /**
+   * Số LSX đã có ở dòng khác -> 409 kèm mã lệnh đang giữ số. Quản lý chốt 21/12/2026 (câu 1): số chỉ còn ở dòng ĐÃ HUỶ thì dòng làm lại
+   * của chính dòng đơn đó được dùng lại; lệnh khác thì không (tránh 1 số trên giấy chỉ 2 đơn khác nhau).
+   */
+  private async assertLsxNotTaken(
+    lsxCode: string,
+    item: { id: bigint; salesOrderItemId: bigint | null },
+  ): Promise<void> {
+    const holders = await this.prisma.productionInvoiceItem.findMany({
       // Không phân biệt hoa thường: "GP-190 (bàn)" và "GP-190 (Bàn)" là 1 số (file Kế hoạch SX cũng so như vậy - lsxKey).
-      where: { lsxCode: { equals: lsxCode, mode: 'insensitive' }, id: { not: exceptItemId } },
+      where: { lsxCode: { equals: lsxCode, mode: 'insensitive' }, id: { not: item.id } },
       include: { mfgProduct: true },
+      orderBy: { id: 'desc' },
     });
+    const holder =
+      holders.find((h) => h.cancelledAt == null) ??
+      holders.find(
+        (h) => item.salesOrderItemId == null || h.salesOrderItemId !== item.salesOrderItemId,
+      );
     if (!holder) return;
+    if (holder.cancelledAt != null) {
+      throw new ConflictException(
+        `Số LSX ${lsxCode} đã dùng ở SKU ${holder.mfgProduct.factoryCode} (đã huỷ) - chỉ dòng làm lại của SKU đó mới dùng lại số này`,
+      );
+    }
     let where = 'SKU chưa gom vào lệnh';
     if (holder.productionInvoiceId !== null) {
       const codes = await loadLenhDisplayCodes(this.prisma, [holder.productionInvoiceId]);
@@ -4602,12 +4623,22 @@ export class ProductionInvoicesService implements OnModuleInit {
             `(tổng ${productionOrder.quantity}, đã đóng ${soFar}, còn ${productionOrder.quantity - soFar})`,
         );
       }
+      // 22/12/2026: hàng đã đóng gói của SKU huỷ đang chuyển tới (chờ thủ kho nhận) đã giữ chỗ - đóng thêm thì lúc nhận bị dư.
+      const inTransit = await sumPackedInTransit(tx, item.id);
+      if (inTransit > 0 && soFar + inTransit + params.boxesPacked > productionOrder.quantity) {
+        throw new BadRequestException(
+          `SKU ${item.mfgProduct.factoryCode} có ${inTransit} bộ đã đóng gói đang chuyển từ kho khác tới - chỉ đóng thêm được ` +
+            `${Math.max(0, productionOrder.quantity - soFar - inTransit)} bộ`,
+        );
+      }
       if (capBySets) {
         const sets = await loadSetsPassed(tx, productionOrder.bomRevisionId, item.id);
-        if (soFar + params.boxesPacked > sets) {
+        // Hàng nhận từ SKU đã huỷ đã qua chuyền kiểm ở lệnh cũ - chỉ so phần lệnh này tự đóng.
+        const received = await sumPackedFromTransfers(tx, item.id);
+        if (soFar - received + params.boxesPacked > sets) {
           throw new BadRequestException(
-            `Chỉ ${sets}/${productionOrder.quantity} bộ đã qua KCS chuyền kiểm (đã đóng ${soFar}, còn đóng được ` +
-              `${packingAvailable({ orderQty: productionOrder.quantity, setsPassed: sets, packedQty: soFar })}) - ` +
+            `Chỉ ${sets}/${productionOrder.quantity} bộ đã qua KCS chuyền kiểm (đã đóng ${soFar}${received > 0 ? `, trong đó ${received} bộ nhận từ SKU đã huỷ` : ''}, còn đóng được ` +
+              `${packingAvailable({ orderQty: productionOrder.quantity, setsPassed: sets, packedQty: soFar, receivedQty: received, inTransitQty: inTransit })}) - ` +
               `không đóng ${params.boxesPacked} bộ vượt số đã qua chuyền kiểm`,
           );
         }

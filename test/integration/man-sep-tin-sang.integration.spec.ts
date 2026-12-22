@@ -500,7 +500,7 @@ describe('Gói màn Sếp - tin sáng Giám đốc + hàng chờ (integration, r
             qty: 500,
             reason: `Mo chan ${tag}`,
           },
-          m.c.ids.qlsx,
+          { id: m.c.ids.qlsx, roles: ['PRODUCTION_MANAGER'] },
         );
 
         expect(await got('STAGE_HANDOVER_OVERRIDE', qlsx2, since)).toBe(1);

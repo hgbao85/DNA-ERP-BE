@@ -23,6 +23,7 @@ describe('WorkQueueService - khsxProductionRejected chỉ đếm dòng còn tron
       purchaseProposalItem: zero(),
       purchaseProposal: zero(),
       warehouseTransfer: zero(),
+      cancelledGoodsTransfer: zero(),
       steelIssue: zero(),
       materialYieldIssue: zero(),
       materialYieldRecipeIssue: zero(),

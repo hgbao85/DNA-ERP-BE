@@ -317,7 +317,7 @@ describe('Giao nhận giữa tổ (integration, real Postgres)', () => {
           qty: 5,
           reason: 'Kho vắng người',
         },
-        w.qlsx,
+        { id: w.qlsx, roles: ['PRODUCTION_MANAGER'] },
       );
       expect(h.emitCalls().map((c) => c.type)).toContain('STAGE_HANDOVER_OVERRIDE');
       await reportHan(world, 3);
@@ -354,7 +354,7 @@ describe('Giao nhận giữa tổ (integration, real Postgres)', () => {
             qty: 1,
             reason: 'Thu',
           },
-          w.qlsx,
+          { id: w.qlsx, roles: ['PRODUCTION_MANAGER'] },
         ),
       );
       expect(msg(e)).toContain('không qua tổ Sơn');
@@ -403,7 +403,7 @@ describe('Giao nhận giữa tổ (integration, real Postgres)', () => {
           qty: 500,
           reason: 'Cây lẻ đã nhập lại kho',
         },
-        w.qlsx,
+        { id: w.qlsx, roles: ['PRODUCTION_MANAGER'] },
       );
       await cut(world, issueId, 1);
     });

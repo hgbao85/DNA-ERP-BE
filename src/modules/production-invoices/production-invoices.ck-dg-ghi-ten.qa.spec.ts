@@ -114,6 +114,7 @@ describe('ProductionInvoicesService - CK / ĐG ghi tên (QA 09/12/2026)', () => 
       transferCheckResult: {
         aggregate: jest.fn().mockResolvedValue({ _sum: { checkedQty: null } }),
         create: jest.fn().mockResolvedValue({ id: 100n }),
+        groupBy: jest.fn().mockResolvedValue([]),
         findMany: jest.fn().mockResolvedValue([{ pieceId: 30n, checkedQty: 3, defects: [] }]),
       },
       // Gói 1 (08/12/2026): mảnh lỗi KCS chuyền kiểm ghi ở bảng riêng - listTransferCheckPieces đọc thêm.
@@ -266,6 +267,21 @@ describe('ProductionInvoicesService - CK / ĐG ghi tên (QA 09/12/2026)', () => 
         expect(m('packagingRecord.create')).not.toHaveBeenCalled();
       },
     );
+  });
+
+  it('22/12/2026: bộ nhận từ SKU đã huỷ không tính vào trần "đã qua KCS chuyền kiểm" của lệnh nhận', async () => {
+    process.env.CK_DG_QR_ENABLED = 'true';
+    whSwitch(false);
+    m('transferCheckResult.groupBy').mockResolvedValue([
+      { pieceId: 30n, _sum: { checkedQty: 5 * bomPiece.qtyPerUnit } },
+    ]);
+    // Đã đóng 4, cả 4 là hàng chuyển tới; 5 bộ của lệnh đã qua kiểm -> đóng được đủ 5, không phải 1.
+    m('packagingRecord.aggregate').mockResolvedValue({ _sum: { boxesPacked: 4 } });
+    await expect(
+      service.recordPackaging('7', '20', { boxesPacked: 6 }, 'u', keeper),
+    ).rejects.toThrow('còn đóng được 5');
+    await service.recordPackaging('7', '20', { boxesPacked: 5 }, 'u', keeper);
+    expect(m('packagingRecord.create')).toHaveBeenCalledTimes(1);
   });
 
   describe('AC18: "Lần nhập gần đây" (listRecentFgEntries)', () => {

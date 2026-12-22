@@ -67,6 +67,7 @@ const KIND_LABEL: Record<LocationMovementKind, string> = {
   OPENING: 'Đếm đầu kỳ',
   ASSIGN: 'Gán PO (hàng chưa rõ PO)',
   UNASSIGN: 'Sửa gán - về chưa rõ PO',
+  TRANSFER: 'Chuyển hàng của SKU đã huỷ',
 };
 
 /**
@@ -392,7 +393,7 @@ export class ViTriKhoService {
       );
     }
     throw new ConflictException(
-      'Hàng của lần báo này đã lấy vào cont / đã xuất. Gỡ hàng khỏi cont (hoặc xử lý phiếu xuất) trước rồi mới huỷ.',
+      'Hàng của lần báo này đã lấy vào cont / đã xuất / đã chuyển sang lệnh khác. Gỡ hàng khỏi cont (hoặc xử lý phiếu) trước rồi mới huỷ.',
     );
   }
 
@@ -492,7 +493,11 @@ export class ViTriKhoService {
   async loadFlows(
     db: Pick<
       PrismaTx,
-      'packagingRecord' | 'locationStock' | 'bookingContainerLine' | 'bookingLine'
+      | 'packagingRecord'
+      | 'locationStock'
+      | 'bookingContainerLine'
+      | 'bookingLine'
+      | 'cancelledGoodsTransfer'
     >,
     ids: bigint[],
   ) {
@@ -501,7 +506,7 @@ export class ViTriKhoService {
       { packed: number; inLocationsAll: number; loading: number; outflow: number }
     >();
     if (ids.length === 0) return out;
-    const [packed, inLoc, contLines, legacyShipped] = await Promise.all([
+    const [packed, inLoc, contLines, legacyShipped, transferredOut] = await Promise.all([
       db.packagingRecord.groupBy({
         by: ['productionInvoiceItemId'],
         where: { productionInvoiceItemId: { in: ids } },
@@ -531,6 +536,12 @@ export class ViTriKhoService {
         },
         _sum: { shippedQty: true },
       }),
+      // Hàng của SKU đã huỷ đã chuyển sang lệnh khác (22/12/2026) - không còn là hàng của dòng này nên không tính "chưa cất ô".
+      db.cancelledGoodsTransfer.groupBy({
+        by: ['sourceItemId'],
+        where: { sourceItemId: { in: ids }, kind: 'PACKED' },
+        _sum: { qty: true },
+      }),
     ]);
     const get = (k: string) => {
       let e = out.get(k);
@@ -551,6 +562,7 @@ export class ViTriKhoService {
     }
     for (const r of legacyShipped)
       get(r.productionInvoiceItemId.toString()).outflow += r._sum.shippedQty ?? 0;
+    for (const r of transferredOut) get(r.sourceItemId.toString()).outflow += r._sum.qty ?? 0;
     return out;
   }
 

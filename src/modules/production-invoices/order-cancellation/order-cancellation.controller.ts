@@ -9,6 +9,8 @@ import { RequireRole } from '../../../common/decorators/require-role.decorator';
 import { RequireAssignedWarehouse } from '../../../common/decorators/require-assigned-warehouse.decorator';
 import { AuthenticatedUser } from '../../../common/interfaces/jwt-payload.interface';
 import {
+  CancelPackedTransferDto,
+  ReceivePackedTransferDto,
   ConfirmSteelReturnDto,
   ConfirmWovenReceivedDto,
   CreateOrderCancelRequestDto,
@@ -21,6 +23,7 @@ import {
 } from './order-cancellation.dto';
 import { OrderCancellationService } from './order-cancellation.service';
 import { CancelledGoodsService } from './cancelled-goods.service';
+import { PackedTransferService } from './packed-transfer.service';
 
 const VIEW = { module: PERMISSION_MODULES.PRODUCTION_INVOICE, action: PermissionAction.VIEW };
 const UPDATE = { module: PERMISSION_MODULES.PRODUCTION_INVOICE, action: PermissionAction.UPDATE };
@@ -46,6 +49,7 @@ export class OrderCancellationController {
   constructor(
     private readonly service: OrderCancellationService,
     private readonly goods: CancelledGoodsService,
+    private readonly packedTransfers: PackedTransferService,
   ) {}
 
   @Get()
@@ -102,6 +106,45 @@ export class OrderCancellationController {
   @RequirePermissions(STOCK_VIEW)
   wovenInTransit(@CurrentUser('warehouseScope') warehouseScope: string | null) {
     return this.goods.listWovenInTransit(warehouseScope);
+  }
+
+  /** Phiếu chuyển hàng đã đóng gói giữa 2 kho thành phẩm đang chờ nhận: kho giao (in phiếu) và kho nhận (xác nhận) đều thấy. */
+  @Get('packed-transfers/pending')
+  @RequirePermissions(STOCK_VIEW)
+  packedInTransit(@CurrentUser('warehouseScope') warehouseScope: string | null) {
+    return this.packedTransfers.listPending(warehouseScope);
+  }
+
+  /** 1 phiếu (mọi trạng thái) để in lại từ "Hàng của SKU đã huỷ". */
+  @Get('packed-transfers/:id')
+  @RequirePermissions(VIEW)
+  @RequireRole(BUSINESS_ROLES.PRODUCTION_PLANNER, BUSINESS_ROLES.BOSS, DEFAULT_ROLES.ADMIN)
+  packedTransfer(@Param('id') id: string) {
+    return this.packedTransfers.findOne(id);
+  }
+
+  @Post('packed-transfers/:id/receive')
+  @RequireAssignedWarehouse()
+  @RequirePermissions(STOCK_UPDATE)
+  receivePackedTransfer(
+    @Param('id') id: string,
+    @Body() dto: ReceivePackedTransferDto,
+    @CurrentUser('id') userId: string,
+    @CurrentUser('warehouseScope') warehouseScope: string | null,
+  ) {
+    return this.packedTransfers.receive(userId, id, dto, warehouseScope);
+  }
+
+  /** KHSX huỷ phiếu khi kho nhận chưa xác nhận - hàng về lại kho giao. */
+  @Post('packed-transfers/:id/cancel')
+  @RequirePermissions(UPDATE)
+  @RequireRole(BUSINESS_ROLES.PRODUCTION_PLANNER, DEFAULT_ROLES.ADMIN)
+  cancelPackedTransfer(
+    @Param('id') id: string,
+    @Body() dto: CancelPackedTransferDto,
+    @CurrentUser('id') userId: string,
+  ) {
+    return this.packedTransfers.cancel(userId, id, dto.reason);
   }
 
   @Post('woven-transfers/:id/receive')

@@ -285,6 +285,44 @@ describe('ProductionBatchesService', () => {
   });
 
   // Gói 2 (08/12/2026): công tắc thống kê nhập theo xưởng của lệnh - người làm + lô cả tổ.
+  describe('Câu 5 (21/12/2026): lệnh xưởng gia công ngoài không báo Hàn trong nhà', () => {
+    const outsourced = () =>
+      prisma.productionInvoiceItem.findUnique.mockResolvedValue({
+        workshop: { isOutsourced: true, name: 'Phú Tài' },
+      });
+
+    it('tạo lô Hàn và ghi nhận Hàn đều 400, không ghi gì', async () => {
+      outsourced();
+      await expect(
+        service.create(
+          '1',
+          { stage: MfgStage.HAN, pieceId: '40', reportedQty: 5 },
+          'u',
+          null,
+          null,
+        ),
+      ).rejects.toThrow('gia công ngoài');
+      outsourced();
+      await expect(
+        service.recordProductionBatch(
+          '1',
+          { stage: MfgStage.HAN, pieceId: '40', qty: 5 },
+          'u',
+          null,
+        ),
+      ).rejects.toThrow('gia công ngoài');
+      expect(prisma.productionBatch.create).not.toHaveBeenCalled();
+    });
+
+    it('tổ Sơn vẫn báo được (không chặn vì gia công ngoài)', async () => {
+      outsourced();
+      const err = await service
+        .create('1', { stage: MfgStage.SON, pieceId: '40', reportedQty: 5 }, 'u', null, null)
+        .catch((e: Error) => e);
+      expect(err instanceof Error ? err.message : '').not.toContain('gia công ngoài');
+    });
+  });
+
   describe('Gói 2: thống kê nhập thay (công tắc xưởng của lệnh)', () => {
     const recDto = { stage: MfgStage.PHOI, pieceId: '40', qty: 5 };
     const statsOn = (on: boolean) =>

@@ -1,3 +1,4 @@
+import { WorkshopScopeService } from '../../common/workshop-scope/workshop-scope.service';
 import { BadRequestException } from '@nestjs/common';
 import { MfgStage, ProductionInvoiceStatus } from '../../generated/prisma/client';
 import { PrismaServiceType, PrismaTx } from '../../prisma/prisma.service';
@@ -75,8 +76,11 @@ describe('StageHandoverService - giao nhận giữa tổ (24/11/2026)', () => {
     process.env.STAGE_HANDOVER_ENABLED = 'true';
   };
 
+  let userFind: jest.Mock;
+  const QLSX = { id: 'qlsx', roles: ['PRODUCTION_MANAGER'] };
   beforeEach(() => {
     on();
+    userFind = jest.fn().mockResolvedValue({ workshopId: null, workshop: null });
     db = makeDb();
     segmentStock = { lockAndReadOrderCell: jest.fn(), handoverOrderHoldings: jest.fn() };
     notifications = { emit: jest.fn().mockResolvedValue(undefined) };
@@ -85,6 +89,9 @@ describe('StageHandoverService - giao nhận giữa tổ (24/11/2026)', () => {
       segmentStock as unknown as SegmentStockService,
       { postEntry: jest.fn() } as unknown as StockLedgerService,
       notifications as unknown as NotificationsService,
+      new WorkshopScopeService({
+        user: { findUnique: userFind },
+      } as unknown as PrismaServiceType),
     );
   });
 
@@ -139,7 +146,7 @@ describe('StageHandoverService - giao nhận giữa tổ (24/11/2026)', () => {
             qty: 5,
             reason: 'kho vắng người',
           },
-          'u1',
+          QLSX,
         ),
       ).rejects.toThrow(STAGE_HANDOVER_DISABLED_MESSAGE);
     });
@@ -357,7 +364,7 @@ describe('StageHandoverService - giao nhận giữa tổ (24/11/2026)', () => {
       await expect(
         service.createOverride(
           { productionInvoiceId: '100', stage: MfgStage.HAN, qty: 2, reason: 'Kho vắng' },
-          'qlsx',
+          QLSX,
         ),
       ).rejects.toThrow('cần SKU');
       db.productionOrder.findFirst.mockResolvedValue({
@@ -375,16 +382,44 @@ describe('StageHandoverService - giao nhận giữa tổ (24/11/2026)', () => {
             qty: 2,
             reason: 'Kho vắng',
           },
-          'qlsx',
+          QLSX,
         ),
       ).rejects.toThrow('không qua tổ Hàn');
       await expect(
         service.createOverride(
           { productionInvoiceId: '100', stage: MfgStage.DAN, qty: 1, reason: 'abc' },
-          'qlsx',
+          QLSX,
         ),
       ).rejects.toThrow(BadRequestException);
       expect(db.stageHandoverOverride.create).not.toHaveBeenCalled();
+    });
+
+    // Quản lý chốt 21/12/2026 (câu 6).
+    it('QLSX gắn xưởng khác xưởng của lệnh -> 403, không ghi; Admin mở được mọi xưởng', async () => {
+      const dto = {
+        productionInvoiceId: '100',
+        stage: MfgStage.PHOI,
+        materialId: '3',
+        qty: 500,
+        reason: 'Kho vắng',
+      };
+      userFind.mockResolvedValue({
+        workshopId: 2n,
+        workshop: { name: 'Phước An', paintsFor: [], suppliesFor: [] },
+      });
+      const items = jest.fn().mockResolvedValue([{ workshopId: 1n }]);
+      (db as Record<string, unknown>).productionInvoiceItem = { findMany: items };
+      await expect(service.createOverride(dto, QLSX)).rejects.toThrow('thuộc xưởng khác');
+      expect(db.stageHandoverOverride.create).not.toHaveBeenCalled();
+
+      db.material.findUnique.mockResolvedValue(null);
+      // Admin đi tiếp qua cổng xưởng (dừng ở bước tìm vật tư của test).
+      await expect(service.createOverride(dto, { id: 'ad', roles: ['ADMIN'] })).rejects.toThrow(
+        'Không tìm thấy vật tư',
+      );
+      // Cùng xưởng: qua cổng.
+      items.mockResolvedValue([{ workshopId: 2n }]);
+      await expect(service.createOverride(dto, QLSX)).rejects.toThrow('Không tìm thấy vật tư');
     });
 
     it('Phôi: theo loại sắt (mm), ghi dòng + báo Sếp / QLSX', async () => {
@@ -409,7 +444,7 @@ describe('StageHandoverService - giao nhận giữa tổ (24/11/2026)', () => {
           qty: 500,
           reason: '  Cây lẻ nhập lại ',
         },
-        'qlsx',
+        QLSX,
       );
       expect(db.stageHandoverOverride.create).toHaveBeenCalledWith({
         data: expect.objectContaining({

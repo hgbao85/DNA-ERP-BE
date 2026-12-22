@@ -1367,7 +1367,9 @@ export class OrderCancellationService {
           materialDeadline: null,
           finishedMaterialDeadline: null,
           deliveryDeadline: item.deliveryDeadline,
-          lsxCode: moveLsx ? item.lsxCode : null,
+          // Quản lý chốt 21/12/2026 (câu 1): làm lại vẫn giữ số LSX cũ (giấy tờ nhà máy và file Kế hoạch SX đi theo số này). Đã làm dở
+          // thì dòng huỷ giữ số để tra lịch sử, dòng mới mang cùng số (unique chỉ tính dòng chưa huỷ).
+          lsxCode: item.lsxCode,
         },
       });
       replacementItemId = replacement.id;

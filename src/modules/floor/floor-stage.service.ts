@@ -65,6 +65,17 @@ export function missingPiecesOf(p: Pick<FloorProgress, 'required' | 'reported'>)
 }
 
 /**
+ * Quản lý chốt 21/12/2026 (câu 5): lệnh xưởng gia công ngoài (Phú Tài) do xưởng đó làm trọn khung - KHÔNG hiện ở danh sách báo
+ * Hàn của tổ Hàn trong nhà. KCS chấm khung khi về vẫn thấy (hàng đợi KCS đi đường queueWorkshopIdsOfPis, không qua đây); tổ Sơn
+ * vẫn thấy vì sơn ở xưởng mình.
+ */
+function hanNotOutsourced(stage: MfgStage): Prisma.ProductionInvoiceWhereInput {
+  return stage === MfgStage.HAN
+    ? { NOT: { items: { some: { workshop: { isOutsourced: true } } } } }
+    : {};
+}
+
+/**
  * Lệnh theo tổ (23/11/2026, bỏ hàng đợi xưởng): tập lệnh Hàn / Sơn công nhân tự chọn trên màn quét (spec 4.1 / 4.2 + D2) và
  * sản lượng theo lệnh cho QLSX (GET /floor/stage-progress). Không ghi gì vào DB.
  */
@@ -120,6 +131,7 @@ export class FloorStageService {
         ...(onlyPiIds ? { id: { in: onlyPiIds } } : {}),
         status: { notIn: [ProductionInvoiceStatus.DONE, ProductionInvoiceStatus.CANCELLED] },
         items: { some: { productionOrder: { floorStage: ProductionOrderFloorStage.ACTIVE } } },
+        ...hanNotOutsourced(stage),
       },
       select: PI_SELECT,
     });
@@ -154,7 +166,11 @@ export class FloorStageService {
     ].map((id) => BigInt(id));
     if (ids.length === 0) return [];
     const pis = await this.prisma.productionInvoice.findMany({
-      where: { id: { in: ids }, status: { not: ProductionInvoiceStatus.CANCELLED } },
+      where: {
+        id: { in: ids },
+        status: { not: ProductionInvoiceStatus.CANCELLED },
+        ...hanNotOutsourced(stage),
+      },
       select: PI_SELECT,
     });
     return this.filterByWorkshop(pis, workshopId, stage);

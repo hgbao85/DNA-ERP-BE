@@ -1,5 +1,6 @@
 import { WovenStockModule } from '../woven-stock/woven-stock.module';
 import { CancelledGoodsService } from './order-cancellation/cancelled-goods.service';
+import { PackedTransferService } from './order-cancellation/packed-transfer.service';
 import { SegmentStockModule } from '../segment-stock/segment-stock.module';
 import { WarehouseTransfersModule } from '../warehouse-transfers/warehouse-transfers.module';
 import { Module } from '@nestjs/common';
@@ -55,6 +56,7 @@ import { OrderCancellationService } from './order-cancellation/order-cancellatio
   ],
   providers: [
     CancelledGoodsService, // Huỷ lệnh đợt 2 - Q5/Q6
+    PackedTransferService, // Phiếu chuyển hàng đã đóng gói giữa 2 kho thành phẩm (22/12/2026)
     ProductionInvoicesService,
     AssemblyRecordsService, // Hàng gỗ/sofa (11/12/2026)
     PieceMaterialYieldPurchaseService,

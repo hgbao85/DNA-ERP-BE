@@ -3,6 +3,7 @@ import {
   ArrayMaxSize,
   ArrayMinSize,
   IsArray,
+  IsBoolean,
   IsEnum,
   IsInt,
   IsNotEmpty,
@@ -45,6 +46,14 @@ export class RecordKcsCkDefectDto {
   photoUrls!: string[];
 
   @ApiPropertyOptional() @IsOptional() @IsString() @MaxLength(500) note?: string;
+
+  @ApiPropertyOptional({
+    description:
+      'KCS đã xác nhận ghi tiếp dù tổng lỗi đã ghi + lần này vượt số mảnh đang chờ nhập đạt (mảnh sửa xong lỗi lại)',
+  })
+  @IsOptional()
+  @IsBoolean()
+  confirmOver?: boolean;
 }
 
 /** KCS ghi nhầm thì tự huỷ dòng đó, bắt buộc lý do (phụ 2, 08/12/2026). */

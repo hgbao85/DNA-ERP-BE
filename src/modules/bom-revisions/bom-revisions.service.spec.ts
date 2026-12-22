@@ -243,6 +243,52 @@ describe('BomRevisionsService', () => {
       expect(prisma.$executeRawUnsafe).not.toHaveBeenCalled();
     });
 
+    // Quản lý chốt 21/12/2026 (câu 7): huỷ bản sửa của riêng 1 nhánh.
+    it.each([
+      [
+        'manh' as const,
+        [
+          'bom_piece',
+          'bom_part',
+          'piece_bom',
+          'part_bom',
+          'piece_material_item',
+          'piece_material_yield',
+        ],
+        'WIRE',
+      ],
+      ['detail' as const, ['consumable_bom', 'bom_accessory_items'], 'CUSHION'],
+    ])('restoreBranchFromActive %s: chỉ thay dòng của nhánh đó', async (branch, tables, kind) => {
+      prisma.bomRevision.findFirst.mockImplementation((a: { where: { status: string } }) =>
+        Promise.resolve(
+          a.where.status === 'DRAFT'
+            ? draftRevision({ id: 11n, sourcePlanFormId: 5n })
+            : draftRevision({ id: 10n, status: 'ACTIVE', sourcePlanFormId: null }),
+        ),
+      );
+      prisma.$queryRaw.mockResolvedValue(
+        TABLES.map((t) => ({ table_name: t, column_name: 'materialId' })),
+      );
+      await expect(service.restoreBranchFromActive(prisma as any, 5n, 2n, branch)).resolves.toEqual(
+        { draftId: 11n, activeId: 10n },
+      );
+      const sql = prisma.$executeRawUnsafe.mock.calls.map((c: unknown[]) => c[0] as string);
+      const n = tables.length + 1;
+      expect(sql).toHaveLength(n * 2);
+      expect(sql.slice(0, n)).toEqual([
+        `DELETE FROM "bom_option" WHERE "bomRevisionId" = $1 AND "kind" = '${kind}'`,
+        ...[...tables].reverse().map((t) => `DELETE FROM "${t}" WHERE "bomRevisionId" = $1`),
+      ]);
+      expect(sql.slice(n).map((q) => /INTO "(\w+)"/.exec(q)?.[1])).toEqual([
+        ...tables,
+        'bom_option',
+      ]);
+      expect(sql[2 * n - 1]).toContain(`AND "kind" = '${kind}' ORDER BY id`);
+      expect((prisma.$executeRawUnsafe.mock.calls[n] as unknown[]).slice(1)).toEqual([11n, 10n]);
+      // bản nháp và bản đang dùng đều còn nguyên
+      expect(prisma.bomRevision.update).not.toHaveBeenCalled();
+    });
+
     it('409 khi bản SKU sở hữu đã RETIRED (SKU khác của sản phẩm đã có bản mới hơn đang dùng)', async () => {
       const retired = draftRevision({ status: 'RETIRED', sourcePlanFormId: 5n });
       prisma.bomRevision.findUnique.mockResolvedValue(retired);

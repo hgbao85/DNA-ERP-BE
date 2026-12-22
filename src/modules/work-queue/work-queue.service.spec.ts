@@ -46,6 +46,7 @@ describe('WorkQueueService', () => {
     purchaseProposalItem: { count: jest.Mock };
     purchaseProposal: { count: jest.Mock };
     warehouseTransfer: { count: jest.Mock };
+    cancelledGoodsTransfer: { count: jest.Mock };
     steelIssue: { count: jest.Mock };
     materialYieldIssue: { count: jest.Mock };
     materialYieldRecipeIssue: { count: jest.Mock };
@@ -76,6 +77,7 @@ describe('WorkQueueService', () => {
       purchaseProposalItem: { count: jest.fn().mockResolvedValue(0) },
       purchaseProposal: { count: jest.fn().mockResolvedValue(0) },
       warehouseTransfer: { count: jest.fn().mockResolvedValue(0) },
+      cancelledGoodsTransfer: { count: jest.fn().mockResolvedValue(0) },
       steelIssue: { count: jest.fn().mockResolvedValue(0) },
       materialYieldIssue: { count: jest.fn().mockResolvedValue(0) },
       materialYieldRecipeIssue: { count: jest.fn().mockResolvedValue(0) },
@@ -308,7 +310,9 @@ describe('WorkQueueService', () => {
 
   describe('Kho (WAREHOUSE_STAFF)', () => {
     it('warehouseScope null (tổng kho) - đếm mọi kho, không filter theo warehouse', async () => {
-      prisma.warehouseTransfer.count.mockResolvedValue(2);
+      prisma.warehouseTransfer.count.mockResolvedValue(1);
+      // Phiếu chuyển hàng đã đóng gói giữa 2 kho thành phẩm cộng chung số việc (22/12/2026).
+      prisma.cancelledGoodsTransfer.count.mockResolvedValue(1);
       prisma.purchaseProposalItem.count.mockResolvedValue(3);
 
       const result = await service.getWorkQueue({

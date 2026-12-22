@@ -76,6 +76,29 @@ const BOM_CHILD_TABLES = [
   'bom_option',
 ] as const;
 
+/** Bảng dòng con theo nhánh định mức - dùng khi huỷ bản sửa của riêng 1 nhánh (restoreBranchFromActive). bom_option chung 2 nhánh:
+ *  màu dây (WIRE) thuộc Định mức mảnh, màu vải nệm (CUSHION) thuộc Định mức chi tiết. */
+export type QuotaBranch = 'manh' | 'detail';
+const BOM_BRANCH_TABLES: Record<
+  QuotaBranch,
+  readonly { table: (typeof BOM_CHILD_TABLES)[number]; optionKind?: 'WIRE' | 'CUSHION' }[]
+> = {
+  manh: [
+    { table: 'bom_piece' },
+    { table: 'bom_part' },
+    { table: 'piece_bom' },
+    { table: 'part_bom' },
+    { table: 'piece_material_item' },
+    { table: 'piece_material_yield' },
+    { table: 'bom_option', optionKind: 'WIRE' },
+  ],
+  detail: [
+    { table: 'consumable_bom' },
+    { table: 'bom_accessory_items' },
+    { table: 'bom_option', optionKind: 'CUSHION' },
+  ],
+};
+
 /** PrismaServiceType (client mở rộng qua $extends) có shape tx callback khác Prisma.TransactionClient
  *  gốc - suy ra đúng type từ chính $transaction của nó, đúng idiom SkusService dùng khi gọi
  *  activateInTransaction() chung 1 transaction với PlanForm.update() (xem SkusService.approve()). */
@@ -241,14 +264,32 @@ export class BomRevisionsService {
       data: { mfgProductId: old.mfgProductId, revNo: last.revNo + 1, sourcePlanFormId: planFormId },
     });
 
-    // Sao chép theo cột thật của từng bảng (information_schema) - thêm cột mới sau này vẫn chép đủ, không phải sửa ở đây.
-    // Tên bảng là hằng trong code, tên cột lấy từ catalog Postgres - không có giá trị người dùng nào ghép vào SQL.
+    await this.copyChildRows(
+      tx,
+      BOM_CHILD_TABLES.map((table) => ({ table })),
+      old.id,
+      created.id,
+    );
+    return created.id;
+  }
+
+  /**
+   * Sao chép dòng con giữa 2 bản, theo cột thật của từng bảng (information_schema) - thêm cột mới sau này vẫn chép đủ, không phải
+   * sửa ở đây. Tên bảng / loại tuỳ chọn là hằng trong code, tên cột lấy từ catalog Postgres - không có giá trị người dùng nào ghép
+   * vào SQL.
+   */
+  private async copyChildRows(
+    tx: PrismaTx,
+    tables: readonly { table: string; optionKind?: 'WIRE' | 'CUSHION' }[],
+    fromId: bigint,
+    toId: bigint,
+  ): Promise<void> {
     const cols = await tx.$queryRaw<{ table_name: string; column_name: string }[]>`
       SELECT table_name, column_name FROM information_schema.columns
       WHERE table_schema = current_schema() AND table_name = ANY(${[...BOM_CHILD_TABLES]}::text[])
         AND column_name NOT IN ('id', 'bomRevisionId')
       ORDER BY table_name, ordinal_position`;
-    for (const table of BOM_CHILD_TABLES) {
+    for (const { table, optionKind } of tables) {
       const list = cols
         .filter((c) => c.table_name === table)
         .map((c) => `"${c.column_name}"`)
@@ -257,12 +298,11 @@ export class BomRevisionsService {
         throw new Error(`Không đọc được cột của bảng ${table} để sao chép định mức`);
       }
       await tx.$executeRawUnsafe(
-        `INSERT INTO "${table}" (${list}, "bomRevisionId") SELECT ${list}, $1 FROM "${table}" WHERE "bomRevisionId" = $2 ORDER BY id`,
-        created.id,
-        old.id,
+        `INSERT INTO "${table}" (${list}, "bomRevisionId") SELECT ${list}, $1 FROM "${table}" WHERE "bomRevisionId" = $2${optionKind ? ` AND "kind" = '${optionKind}'` : ''} ORDER BY id`,
+        toId,
+        fromId,
       );
     }
-    return created.id;
   }
 
   /** Kích hoạt bản do forkForAdminOverride() tạo, sau khi Admin đã ghi xong lên nó - khác activateInTransaction() ở chỗ
@@ -312,6 +352,39 @@ export class BomRevisionsService {
       where: { id: active.id },
       data: { sourcePlanFormId: planFormId },
     });
+  }
+
+  /**
+   * Huỷ bản sửa của RIÊNG 1 nhánh (Quản lý chốt 21/12/2026, câu 7) khi nhánh kia còn đang sửa: thay dòng của nhánh này trong bản DRAFT
+   * bằng đúng dòng của bản ACTIVE đang dùng, không đụng nhánh kia, bản DRAFT vẫn giữ. Trả id 2 bản để nơi gọi đồng bộ tick vải sofa.
+   */
+  async restoreBranchFromActive(
+    tx: PrismaTx,
+    planFormId: bigint,
+    mfgProductId: bigint,
+    branch: QuotaBranch,
+  ): Promise<{ draftId: bigint; activeId: bigint }> {
+    await lockBusinessKey(tx, `bom-revision:product:${mfgProductId}`);
+    const draft = await tx.bomRevision.findFirst({
+      where: { sourcePlanFormId: planFormId, status: BomRevisionStatus.DRAFT },
+    });
+    const active = await tx.bomRevision.findFirst({
+      where: { mfgProductId, status: BomRevisionStatus.ACTIVE },
+    });
+    if (!draft || !active || active.sourcePlanFormId !== null) {
+      throw new ConflictException(
+        'SKU này không ở trạng thái "đang sửa lại mã đã duyệt" (không có bản nháp sửa lại hoặc bản đang dùng) - không huỷ được',
+      );
+    }
+    const tables = BOM_BRANCH_TABLES[branch];
+    for (const { table, optionKind } of [...tables].reverse()) {
+      await tx.$executeRawUnsafe(
+        `DELETE FROM "${table}" WHERE "bomRevisionId" = $1${optionKind ? ` AND "kind" = '${optionKind}'` : ''}`,
+        draft.id,
+      );
+    }
+    await this.copyChildRows(tx, tables, active.id, draft.id);
+    return { draftId: draft.id, activeId: active.id };
   }
 
   private async retireActiveAndActivate(tx: PrismaTx, revision: BomRevision): Promise<BomRevision> {

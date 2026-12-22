@@ -52,6 +52,12 @@ describe('ck-dg-caps.util (Chuyền kiểm / Đóng gói QR, 24/11/2026)', () =>
       expect(packingAvailable({ orderQty: 10, setsPassed: 6, packedQty: 2 })).toBe(4);
       expect(packingAvailable({ orderQty: 10, setsPassed: 50, packedQty: 7 })).toBe(3);
     });
+    it('bộ nhận từ SKU đã huỷ không cần qua chuyền kiểm của lệnh; bộ đang chuyển tới giữ chỗ', () => {
+      // Lệnh 10, nhận 2, lệnh tự làm 8 và cả 8 đã qua kiểm: đóng được đủ 8.
+      const base = { orderQty: 10, setsPassed: 8, packedQty: 2, receivedQty: 2 };
+      expect(packingAvailable(base)).toBe(8);
+      expect(packingAvailable({ ...base, inTransitQty: 3 })).toBe(5);
+    });
     it('không âm', () => {
       expect(packingAvailable({ orderQty: 10, setsPassed: 2, packedQty: 5 })).toBe(0);
     });

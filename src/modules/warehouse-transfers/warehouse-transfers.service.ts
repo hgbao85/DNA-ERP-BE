@@ -41,8 +41,8 @@ import {
   isValidTransferRoute,
   PIECE_TRANSFER_LEAVES_FRAME,
   PIECE_TRANSFER_TO_PAINT,
-  transferWarehouseShortCode,
 } from './transfer-routes.constant';
+import { nextTransferCode } from './transfer-code.util';
 import { RealtimeService } from '../../realtime/realtime.service';
 import { WorkshopMovePart, WorkshopMoveService } from './workshop-move.service';
 import { lenhDisplayCode } from '../../common/utils/lenh-code.util';
@@ -365,7 +365,7 @@ export class WarehouseTransfersService {
       // hại (2 thủ kho tạo phiếu cùng lúc) thành lỗi giả phải tự bấm lại. Khoá theo năm (cùng phạm
       // vi với prefix `CK-{year}-`) serialize đúng phần đếm+tạo, cùng idiom lockBusinessKey() đã
       // dùng ở createPieceTransfer() - tự nhả khi transaction này commit/rollback.
-      const code = await this.nextTransferCode(tx, fromWarehouse);
+      const code = await nextTransferCode(tx, fromWarehouse);
 
       const lineItems: {
         materialId: bigint;
@@ -615,7 +615,7 @@ export class WarehouseTransfersService {
       }
 
       // Cùng khoá/dãy số với create() (CK-<mã kho giao>-NNN) - xem nextTransferCode().
-      const code = await this.nextTransferCode(tx, fromWarehouse);
+      const code = await nextTransferCode(tx, fromWarehouse);
 
       const plan = await this.getPieceTransferPlan(orderIds, tx, toPaint ? 'TO_PAINT' : 'OUT');
       const planByKey = new Map(plan.map((p) => [`${p.productionOrderId}:${p.pieceId}`, p]));
@@ -1681,7 +1681,7 @@ export class WarehouseTransfersService {
         // Rà soát 14/11 CK4 (nhóm B 16/11): số chuyển từng dòng = phần còn giữ cho lệnh ở kho gửi, nhưng giữ chỗ không bảo đảm
         // tồn thật (sửa tồn tay, dữ liệu cũ) - kho gửi phải còn đủ tồn thật sau khi trừ mọi phiếu chuyển đang chờ nhận khác.
         await this.assertWorkshopMoveStockInTx(tx, fromWarehouse, plan.lines);
-        const code = await this.nextTransferCode(tx, fromWarehouse);
+        const code = await nextTransferCode(tx, fromWarehouse);
         return tx.warehouseTransfer.create({
           data: {
             code,
@@ -1735,32 +1735,6 @@ export class WarehouseTransfersService {
         `Không tắt được thông báo chuyển hàng đổi xưởng: ${(error as Error).message}`,
       );
     }
-  }
-
-  private async nextTransferCode(tx: PrismaTx, fromWarehouse: Warehouse): Promise<string> {
-    // v8 4.8 (09/11/2026): CK-<mã kho giao>-NNN, đếm liên tục theo từng kho giao (không theo năm). Khoá theo mã kho giao rồi
-    // mới đếm - 2 phiếu cùng kho giao tạo đồng thời không ra trùng số (sự cố 15/09/2026 với cách đếm cũ ngoài khoá).
-    const workshop = fromWarehouse.workshopId
-      ? await tx.workshop.findUnique({
-          where: { id: fromWarehouse.workshopId },
-          select: { code: true },
-        })
-      : null;
-    const prefix = `CK-${transferWarehouseShortCode({ ...fromWarehouse, workshopCode: workshop?.code ?? null })}-`;
-    await lockBusinessKey(tx, `warehouse-transfer-code:${prefix}`);
-    // K6 16/11: số tiếp theo = số LỚN NHẤT đang có + 1, chỉ tính mã đúng dạng <prefix><chữ số>. Trước đây ĐẾM mọi mã bắt đầu
-    // bằng prefix: kho có mã ngắn dạng tiền tố của kho khác (vd mã kho tự do "ABC" và "ABC-X" -> CK-ABC- và CK-ABC-X-) đếm lẫn
-    // phiếu của nhau, ra số nhảy cóc hoặc trùng (code @unique -> lỗi tạo phiếu).
-    const rows = await tx.warehouseTransfer.findMany({
-      where: { code: { startsWith: prefix } },
-      select: { code: true },
-    });
-    let max = 0;
-    for (const { code } of rows) {
-      const rest = code.slice(prefix.length);
-      if (/^\d+$/.test(rest)) max = Math.max(max, Number(rest));
-    }
-    return `${prefix}${String(max + 1).padStart(3, '0')}`;
   }
 
   /**

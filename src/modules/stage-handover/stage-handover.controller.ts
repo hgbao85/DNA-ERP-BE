@@ -41,8 +41,8 @@ export class StageHandoverController {
   /** Bảng theo dõi của QLSX. */
   @Get('board')
   @RequirePermissions(BATCH_VIEW)
-  board(@Query() query: StageHandoverBoardQueryDto) {
-    return this.service.getBoard(query.productionInvoiceId);
+  board(@Query() query: StageHandoverBoardQueryDto, @CurrentUser() user: AuthenticatedUser) {
+    return this.service.getBoard(query.productionInvoiceId, { id: user.id, roles: user.roles });
   }
 
   @Get('overrides')
@@ -51,13 +51,16 @@ export class StageHandoverController {
     return this.service.listOverrides(query.productionInvoiceId);
   }
 
-  /** QLSX mở chặn có lý do - chỉ nâng trần theo hàng đã nhận, không nâng trần kế hoạch. */
+  /** QLSX mở chặn có lý do - chỉ nâng trần theo hàng đã nhận, không nâng trần kế hoạch. QLSX gắn xưởng chỉ mở cho lệnh xưởng mình. */
   @Post('overrides')
   @HttpCode(201)
   @RequirePermissions(BATCH_VIEW)
   @RequireRole(BUSINESS_ROLES.PRODUCTION_MANAGER, DEFAULT_ROLES.ADMIN)
-  createOverride(@Body() dto: CreateStageHandoverOverrideDto, @CurrentUser('id') userId: string) {
-    return this.service.createOverride(dto, userId);
+  createOverride(
+    @Body() dto: CreateStageHandoverOverrideDto,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.service.createOverride(dto, { id: user.id, roles: user.roles });
   }
 
   // ─── Đầu kỳ ngày bật (câu 2, chốt 28/11/2026 cách 1) ───────────────────────────────────────

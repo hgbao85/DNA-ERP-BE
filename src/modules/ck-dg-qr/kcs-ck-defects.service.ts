@@ -28,6 +28,15 @@ const personName = (u: Person): string | null =>
  *   ghi ≤ số chưa qua kiểm (Hiện có − đã kiểm đạt) - cùng khoá `transfer-check:<item>:<mảnh>` với thủ kho.
  * - "Trả về làm lại" chỉ ghi số theo dõi, xưởng tự xử lý (như KCS chấm đợt ở phần quét).
  */
+/** Câu cảnh báo ghi lỗi trùng - FE dùng cùng câu (KcsGhiLoiPanel). */
+export const kcsDefectOverMessage = (
+  piece: string,
+  recorded: number,
+  qty: number,
+  unchecked: number,
+): string =>
+  `${piece}: đã ghi ${recorded} lỗi, thêm ${qty} là ${recorded + qty}, nhiều hơn ${unchecked} mảnh đang chờ nhập đạt. Mảnh sửa xong lại lỗi thì xác nhận để ghi tiếp; ghi trùng thì bỏ.`;
+
 @Injectable()
 export class KcsCkDefectsService {
   private readonly logger = new Logger(KcsCkDefectsService.name);
@@ -147,6 +156,14 @@ export class KcsCkDefectsService {
       if (qty > unchecked) {
         throw new BadRequestException(
           `${bomPiece.piece.name}: ghi ${qty} mảnh lỗi nhưng chỉ còn ${unchecked} mảnh đã về chuyền kiểm mà chưa qua kiểm`,
+        );
+      }
+      // Quản lý chốt 21/12/2026 (câu 2): vẫn cho ghi lỗi nhiều lần (mảnh sửa xong có thể lỗi lại), nhưng tổng lỗi đã ghi + lần này
+      // vượt số đang chờ nhập đạt thì KCS phải xác nhận lần nữa - chặn ghi trùng do bấm nhầm.
+      const recorded = p?.kcsDefectQty ?? 0;
+      if (recorded + qty > unchecked && !dto.confirmOver) {
+        throw new ConflictException(
+          kcsDefectOverMessage(bomPiece.piece.name, recorded, qty, unchecked),
         );
       }
       return tx.transferCheckKcsDefect.create({

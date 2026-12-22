@@ -19,6 +19,7 @@ import { PERMISSION_MODULES } from '../../common/constants/permission-modules.co
 import { BUSINESS_ROLES, DEFAULT_ROLES } from '../../common/constants/roles.constant';
 import { PaginationQueryDto } from '../../common/dto/pagination-query.dto';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
+import type { AuthenticatedUser } from '../../common/interfaces/jwt-payload.interface';
 import { RequirePermissions } from '../../common/decorators/require-permissions.decorator';
 import { RequireRole } from '../../common/decorators/require-role.decorator';
 import { CreateSkuDto } from './dto/create-sku.dto';
@@ -172,7 +173,7 @@ export class SkusController {
     return this.skusService.reopenForEdit(id, 'manh');
   }
 
-  // Huỷ sửa lại: bỏ bản đang sửa, SKU về đã duyệt với định mức đang dùng (xem SkusService.cancelReopen).
+  // Huỷ sửa lại: mỗi tài khoản định mức chỉ huỷ bản sửa của phần mình (mảnh / chi tiết), Admin huỷ cả SKU (xem SkusService.cancelReopen).
   @Post(':id/reopen/cancel')
   @RequirePermissions(UPDATE)
   @RequireRole(
@@ -180,8 +181,8 @@ export class SkusController {
     BUSINESS_ROLES.SPEC_ACCESSORY_PACKAGING_STAFF,
     DEFAULT_ROLES.ADMIN,
   )
-  cancelReopen(@Param('id') id: string, @CurrentUser('id') actorUserId: string) {
-    return this.skusService.cancelReopen(id, actorUserId);
+  cancelReopen(@Param('id') id: string, @CurrentUser() user: AuthenticatedUser) {
+    return this.skusService.cancelReopen(id, user.id, user.roles);
   }
 
   @Post(':id/approve-parts')
