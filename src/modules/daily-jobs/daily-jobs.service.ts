@@ -7,8 +7,9 @@ import {
   OnModuleInit,
 } from '@nestjs/common';
 import { PRISMA_SERVICE, PrismaServiceType } from '../../prisma/prisma.service';
-import { VN_OFFSET_MS, vnDayKey, vnDayStart } from '../../common/utils/floor-stats.util';
+import { VN_OFFSET_MS, vnDayKey } from '../../common/utils/floor-stats.util';
 import { addDays } from '../../common/utils/timeline-suggest.util';
+import { dataHealthSlotStart } from '../data-health/data-health.slot';
 import { DataHealthService } from '../data-health/data-health.service';
 import {
   MilestoneBoard,
@@ -105,7 +106,8 @@ const joinLines = (lines: string[]) =>
  * ai dùng - dữ liệu cũng chỉ đổi khi có người dùng, nên kiểm lúc thức là đủ). Tắt bằng `DAILY_JOBS=off`; không chạy khi test.
  *
  * Mỗi lần kiểm:
- *  1. "Kiểm tra dữ liệu": nếu hôm nay (giờ VN) chưa có lần tự chạy nào thì chạy 1 lần.
+ *  1. "Kiểm tra dữ liệu": 2 lượt mỗi ngày (từ 0 giờ và từ 12 giờ giờ VN); lượt nào chưa có lần tự chạy xong thì chạy 1 lần, và
+ *     chạy lại khi lần xong gần nhất thiếu mã phép kiểm đang khai (lên bản có phép kiểm mới).
  *  2. Cảnh báo CRITICAL "nguy cơ trễ hạn giao" theo Bảng mốc: mở cho dòng mới có nguy cơ, cập nhật khi số ngày/số đã đóng
  *     gói đổi, đóng khi hết nguy cơ hoặc lệnh đã Kết thúc.
  *  3. Từ 07:00 giờ VN: tin sáng (vật tư cho Mua hàng + thủ kho; tiến độ cho KHSX + QLSX; mảnh chưa có phôi cho tổ Phôi; vật tư
@@ -212,14 +214,29 @@ export class DailyJobsService implements OnModuleInit, OnModuleDestroy {
   }
 
   async runDataHealthIfDue(now: Date): Promise<void> {
-    const start = vnDayStart(vnDayKey(now))!;
+    // Mốc lượt 0h / 12h giờ VN - dùng chung với cờ "số liệu cũ" của màn Kiểm tra dữ liệu (22/12/2026).
+    const slotStart = dataHealthSlotStart(now);
     const ran = await this.prisma.dataHealthRun.findFirst({
       // Chỉ tính lần đã CHẠY XONG - lần lỗi giữa chừng (vd đồng bộ phát hiện quá thời gian) để lại dòng chưa có finishedAt, tính
-      // cả nó thì cả ngày không kiểm lại (review 32.26).
-      where: { trigger: 'CRON', startedAt: { gte: start }, finishedAt: { not: null } },
+      // cả nó thì cả lượt không kiểm lại (review 32.26). "Kiểm ngay" (MANUAL) không thay lượt tự chạy.
+      where: { trigger: 'CRON', startedAt: { gte: slotStart }, finishedAt: { not: null } },
       select: { id: true },
     });
-    if (ran) return;
+    if (ran) {
+      // Lần chạy xong gần nhất (CRON hoặc MANUAL) thiếu mã phép kiểm đang khai (lên bản có phép kiểm mới) -> chạy lại, khỏi để
+      // thẻ hiện "Chưa kiểm" tới lượt sau. Mã = -1 (phép kiểm lỗi) vẫn tính là có mã, không chạy lại mỗi 10 phút.
+      const latest = await this.prisma.dataHealthRun.findFirst({
+        where: { finishedAt: { not: null } },
+        orderBy: { startedAt: 'desc' },
+        select: { summary: true },
+      });
+      const summary = (latest?.summary ?? null) as Record<string, unknown> | null;
+      const complete =
+        summary !== null &&
+        typeof summary === 'object' &&
+        this.dataHealth.checks.every((c) => c.code in summary);
+      if (complete) return;
+    }
     try {
       await this.dataHealth.run('CRON');
     } catch (err) {

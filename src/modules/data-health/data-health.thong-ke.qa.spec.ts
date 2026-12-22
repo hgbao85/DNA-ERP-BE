@@ -1,4 +1,12 @@
+import type { Prisma } from '../../generated/prisma/client';
 import { DATA_HEALTH_CHECKS, DataHealthCheck, ROW_LIMIT } from './data-health.checks';
+
+/** Câu SQL của phép kiểm; chạy được với kiểu cũ (`sql` bắt buộc) lẫn kiểu mới (union `sql | load`). */
+function sqlOfCheck(c: DataHealthCheck): Prisma.Sql {
+  const code = c.code;
+  if ('sql' in c && c.sql) return c.sql;
+  throw new Error(`${code} chạy bằng hàm, không có SQL`);
+}
 
 /**
  * UB12 (QA, gói 2, 08/12/2026) - mục "Kiểm tra dữ liệu" cho K10 / Q8 / Q7d: soát TRƯỚC ngày bật công tắc xưởng.
@@ -17,7 +25,7 @@ function checkOf(code: string): DataHealthCheck {
   return c;
 }
 /** Câu SQL gộp khoảng trắng, để so điều kiện không phụ thuộc cách xuống dòng. */
-const sqlOf = (code: string) => checkOf(code).sql.sql.replace(/\s+/gu, ' ');
+const sqlOf = (code: string) => sqlOfCheck(checkOf(code)).sql.replace(/\s+/gu, ' ');
 
 describe.each([WORKERS, STATIONS, REPORTS])('UB12 khuôn phép kiểm "%s" (K10)', (code) => {
   it('có mặt đúng 1 lần, tiêu đề + mô tả + gợi ý bằng tiếng Việt', () => {
@@ -40,7 +48,7 @@ describe.each([WORKERS, STATIONS, REPORTS])('UB12 khuôn phép kiểm "%s" (K10)
       expect(col.label.length).toBeGreaterThan(0);
     }
     expect(sql).toMatch(/\bLIMIT\b/u);
-    expect(c.sql.values).toContain(ROW_LIMIT);
+    expect(sqlOfCheck(c).values).toContain(ROW_LIMIT);
   });
 
   it('chỉ đọc: không ghi, không khoá dòng (chạy nền mỗi ngày giữa giờ làm)', () => {

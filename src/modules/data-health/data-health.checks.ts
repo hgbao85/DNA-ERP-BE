@@ -1,4 +1,10 @@
 import { Prisma } from '../../generated/prisma/client';
+import type { PrismaServiceType } from '../../prisma/prisma.service';
+import type { DataHealthAreaCode } from './data-health.areas';
+import { ROW_LIMIT } from './data-health.constants';
+import { loadStaleKcsRows } from './data-health.kcs';
+
+export { ROW_LIMIT };
 
 export type DataHealthSeverity = 'HIGH' | 'MEDIUM' | 'LOW';
 
@@ -9,16 +15,19 @@ export interface DataHealthColumn {
 
 /**
  * Một phép kiểm "Kiểm tra dữ liệu" (2026-10-28, changelog 2026-09-25 mục 32.19-32.20). CHỈ ĐỌC - câu SQL không được ghi/khoá
- * gì (không FOR UPDATE), vì tự chạy nền mỗi ngày (lúc máy chủ thức, có thể giữa giờ làm) và cả khi Admin bấm "Kiểm ngay".
+ * gì (không FOR UPDATE), vì tự chạy nền 2 lần mỗi ngày (lượt 0 giờ và 12 giờ giờ VN, lúc máy chủ thức, có thể giữa giờ làm)
+ * và cả khi Admin bấm "Kiểm ngay".
  *
  * `sql` PHẢI trả cột `entity_key` (khoá ổn định của đối tượng, để nhận ra cùng 1 dòng giữa các lần chạy) + đúng các cột khai ở
  * `columns` (FE dựng bảng theo `columns`, không biết gì riêng về từng phép kiểm). Mọi phép kiểm tự `LIMIT ${ROW_LIMIT}`.
  *
- * Đợt 1 chỉ kiểm dòng VẬT TƯ (materialId), CHƯA kiểm đoạn cắt / mảnh / biến thể: DB test có rất nhiều đoạn tồn âm mà chưa rõ có
+ * Các phép kiểm tồn kho / sổ cái chỉ kiểm dòng VẬT TƯ (materialId), CHƯA kiểm đoạn cắt / mảnh / biến thể: DB test có rất nhiều đoạn tồn âm mà chưa rõ có
  * phải đúng nghiệp vụ (đoạn dư để dưới xưởng, xuất trước nhập) - kiểm luôn thì toàn báo nhầm.
  */
-export interface DataHealthCheck {
+interface DataHealthCheckBase {
   code: string;
+  /** Bước của luồng ERP mà phép kiểm thuộc về (22/12/2026) - BẮT BUỘC để tsc báo khi thêm phép kiểm mà quên gán. */
+  area: DataHealthAreaCode;
   title: string;
   severity: DataHealthSeverity;
   /** Vì sao bất thường này đáng lo (hiện cho Admin). */
@@ -26,11 +35,29 @@ export interface DataHealthCheck {
   /** Gợi ý xử lý. */
   hint: string;
   columns: DataHealthColumn[];
-  sql: Prisma.Sql;
 }
 
-/** Trần số dòng mỗi phép kiểm trả về - đủ để thấy vấn đề, không làm nổ bảng phát hiện nếu 1 lỗi lan rộng. */
-export const ROW_LIMIT = 500;
+/**
+ * Phép kiểm chạy bằng hàm (vòng 3): trả các dòng giống hệt dạng `$queryRaw` (có `entity_key` + đúng các cột khai ở `columns`),
+ * tự xếp và tự cắt tối đa ROW_LIMIT dòng. `now` = giờ bắt đầu lần chạy. CHỈ ĐỌC.
+ */
+export type DataHealthLoader = (
+  db: PrismaServiceType,
+  now: Date,
+  ctx?: DataHealthLoaderContext,
+) => Promise<Record<string, unknown>[]>;
+
+/**
+ * Ngữ cảnh service đưa cho loader (22/12/2026). `activeSolveIds`: id lượt tính cắt đang chờ / đang chạy trong hàng đợi trong BỘ NHỚ
+ * của tiến trình này (rỗng khi không lấy được service tính cắt). Loader cũ không dùng tham số này.
+ */
+export interface DataHealthLoaderContext {
+  activeSolveIds: string[];
+}
+
+/** Đúng MỘT trong hai: `sql` (câu SQL) hoặc `load` (hàm). */
+export type DataHealthCheck = DataHealthCheckBase &
+  ({ sql: Prisma.Sql; load?: never } | { load: DataHealthLoader; sql?: never });
 
 /** Lọc dòng sổ cái / tồn kho chỉ của VẬT TƯ (không phải đoạn, mảnh, biến thể). */
 const MATERIAL_ROW = Prisma.sql`"materialId" IS NOT NULL AND "segmentSpecId" IS NULL AND "pieceId" IS NULL
@@ -48,9 +75,117 @@ const SHARED_POOL_OUTPUT_RECIPE = (materialRef: string) =>
   Prisma.sql`SELECT 1 FROM material_yield_recipes ytc
     WHERE ytc."outputMaterialId" = ${Prisma.raw(materialRef)} AND ytc."isActive" AND ytc."sharedPoolSince" IS NOT NULL`;
 
+/**
+ * Mã lệnh hiển thị theo cùng luật `lenhDisplayCode` / `loadLenhDisplayCodes` (src/common/utils/lenh-code.util.ts): các số LSX
+ * KHÁC NHAU (đã bỏ khoảng trắng hai đầu, khác rỗng) của MỌI dòng của PI - kể cả dòng đã huỷ - theo thứ tự dòng (id tăng, lấy lần
+ * xuất hiện đầu), nối " + "; không có thì mã PI. `piIdExpr` là biểu thức SQL (do code này viết, không phải dữ liệu người dùng)
+ * cho id của PI.
+ */
+const lenhCodeSql = (piIdExpr: string) =>
+  Prisma.sql`coalesce((SELECT string_agg(t.code, ' + ' ORDER BY t.first_id) FROM (
+      SELECT btrim(x."lsxCode", chr(32) || chr(9) || chr(10) || chr(13)) AS code, min(x.id) AS first_id
+      FROM production_invoice_items x
+      WHERE x."productionInvoiceId" = ${Prisma.raw(piIdExpr)} AND x."lsxCode" IS NOT NULL
+        AND btrim(x."lsxCode", chr(32) || chr(9) || chr(10) || chr(13)) <> ''
+      GROUP BY 1) t),
+    (SELECT code FROM production_invoices WHERE id = ${Prisma.raw(piIdExpr)}))`;
+
+/** 'DD/MM/YYYY HH:mm' giờ VN (UTC+7, không giờ mùa hè) - độc lập múi giờ máy. */
+function formatVnDateTime(d: Date): string {
+  const v = new Date(d.getTime() + 7 * 3_600_000).toISOString();
+  return `${v.slice(8, 10)}/${v.slice(5, 7)}/${v.slice(0, 4)} ${v.slice(11, 16)}`;
+}
+
+/**
+ * Lượt tính cắt treo (22/12/2026, góp ý B điểm 4): lượt CALCULATING quá 30 phút TRỪ các lượt còn trong hàng đợi / đang chạy của
+ * máy chủ (`ctx.activeSolveIds`) - lượt chờ lâu vì hàng đợi dài không phải treo. Mã lệnh theo cùng luật `lenhCodeSql`: các LSX
+ * khác nhau của MỌI dòng PI (kể cả dòng đã huỷ) nối " + ", không có thì mã PI. CHỈ ĐỌC.
+ */
+async function loadCuttingStuckRows(
+  db: PrismaServiceType,
+  now: Date,
+  ctx?: DataHealthLoaderContext,
+): Promise<Record<string, unknown>[]> {
+  const active = (ctx?.activeSolveIds ?? [])
+    .filter((id) => /^\d+$/.test(id))
+    .map((id) => BigInt(id));
+  const invoiceSelect = {
+    code: true,
+    items: { select: { lsxCode: true }, orderBy: { id: 'asc' as const } },
+  };
+  const rows = await db.cuttingProposal.findMany({
+    where: {
+      status: 'CALCULATING',
+      requestedAt: { lt: new Date(now.getTime() - 30 * 60_000) },
+      ...(active.length > 0 ? { id: { notIn: active } } : {}),
+    },
+    orderBy: { requestedAt: 'asc' },
+    take: ROW_LIMIT,
+    select: {
+      id: true,
+      requestedAt: true,
+      productionOrderId: true,
+      productionInvoiceId: true,
+      productionInvoice: { select: invoiceSelect },
+      productionOrder: {
+        select: {
+          productionInvoiceItem: { select: { productionInvoice: { select: invoiceSelect } } },
+        },
+      },
+      requestedBy: { select: { firstName: true, lastName: true } },
+    },
+  });
+  return rows.map((cp) => {
+    const pi = cp.productionInvoice ?? cp.productionOrder?.productionInvoiceItem?.productionInvoice;
+    const lsx: string[] = [];
+    for (const it of pi?.items ?? []) {
+      const c = it.lsxCode?.trim();
+      if (c && !lsx.includes(c)) lsx.push(c);
+    }
+    const name = cp.requestedBy
+      ? `${cp.requestedBy.lastName} ${cp.requestedBy.firstName}`.trim()
+      : '';
+    return {
+      entity_key: `cp:${cp.id}`,
+      lenh: lsx.length > 0 ? lsx.join(' + ') : (pi?.code ?? null),
+      loai_luot:
+        cp.productionOrderId === null && cp.productionInvoiceId === null
+          ? 'Trước khi tạo lệnh'
+          : 'Của lệnh',
+      nguoi_tinh: name || '-',
+      bat_dau_tinh: formatVnDateTime(cp.requestedAt),
+      so_phut: Math.floor((now.getTime() - cp.requestedAt.getTime()) / 60_000),
+    };
+  });
+}
+
+/**
+ * Dòng phiếu xuất của đối tượng ĐÃ CHẾT (SKU đã huỷ, lệnh đã huỷ / hoàn thành, hoặc mọi SKU còn hiệu lực đã Kết thúc): dùng chung
+ * cho DRAFT_SLIP_DEAD_TARGET (bắt) và STALE_DRAFT_SLIP (loại ra) để một phiếu chỉ hiện ở một thẻ. Bí danh: l (dòng phiếu), o, i, pi.
+ */
+const DEAD_SLIP_LINE_FROM = Prisma.sql`issue_slip_lines l
+  LEFT JOIN production_orders o ON o.id = l."productionOrderId"
+  LEFT JOIN production_invoice_items i ON i.id = o."productionInvoiceItemId"
+  JOIN production_invoices pi ON pi.id = coalesce(l."productionInvoiceId", i."productionInvoiceId")`;
+const DEAD_SLIP_LINE_WHERE = Prisma.sql`(i."cancelledAt" IS NOT NULL OR pi.status IN ('CANCELLED', 'DONE')
+  OR (
+    EXISTS (SELECT 1 FROM production_invoice_items ai WHERE ai."productionInvoiceId" = pi.id AND ai."cancelledAt" IS NULL)
+    AND NOT EXISTS (
+      SELECT 1 FROM production_invoice_items ai
+      LEFT JOIN production_orders ao ON ao."productionInvoiceItemId" = ai.id
+      WHERE ai."productionInvoiceId" = pi.id AND ai."cancelledAt" IS NULL
+        AND ao."floorStage" IS DISTINCT FROM 'FINISHED')))`;
+
+/** Nhãn tiếng Việt của tổ sản xuất (cột `colRef` kiểu MfgStage). */
+const stageLabelSql = (colRef: string) =>
+  Prisma.raw(
+    `CASE ${colRef}::text WHEN 'PHOI' THEN 'Phôi' WHEN 'HAN' THEN 'Hàn' WHEN 'SON' THEN 'Sơn' WHEN 'GO' THEN 'Gỗ' WHEN 'DAN' THEN 'Đan' ELSE ${colRef}::text END`,
+  );
+
 export const DATA_HEALTH_CHECKS: DataHealthCheck[] = [
   {
     code: 'STOCK_LEDGER_MISMATCH',
+    area: 'TON_KHO',
     title: 'Tồn kho lệch sổ cái',
     severity: 'HIGH',
     description:
@@ -93,6 +228,7 @@ export const DATA_HEALTH_CHECKS: DataHealthCheck[] = [
   },
   {
     code: 'NEGATIVE_STOCK',
+    area: 'TON_KHO',
     title: 'Tồn kho âm',
     severity: 'HIGH',
     description: 'Kho thật đang có số tồn nhỏ hơn 0 - đã xuất nhiều hơn số từng nhập.',
@@ -119,6 +255,7 @@ export const DATA_HEALTH_CHECKS: DataHealthCheck[] = [
   {
     // Lỗi C (R7, AC18): Hàn báo mảnh tự trừ tồn chung, không chặn - tồn chung chốt / pat âm là cảnh báo, không phải lỗi dữ liệu.
     code: 'SHARED_POOL_NEGATIVE_STOCK',
+    area: 'PHOI_HAN_SON',
     title: 'Tồn chung âm — kho đếm lại',
     severity: 'LOW',
     description:
@@ -147,6 +284,7 @@ export const DATA_HEALTH_CHECKS: DataHealthCheck[] = [
     // Lỗi C (AC10): kiểu (i) pat cắt từ la tấm theo lệnh (piece_material_yield) cùng lúc kiểu (ii) pat tồn chung (piece_material_item)
     // trên cùng bản định mức, cùng nguyên liệu - có thể khai trùng 1 pat 2 lần.
     code: 'PAT_TWO_KINDS',
+    area: 'DINH_MUC',
     title: 'SKU khai pat 2 kiểu — soát trùng',
     severity: 'MEDIUM',
     description:
@@ -175,6 +313,7 @@ export const DATA_HEALTH_CHECKS: DataHealthCheck[] = [
   {
     // Lỗi C (R7, D3): mảnh có dòng chốt / pat tồn chung mà không qua Hàn lẫn Sơn thì không có lần báo nào trừ tồn chung.
     code: 'SHARED_POOL_PIECE_NO_CONSUME_STAGE',
+    area: 'DINH_MUC',
     title: 'Mảnh có chốt / pat tồn chung nhưng không qua Hàn lẫn Sơn',
     severity: 'MEDIUM',
     description:
@@ -201,6 +340,7 @@ export const DATA_HEALTH_CHECKS: DataHealthCheck[] = [
   },
   {
     code: 'RESERVED_OVER_STOCK',
+    area: 'TON_KHO',
     title: 'Hàng đang giữ nhiều hơn tồn thật',
     severity: 'HIGH',
     description:
@@ -241,6 +381,7 @@ export const DATA_HEALTH_CHECKS: DataHealthCheck[] = [
   },
   {
     code: 'FINISHED_PI_HOLDING',
+    area: 'TON_KHO',
     title: 'PI đã Kết thúc mà vẫn giữ hàng dư',
     severity: 'MEDIUM',
     description:
@@ -266,6 +407,7 @@ export const DATA_HEALTH_CHECKS: DataHealthCheck[] = [
   },
   {
     code: 'RESERVATION_OVERCONSUMED',
+    area: 'TON_KHO',
     title: 'Đã rút nhiều hơn phần giữ',
     severity: 'MEDIUM',
     description:
@@ -290,6 +432,7 @@ export const DATA_HEALTH_CHECKS: DataHealthCheck[] = [
   },
   {
     code: 'FINISHED_PI_OPEN_PURCHASE',
+    area: 'MUA_HANG',
     title: 'PI đã Kết thúc còn đơn mua đang nhận dở',
     severity: 'MEDIUM',
     description:
@@ -316,6 +459,7 @@ export const DATA_HEALTH_CHECKS: DataHealthCheck[] = [
   },
   {
     code: 'PI_WITHOUT_PURCHASE',
+    area: 'MUA_HANG',
     title: 'PI đã có lệnh sản xuất nhưng không có đề xuất mua',
     severity: 'MEDIUM',
     description:
@@ -338,6 +482,7 @@ export const DATA_HEALTH_CHECKS: DataHealthCheck[] = [
   {
     // Người dùng chốt Q7 (32.27): mỗi vật tư mua có đúng 1 NV mua phụ trách, không trùng nhau - thiếu người là quên khai báo.
     code: 'MATERIAL_WITHOUT_BUYER',
+    area: 'MUA_HANG',
     title: 'Vật tư mua chưa có người mua phụ trách',
     severity: 'MEDIUM',
     description:
@@ -361,6 +506,7 @@ export const DATA_HEALTH_CHECKS: DataHealthCheck[] = [
   },
   {
     code: 'MILESTONE_ORDER',
+    area: 'DON_LENH',
     title: 'Mốc thời gian sai thứ tự',
     severity: 'LOW',
     description:
@@ -415,6 +561,7 @@ export const DATA_HEALTH_CHECKS: DataHealthCheck[] = [
     // Gói 2 (08/12/2026, K10 / Q8): công nhân chưa gắn xưởng không hiện ở danh sách công nhân của màn Nhập sản lượng, và ở xưởng bật
     // không bị chặn tự báo (chỉ chặn theo xưởng của MÁY). Soát và gắn xưởng trước ngày bật.
     code: 'workers-without-workshop',
+    area: 'NGUOI_MAY',
     title: 'Công nhân chưa gắn xưởng',
     severity: 'MEDIUM',
     description:
@@ -440,6 +587,7 @@ export const DATA_HEALTH_CHECKS: DataHealthCheck[] = [
   {
     // Gói 2 (K10): máy chưa gắn xưởng được tính theo xưởng mặc định (cùng quy tắc hàng đợi) - dễ nhầm khi bật công tắc 1 xưởng.
     code: 'workstations-without-workshop',
+    area: 'NGUOI_MAY',
     title: 'Máy / điểm làm việc chưa gắn xưởng',
     severity: 'MEDIUM',
     description:
@@ -461,6 +609,7 @@ export const DATA_HEALTH_CHECKS: DataHealthCheck[] = [
   {
     // Gói 2 (V2): sổ báo sản lượng phải luôn có người làm (workerId) - số tính lương / "Sản lượng của tôi" đọc cột này.
     code: 'floor-reports-without-worker',
+    area: 'PHOI_HAN_SON',
     title: 'Lần báo sản lượng chưa có người làm',
     severity: 'HIGH',
     description:
@@ -496,6 +645,7 @@ export const DATA_HEALTH_CHECKS: DataHealthCheck[] = [
     // CK / ĐG ghi tên (09/12/2026, K1): công nhân tổ Chuyền kiểm / Đóng gói dùng users.warehouseScope = MÃ kho thành phẩm; thủ kho chọn
     // công nhân theo kho nên công nhân sai kho không hiện trong danh sách chọn.
     code: 'fg-workers-without-warehouse',
+    area: 'NGUOI_MAY',
     title: 'Công nhân chuyền kiểm / đóng gói chưa gắn kho thành phẩm',
     severity: 'MEDIUM',
     description:
@@ -522,6 +672,398 @@ export const DATA_HEALTH_CHECKS: DataHealthCheck[] = [
           WHERE w.code = u."warehouseScope" AND w.kind::text = 'THANH_PHAM'
             AND w."isActive" AND NOT w."isVirtual" AND w."deletedAt" IS NULL)
       ORDER BY u."mfgRole", u.username
+      LIMIT ${ROW_LIMIT}`,
+  },
+  // ===== Đợt 1 (2026-12-21): 13 phép kiểm việc treo / số liệu lệch / trạng thái lệch =====
+  {
+    code: 'STALE_DRAFT_SLIP',
+    area: 'PHIEU_KHO',
+    title: 'Phiếu xuất kho chờ ký quá 2 ngày',
+    severity: 'MEDIUM',
+    description:
+      'Phiếu xuất kho đã lập nhưng quá 2 ngày chưa ai xác nhận hay huỷ. Phiếu chờ ký đang chiếm số "Còn xuất" của lệnh nên người khác không lập thêm được; giấy có thể đã ký mà sổ kho chưa ghi.',
+    hint: 'Thủ kho của kho đó xác nhận phiếu (tải ảnh phiếu đã ký) hoặc huỷ phiếu. Lệnh đang tạm dừng hết SKU thì phiếu chưa xác nhận được: chờ QLSX cho lệnh chạy lại, hoặc huỷ phiếu.',
+    columns: [
+      { key: 'phieu', label: 'Số phiếu' },
+      { key: 'kho', label: 'Kho' },
+      { key: 'ngay_lap', label: 'Ngày lập' },
+      { key: 'so_ngay', label: 'Số ngày đã treo' },
+      { key: 'so_dong', label: 'Số dòng' },
+    ],
+    sql: Prisma.sql`
+      SELECT concat('slip:', s.id) AS entity_key, s.code AS phieu, w.name AS kho,
+        to_char((s."createdAt" AT TIME ZONE 'UTC') AT TIME ZONE 'Asia/Ho_Chi_Minh', 'DD/MM/YYYY') AS ngay_lap,
+        ((now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date - ((s."createdAt" AT TIME ZONE 'UTC') AT TIME ZONE 'Asia/Ho_Chi_Minh')::date) AS so_ngay,
+        (SELECT count(*) FROM issue_slip_lines l WHERE l."slipId" = s.id)::int AS so_dong
+      FROM issue_slips s JOIN warehouses w ON w.id = s."warehouseId"
+      WHERE s.status = 'DRAFT' AND s."createdAt" < (now() AT TIME ZONE 'UTC') - interval '2 days'
+        AND NOT EXISTS (
+          SELECT 1 FROM ${DEAD_SLIP_LINE_FROM}
+          WHERE l."slipId" = s.id AND ${DEAD_SLIP_LINE_WHERE})
+      ORDER BY s."createdAt"
+      LIMIT ${ROW_LIMIT}`,
+  },
+  {
+    code: 'STALE_PENDING_TRANSFER',
+    area: 'PHIEU_KHO',
+    title: 'Phiếu chuyển kho chờ nhận quá 2 ngày',
+    severity: 'MEDIUM',
+    description:
+      'Phiếu chuyển hàng đã lập quá 2 ngày mà kho nhận chưa xác nhận: phiếu chuyển kho thường, phiếu chuyển hàng đã đóng gói của SKU đã huỷ sang kho thành phẩm khác, và khung đã đan chuyển kho (dữ liệu cũ). Hàng đã rời kho gửi trên sổ nhưng chưa vào kho nhận, lệnh cần hàng đó sẽ bị thiếu.',
+    hint: '- Thủ kho kho nhận mở Kho > Phân phối nội bộ, đếm hàng, tải ảnh phiếu đã ký rồi bấm Nhận (nhận thiếu thì ghi lý do).\n- Phiếu hàng đã đóng gói của SKU huỷ mà không chuyển nữa thì QLSX mở Kế hoạch SX > Hàng của SKU đã huỷ, bấm Huỷ phiếu và ghi lý do.\n- Khung đã đan (dữ liệu cũ) thì thủ kho kho nhận xác nhận ở Theo dõi nhập đan.',
+    columns: [
+      { key: 'phieu', label: 'Số phiếu' },
+      { key: 'loai', label: 'Loại phiếu' },
+      { key: 'kho_gui', label: 'Kho gửi' },
+      { key: 'kho_nhan', label: 'Kho nhận' },
+      { key: 'ngay_lap', label: 'Ngày lập' },
+      { key: 'so_ngay', label: 'Số ngày' },
+    ],
+    // 22/12/2026 (góp ý B, điểm 1): thêm phiếu chuyển hàng của SKU huỷ (bảng cancelled_goods_transfers, lưu MÃ kho nên tra tên
+    // qua warehouses.code). UNION ALL hai nhánh; ORDER BY + LIMIT đặt NGOÀI để trần 500 tính trên tổng. Khoá nhánh cũ giữ nguyên.
+    sql: Prisma.sql`
+      SELECT u.entity_key, u.phieu, u.loai, u.kho_gui, u.kho_nhan, u.ngay_lap, u.so_ngay
+      FROM (
+        SELECT concat('transfer:', t.id) AS entity_key, t.code AS phieu, 'Chuyển kho' AS loai,
+          wf.name AS kho_gui, wt.name AS kho_nhan, t."createdAt" AS sort_at,
+          to_char((t."createdAt" AT TIME ZONE 'UTC') AT TIME ZONE 'Asia/Ho_Chi_Minh', 'DD/MM/YYYY') AS ngay_lap,
+          ((now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date - ((t."createdAt" AT TIME ZONE 'UTC') AT TIME ZONE 'Asia/Ho_Chi_Minh')::date) AS so_ngay
+        FROM warehouse_transfers t
+        JOIN warehouses wf ON wf.id = t."fromWarehouseId"
+        JOIN warehouses wt ON wt.id = t."toWarehouseId"
+        WHERE t.status = 'PENDING' AND t."createdAt" < (now() AT TIME ZONE 'UTC') - interval '2 days'
+        UNION ALL
+        SELECT concat('cgt:', g.id) AS entity_key,
+          CASE WHEN g.kind::text = 'WOVEN' THEN concat('Khung đan #', g.id)
+            ELSE coalesce(g."slipCode", concat('Phiếu #', g.id)) END AS phieu,
+          CASE WHEN g.kind::text = 'WOVEN' THEN 'Khung đã đan (SKU huỷ)'
+            ELSE 'Hàng đã đóng gói (SKU huỷ)' END AS loai,
+          coalesce(gf.name, g."fromWarehouseCode", '-') AS kho_gui,
+          coalesce(gt.name, g."toWarehouseCode", '-') AS kho_nhan, g."createdAt" AS sort_at,
+          to_char((g."createdAt" AT TIME ZONE 'UTC') AT TIME ZONE 'Asia/Ho_Chi_Minh', 'DD/MM/YYYY') AS ngay_lap,
+          ((now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date - ((g."createdAt" AT TIME ZONE 'UTC') AT TIME ZONE 'Asia/Ho_Chi_Minh')::date) AS so_ngay
+        FROM cancelled_goods_transfers g
+        LEFT JOIN warehouses gf ON gf.code = g."fromWarehouseCode"
+        LEFT JOIN warehouses gt ON gt.code = g."toWarehouseCode"
+        WHERE g."receiveStatus"::text = 'PENDING' AND g."createdAt" < (now() AT TIME ZONE 'UTC') - interval '2 days'
+      ) u
+      ORDER BY u.sort_at, u.entity_key
+      LIMIT ${ROW_LIMIT}`,
+  },
+  {
+    code: 'STALE_AWAITING_QC',
+    area: 'KCS',
+    title: 'Đợt chờ KCS quá 24 giờ',
+    severity: 'MEDIUM',
+    description:
+      'Đợt công nhân đã báo mà KCS chưa chấm xong (kể cả đợt KCS chưa bấm Chấm) quá 24 giờ, gom theo tổ và lệnh. Cùng nguồn với số đỏ của KCS và tin nhắc KCS sau 4 giờ; không tính đợt hiện xám ở màn KCS (lệnh không còn SKU nào đang chạy, dữ liệu cũ chưa gắn SKU). Mốc chờ là lần báo còn hiệu lực sớm nhất của nhóm. Chưa chấm thì công đoạn sau không thấy hàng và tiến độ đứng; đây là mức báo lên Admin khi quá 1 ngày vẫn chưa ai chấm.',
+    hint: 'Nhắc KCS của tổ và xưởng ghi ở dòng đó mở màn KCS và chấm các đợt của lệnh. Lô tổ Gỗ chấm ở tab KCS "Gỗ" (lệnh đang tạm dừng hết SKU thì lô Gỗ chưa chấm được, chờ QLSX cho lệnh chạy lại).',
+    columns: [
+      { key: 'to_sx', label: 'Tổ' },
+      { key: 'xuong', label: 'Xưởng' },
+      { key: 'lenh', label: 'Lệnh' },
+      { key: 'so_dot', label: 'Số đợt chờ' },
+      { key: 'cho_tu', label: 'Chờ từ' },
+    ],
+    load: loadStaleKcsRows,
+  },
+  {
+    code: 'CUTTING_CALCULATING_STUCK',
+    area: 'CAT_SAT',
+    title: 'Lượt tính phương án cắt bị treo',
+    severity: 'MEDIUM',
+    description:
+      'Lượt tính phương án cắt đã ở trạng thái "đang tính" quá 30 phút (bình thường chỉ vài phút). Khi máy chủ khởi động lại mà bật chế độ khôi phục, lượt đang tính tự chuyển sang lỗi; lượt còn treo là do bộ giải bị kẹt hoặc máy chủ không bật chế độ đó. Lượt treo làm lệnh đứng ở "đang tính", không ai làm tiếp được. Lượt còn chờ hoặc đang tính trong hàng đợi của máy chủ không tính là treo, dù chờ lâu.',
+    hint: 'Lượt "Của lệnh": chỉ Admin xử lý được, ở Module nghiệp vụ > tab "Cắt sắt", bấm "Tính lại" khi dòng đã chuyển sang "Cần xử lý" (máy tự chuyển khi không còn tính lượt đó, khoảng 30 phút sau lúc bấm tính), dòng còn ghi "Đang tính" thì chưa có nút. Lượt "Trước khi tạo lệnh": nhờ QLSX vào "Tối ưu cắt sắt" > tab "Kết quả đã tính", mở thẻ, bấm "Huỷ lượt tính" (thẻ đã "Cần xử lý" thì bấm "Xóa lượt tính này") rồi tính lại, nút "Tính lại" ở màn của Admin không dùng được cho loại lượt này. Máy chủ đang xếp hàng nhiều lượt thì chờ thêm; vẫn "Đang tính" mà không có nút nào thì báo kỹ thuật kèm số lệnh.',
+    columns: [
+      { key: 'lenh', label: 'Lệnh' },
+      { key: 'loai_luot', label: 'Loại lượt' },
+      { key: 'nguoi_tinh', label: 'Người bấm tính' },
+      { key: 'bat_dau_tinh', label: 'Bắt đầu tính lúc' },
+      { key: 'so_phut', label: 'Số phút' },
+    ],
+    load: loadCuttingStuckRows,
+  },
+  {
+    code: 'STALE_WAITING_BOSS',
+    area: 'SEP_DUYET',
+    title: 'Lệnh chờ Sếp duyệt quá 3 ngày',
+    severity: 'LOW',
+    description:
+      'Lệnh có SKU đang chờ Sếp duyệt và lần gửi sớm nhất đã quá 3 ngày. Lệnh chưa duyệt thì chưa mua hàng, chưa giữ sắt, trong khi hạn giao vẫn chạy.',
+    hint: 'Nhắc Sếp duyệt hoặc từ chối.',
+    columns: [
+      { key: 'lenh', label: 'Lệnh' },
+      { key: 'so_sku', label: 'Số SKU đang chờ' },
+      { key: 'gui_tu', label: 'Gửi từ ngày' },
+      { key: 'so_ngay', label: 'Số ngày' },
+    ],
+    sql: Prisma.sql`
+      SELECT concat('pi-wait-boss:', i."productionInvoiceId") AS entity_key,
+        ${lenhCodeSql('i."productionInvoiceId"')} AS lenh, count(*)::int AS so_sku,
+        to_char((min(coalesce(i."qlsxAt", i."requestedAt")) AT TIME ZONE 'UTC') AT TIME ZONE 'Asia/Ho_Chi_Minh', 'DD/MM/YYYY') AS gui_tu,
+        ((now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date - ((min(coalesce(i."qlsxAt", i."requestedAt")) AT TIME ZONE 'UTC') AT TIME ZONE 'Asia/Ho_Chi_Minh')::date) AS so_ngay
+      FROM production_invoice_items i
+      WHERE i."prodApprovalStatus" = 'WAITING_BOSS' AND i."cancelledAt" IS NULL
+      GROUP BY i."productionInvoiceId"
+      HAVING min(coalesce(i."qlsxAt", i."requestedAt")) < (now() AT TIME ZONE 'UTC') - interval '3 days'
+      ORDER BY min(coalesce(i."qlsxAt", i."requestedAt"))
+      LIMIT ${ROW_LIMIT}`,
+  },
+  {
+    code: 'LEGACY_WAITING_QLSX',
+    area: 'SEP_DUYET',
+    title: 'Lệnh còn kẹt ở bước chờ QLSX (luồng cũ)',
+    severity: 'LOW',
+    description:
+      'SKU của lệnh còn ở bước "chờ QLSX". Từ 08/12 KHSX gửi thẳng Sếp nên không lệnh mới nào vào bước này; mục "Xử lý lệnh sản xuất" của QLSX tự ẩn khi không có lệnh chờ, nên lệnh kẹt dễ bị bỏ quên.',
+    hint: 'QLSX mở "Xử lý lệnh sản xuất" và xử lý nốt lệnh đó.',
+    columns: [
+      { key: 'lenh', label: 'Lệnh' },
+      { key: 'sku', label: 'SKU' },
+      { key: 'gui_tu', label: 'Gửi từ ngày' },
+    ],
+    sql: Prisma.sql`
+      SELECT concat('item-wait-qlsx:', i.id) AS entity_key,
+        ${lenhCodeSql('i."productionInvoiceId"')} AS lenh, mp."factoryCode" AS sku,
+        to_char((i."requestedAt" AT TIME ZONE 'UTC') AT TIME ZONE 'Asia/Ho_Chi_Minh', 'DD/MM/YYYY') AS gui_tu
+      FROM production_invoice_items i
+      JOIN mfg_products mp ON mp.id = i."mfgProductId"
+      WHERE i."prodApprovalStatus" = 'WAITING_QLSX' AND i."cancelledAt" IS NULL
+      ORDER BY i."requestedAt"
+      LIMIT ${ROW_LIMIT}`,
+  },
+  {
+    code: 'QC_REVIEW_ANOMALY',
+    area: 'KCS',
+    title: 'Đợt mảnh bị chấm KCS nhiều lần hoặc số đạt âm',
+    severity: 'HIGH',
+    description:
+      'Một đợt mảnh chỉ được KCS chấm đúng 1 lần. Đợt này có nhiều hơn 1 lần chấm, hoặc đã chấm xong mà số đạt bị âm (lỗi + thiếu lớn hơn số đã báo). Phần mềm đã chặn cả hai ở hộp chấm, nên còn xảy ra nghĩa là có lỗi phần mềm hoặc số liệu bị sửa tay; số "còn làm bù" và tiến độ của lệnh sẽ sai.',
+    hint: 'Báo kỹ thuật kèm số lệnh và tên mảnh để kiểm lại các lần chấm của đợt đó.',
+    columns: [
+      { key: 'to_sx', label: 'Tổ' },
+      { key: 'lenh', label: 'Lệnh' },
+      { key: 'manh', label: 'Mảnh' },
+      { key: 'so_lan_cham', label: 'Số lần chấm' },
+      { key: 'so_dat', label: 'Số đạt' },
+    ],
+    sql: Prisma.sql`
+      SELECT concat('batch:', b.id) AS entity_key, ${stageLabelSql('b.stage')} AS to_sx,
+        ${lenhCodeSql('i."productionInvoiceId"')} AS lenh, p.name AS manh,
+        count(q.id)::int AS so_lan_cham, b."reportedQty" AS so_dat
+      FROM production_batches b
+      JOIN production_orders o ON o.id = b."productionOrderId"
+      JOIN production_invoice_items i ON i.id = o."productionInvoiceItemId"
+      JOIN piece p ON p.id = b."pieceId"
+      LEFT JOIN qc_reviews q ON q."productionBatchId" = b.id
+      GROUP BY b.id, b.stage, b.status, i."productionInvoiceId", p.name, b."reportedQty"
+      HAVING count(q.id) > 1 OR (b.status = 'QC_DONE' AND b."reportedQty" < 0)
+      ORDER BY b.id
+      LIMIT ${ROW_LIMIT}`,
+  },
+  {
+    code: 'DRAFT_SLIP_DEAD_TARGET',
+    area: 'PHIEU_KHO',
+    title: 'Phiếu chờ ký của SKU / lệnh đã huỷ hoặc đã xong',
+    severity: 'MEDIUM',
+    description:
+      'Phiếu xuất kho chờ ký có dòng thuộc SKU đã huỷ, lệnh đã huỷ, lệnh đã hoàn thành, hoặc lệnh mà mọi SKU còn hiệu lực đều đã Kết thúc. Phần mềm không cho xác nhận phiếu của SKU đã huỷ, và huỷ SKU không tự huỷ phiếu chờ ký; lệnh dừng hẳn thì phiếu này cũng không còn ai cần. Phiếu vẫn chiếm số "Còn xuất" của lệnh.',
+    hint: 'Thủ kho huỷ phiếu (phiếu này không xác nhận được nữa); dòng nào của lệnh còn chạy thì lập phiếu mới.',
+    columns: [
+      { key: 'phieu', label: 'Số phiếu' },
+      { key: 'kho', label: 'Kho' },
+      { key: 'lenh', label: 'Lệnh' },
+      { key: 'ly_do', label: 'Lý do' },
+      { key: 'ngay_lap', label: 'Ngày lập' },
+    ],
+    sql: Prisma.sql`
+      WITH dead AS (
+        SELECT l."slipId" AS slip_id,
+          ${lenhCodeSql('coalesce(l."productionInvoiceId", i."productionInvoiceId")')} AS lenh,
+          CASE WHEN i."cancelledAt" IS NOT NULL THEN 'SKU đã huỷ'
+            WHEN pi.status = 'CANCELLED' THEN 'Lệnh đã huỷ'
+            WHEN pi.status = 'DONE' THEN 'Lệnh đã hoàn thành'
+            ELSE 'Mọi SKU của lệnh đã Kết thúc' END AS ly_do
+        FROM ${DEAD_SLIP_LINE_FROM}
+        JOIN issue_slips s ON s.id = l."slipId" AND s.status = 'DRAFT'
+        WHERE ${DEAD_SLIP_LINE_WHERE}
+      )
+      SELECT concat('slip:', s.id) AS entity_key, s.code AS phieu, w.name AS kho,
+        string_agg(DISTINCT d.lenh, ', ' ORDER BY d.lenh) AS lenh,
+        string_agg(DISTINCT d.ly_do, ', ' ORDER BY d.ly_do) AS ly_do,
+        to_char((s."createdAt" AT TIME ZONE 'UTC') AT TIME ZONE 'Asia/Ho_Chi_Minh', 'DD/MM/YYYY') AS ngay_lap
+      FROM dead d
+      JOIN issue_slips s ON s.id = d.slip_id
+      JOIN warehouses w ON w.id = s."warehouseId"
+      GROUP BY s.id, s.code, w.name, s."createdAt"
+      ORDER BY s.id
+      LIMIT ${ROW_LIMIT}`,
+  },
+  {
+    code: 'CANCELLED_PI_UNBOUGHT_PURCHASE',
+    area: 'MUA_HANG',
+    title: 'Lệnh đã huỷ còn dòng mua chưa mua',
+    severity: 'MEDIUM',
+    description:
+      'Lệnh đã huỷ nhưng vẫn còn dòng đề xuất mua chưa mua (mới tạo, đang báo giá, đã gửi duyệt hoặc bị từ chối) với số cần mua lớn hơn 0. Người mua vẫn thấy việc phải mua cho lệnh không còn làm nên dễ mua thừa. Bình thường khi huỷ lệnh hệ thống tự đóng các dòng này; còn dòng nghĩa là bước đó đã hỏng. Không tính dòng đã ký với nhà cung cấp (giữ lại chờ hàng về) và dòng mua gộp tồn chung (hệ thống tự hạ sau).',
+    hint: 'Báo kỹ thuật đóng dòng mua này (huỷ lệnh không tự đóng được); Mua hàng đừng đặt mua dòng này.',
+    columns: [
+      { key: 'lenh', label: 'Lệnh' },
+      { key: 'vat_tu', label: 'Mã vật tư' },
+      { key: 'ten', label: 'Tên' },
+      { key: 'trang_thai', label: 'Trạng thái dòng mua' },
+      { key: 'can_mua', label: 'Cần mua' },
+    ],
+    sql: Prisma.sql`
+      SELECT concat('ppi:', it.id) AS entity_key, ${lenhCodeSql('pi.id')} AS lenh,
+        m.code AS vat_tu, m.name AS ten,
+        CASE it.status::text WHEN 'NEW' THEN 'Mới tạo' WHEN 'QUOTING' THEN 'Đang báo giá'
+          WHEN 'SUBMITTED' THEN 'Đã gửi duyệt' ELSE 'Bị từ chối' END AS trang_thai,
+        it."buyQty" AS can_mua
+      FROM production_invoices pi
+      JOIN purchase_proposals pp ON pp."productionInvoiceId" = pi.id
+      JOIN purchase_proposal_items it ON it."proposalId" = pp.id
+        AND it.status IN ('NEW', 'QUOTING', 'SUBMITTED', 'REJECTED') AND NOT it."sharedPool" AND it."buyQty" > 0
+      JOIN materials m ON m.id = it."materialId"
+      WHERE pi.status = 'CANCELLED'
+      ORDER BY pi.id, m.code
+      LIMIT ${ROW_LIMIT}`,
+  },
+  {
+    code: 'PI_STATUS_MISMATCH',
+    area: 'DON_LENH',
+    title: 'Trạng thái lệnh lệch với các SKU',
+    severity: 'MEDIUM',
+    description:
+      'Lệnh ghi "đang sản xuất" mà mọi SKU còn hiệu lực đã Kết thúc, hoặc lệnh ghi "hoàn thành" mà còn SKU chưa Kết thúc (kể cả SKU chưa có lệnh sản xuất). Các màn lọc theo trạng thái lệnh (tổng hợp lệnh, báo cáo Sếp, kho thành phẩm) sẽ hiện sai.',
+    hint: 'Báo kỹ thuật kèm số lệnh.',
+    columns: [
+      { key: 'lenh', label: 'Lệnh' },
+      { key: 'trang_thai_lenh', label: 'Trạng thái lệnh' },
+      { key: 'sku_da_ket_thuc', label: 'Số SKU đã Kết thúc' },
+      { key: 'tong_sku', label: 'Tổng SKU' },
+    ],
+    sql: Prisma.sql`
+      SELECT concat('pi:', pi.id) AS entity_key, ${lenhCodeSql('pi.id')} AS lenh,
+        CASE pi.status WHEN 'PRODUCING' THEN 'Đang sản xuất' ELSE 'Hoàn thành' END AS trang_thai_lenh,
+        count(*) FILTER (WHERE o."floorStage" = 'FINISHED')::int AS sku_da_ket_thuc, count(*)::int AS tong_sku
+      FROM production_invoices pi
+      JOIN production_invoice_items i ON i."productionInvoiceId" = pi.id AND i."cancelledAt" IS NULL
+      LEFT JOIN production_orders o ON o."productionInvoiceItemId" = i.id
+      WHERE pi.status IN ('PRODUCING', 'DONE')
+      GROUP BY pi.id, pi.status
+      HAVING (pi.status = 'PRODUCING' AND bool_and(coalesce(o."floorStage" = 'FINISHED', false)))
+        OR (pi.status = 'DONE' AND bool_or(coalesce(o."floorStage" <> 'FINISHED', true)))
+      ORDER BY pi.id
+      LIMIT ${ROW_LIMIT}`,
+  },
+  {
+    code: 'ACTIVE_SKU_NO_APPROVED_CUT',
+    area: 'CAT_SAT',
+    title: 'SKU đang chạy không có phương án cắt đã duyệt',
+    severity: 'HIGH',
+    description:
+      'SKU đã Bắt đầu (đang chạy hoặc tạm dừng), làm tại xưởng không phải gia công ngoài, định mức có đoạn sắt cây nhưng lệnh chưa có phương án cắt nào được duyệt. Tổ Phôi không có bảng chia máy cắt, kho không xuất sắt theo lệnh được. Hay gặp ở lệnh nhập từ file kế hoạch được Bắt đầu khi chưa tính cắt.',
+    hint: 'Admin vào Module nghiệp vụ > Cắt sắt tìm lệnh này: có dòng "Cần xử lý" thì bấm "Tính lại". Không có dòng nào thì app chưa có nút tạo phương án cắt cho lệnh đã duyệt: báo kỹ thuật kèm số lệnh và SKU. Muốn xưởng ngừng làm tiếp trong lúc chờ thì nhờ QLSX bấm Tạm dừng ở Tổng hợp lệnh SX (Admin không có nút này, tạm dừng không làm dòng này hết).',
+    columns: [
+      { key: 'lenh', label: 'Lệnh' },
+      { key: 'sku', label: 'SKU' },
+      { key: 'xuong', label: 'Xưởng' },
+      { key: 'bat_dau', label: 'Ngày Bắt đầu' },
+    ],
+    sql: Prisma.sql`
+      SELECT concat('order:', o.id) AS entity_key, ${lenhCodeSql('i."productionInvoiceId"')} AS lenh,
+        mp."factoryCode" AS sku, ws.name AS xuong,
+        to_char((o."floorStartedAt" AT TIME ZONE 'UTC') AT TIME ZONE 'Asia/Ho_Chi_Minh', 'DD/MM/YYYY') AS bat_dau
+      FROM production_orders o
+      JOIN production_invoice_items i ON i.id = o."productionInvoiceItemId"
+      JOIN mfg_products mp ON mp.id = i."mfgProductId"
+      LEFT JOIN workshops ws ON ws.id = i."workshopId"
+      WHERE o."floorStage" IN ('ACTIVE', 'PAUSED') AND i."cancelledAt" IS NULL
+        AND coalesce(ws."isOutsourced", false) = false
+        AND EXISTS (
+          SELECT 1 FROM piece_bom pb
+          JOIN segment_spec ss ON ss.id = pb."segmentSpecId"
+          JOIN materials m ON m.id = ss."materialId"
+          JOIN material_groups g ON g.id = m."materialGroupId"
+          WHERE pb."bomRevisionId" = o."bomRevisionId" AND g."systemKey" = 'STEEL_BAR')
+        AND NOT EXISTS (
+          SELECT 1 FROM cutting_proposals cp
+          WHERE cp.status = 'APPROVED'
+            AND (cp."productionOrderId" = o.id OR cp."productionInvoiceId" = i."productionInvoiceId"))
+      ORDER BY o."floorStartedAt"
+      LIMIT ${ROW_LIMIT}`,
+  },
+  {
+    code: 'ACTIVE_SKU_NO_WORKSHOP_OR_FG_WAREHOUSE',
+    area: 'DON_LENH',
+    title: 'SKU đang chạy chưa có xưởng hoặc kho thành phẩm',
+    severity: 'MEDIUM',
+    description:
+      'SKU đã Bắt đầu (đang chạy hoặc tạm dừng) mà chưa chọn xưởng hoặc chưa chọn kho thành phẩm. Thiếu xưởng thì người thống kê không thấy lệnh; thiếu kho thành phẩm thì nhập đan, chuyền kiểm, đóng gói không biết nhập về kho nào.',
+    hint: 'Thiếu xưởng: KHSX hoặc Admin bấm "Đổi xưởng" ở chi tiết lệnh. Thiếu kho thành phẩm: báo kỹ thuật kèm số lệnh, vì app không có chỗ chọn kho thành phẩm cho lệnh đã duyệt. Nút Đổi xưởng bị ẩn hoặc báo đã xuất sắt / vật tư thì báo kỹ thuật kèm số lệnh.',
+    columns: [
+      { key: 'lenh', label: 'Lệnh' },
+      { key: 'sku', label: 'SKU' },
+      { key: 'xuong', label: 'Xưởng' },
+      { key: 'kho_thanh_pham', label: 'Kho thành phẩm' },
+    ],
+    sql: Prisma.sql`
+      SELECT concat('order:', o.id) AS entity_key, ${lenhCodeSql('i."productionInvoiceId"')} AS lenh,
+        mp."factoryCode" AS sku,
+        coalesce(ws.name, 'Chưa có') AS xuong,
+        coalesce(i."warehouseName", 'Chưa có') AS kho_thanh_pham
+      FROM production_orders o
+      JOIN production_invoice_items i ON i.id = o."productionInvoiceItemId"
+      JOIN mfg_products mp ON mp.id = i."mfgProductId"
+      LEFT JOIN workshops ws ON ws.id = i."workshopId"
+      WHERE o."floorStage" IN ('ACTIVE', 'PAUSED') AND i."cancelledAt" IS NULL
+        AND (i."workshopId" IS NULL OR i."warehouseCode" IS NULL)
+      ORDER BY o.id
+      LIMIT ${ROW_LIMIT}`,
+  },
+  {
+    code: 'JOB_FAILURE_UNRESOLVED',
+    area: 'VIEC_NEN',
+    title: 'Việc chạy nền bị lỗi chưa ai xử lý quá 1 ngày',
+    severity: 'HIGH',
+    description:
+      'Có tin báo lỗi việc chạy nền (tạo lệnh sản xuất sau khi Sếp duyệt, tạo dòng mua ngoài sắt, duyệt phương án cắt tính sẵn, tính cắt bị gián đoạn, tin sáng không gửi được) đã quá 1 ngày mà chưa người nhận nào xử lý xong. Việc chạy nền hỏng nghĩa là một bước của luồng bị bỏ dở; nếu không ai làm bù thì luồng đứng im.',
+    hint: 'Dòng mua ngoài sắt / phương án cắt tính sẵn lỗi: vào Module nghiệp vụ > Lệnh sản xuất, bấm "Tạo lại" ở dòng lệnh (nút chỉ hiện khi lệnh đã có ít nhất một SKU có lệnh sản xuất), làm bù xong tin tự đóng, bấm rồi mà tin vẫn còn thì báo kỹ thuật. Tạo lệnh sản xuất lỗi: app chưa có nút tạo lại cho đúng SKU lỗi (nút "Tạo lại" chạy cho SKU khác của lệnh), báo kỹ thuật kèm số lệnh và mã SKU. Tính cắt bị gián đoạn: vào Module nghiệp vụ > Cắt sắt, bấm "Tính lại" ở dòng "Cần xử lý" của lệnh đó, không còn gì để tính thì bấm "Đã xử lý" trên tin. Tin sáng Giám đốc: bấm "Gửi lại tin sáng Giám đốc" ở Tình trạng hệ thống. Tin sáng tổ Phôi / vật tư sắp thiếu: máy tự thử lại mỗi giờ, quá 1 ngày vẫn còn thì báo kỹ thuật.',
+    columns: [
+      { key: 'loai', label: 'Loại lỗi' },
+      { key: 'tin', label: 'Tiêu đề tin' },
+      { key: 'luc_loi', label: 'Lúc lỗi' },
+      { key: 'so_ngay', label: 'Số ngày' },
+    ],
+    sql: Prisma.sql`
+      SELECT concat('notif:', n.id) AS entity_key,
+        CASE n.type
+          WHEN 'PI_PRODUCTION_ORDER_FAILED' THEN 'Tạo lệnh sản xuất lỗi'
+          WHEN 'NON_STEEL_PURCHASE_FAILED' THEN 'Tạo dòng mua ngoài sắt lỗi'
+          WHEN 'PRESOLVED_CUTTING_APPROVE_FAILED' THEN 'Duyệt phương án cắt tính sẵn lỗi'
+          WHEN 'CUTTING_SOLVE_INTERRUPTED' THEN 'Tính cắt bị gián đoạn'
+          WHEN 'MORNING_PHOI_DIGEST_FAILED' THEN 'Tin sáng tổ Phôi không gửi được'
+          WHEN 'MORNING_BOSS_DIGEST_FAILED' THEN 'Tin sáng Giám đốc không gửi được'
+          ELSE 'Tin sáng vật tư sắp thiếu không gửi được' END AS loai,
+        n.title AS tin,
+        to_char((n."createdAt" AT TIME ZONE 'UTC') AT TIME ZONE 'Asia/Ho_Chi_Minh', 'DD/MM/YYYY HH24:MI') AS luc_loi,
+        ((now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date - ((n."createdAt" AT TIME ZONE 'UTC') AT TIME ZONE 'Asia/Ho_Chi_Minh')::date) AS so_ngay
+      FROM notifications n
+      WHERE n.type IN ('PI_PRODUCTION_ORDER_FAILED', 'NON_STEEL_PURCHASE_FAILED',
+          'PRESOLVED_CUTTING_APPROVE_FAILED', 'CUTTING_SOLVE_INTERRUPTED',
+          'MORNING_PHOI_DIGEST_FAILED', 'MORNING_BOSS_DIGEST_FAILED', 'MORNING_SHORTAGE_DIGEST_FAILED')
+        AND n."createdAt" < (now() AT TIME ZONE 'UTC') - interval '1 day'
+        AND NOT (n.type IN ('NON_STEEL_PURCHASE_FAILED', 'PRESOLVED_CUTTING_APPROVE_FAILED')
+          AND n."entityType" = 'PRODUCTION_INVOICE'
+          AND EXISTS (SELECT 1 FROM production_invoices cpi
+            WHERE cpi.id::text = n."entityId" AND cpi.status = 'CANCELLED'))
+        AND EXISTS (SELECT 1 FROM notification_recipients r WHERE r."notificationId" = n.id)
+        AND NOT EXISTS (
+          SELECT 1 FROM notification_recipients r
+          WHERE r."notificationId" = n.id AND r."resolvedAt" IS NOT NULL)
+      ORDER BY n."createdAt"
       LIMIT ${ROW_LIMIT}`,
   },
 ];

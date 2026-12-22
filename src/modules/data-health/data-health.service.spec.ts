@@ -5,6 +5,7 @@ import { DataHealthService, toDetail } from './data-health.service';
 
 const check = (code: string): DataHealthCheck => ({
   code,
+  area: 'KCS',
   title: `Phép ${code}`,
   severity: 'HIGH',
   description: 'mô tả',
@@ -18,7 +19,12 @@ describe('DataHealthService', () => {
   let prisma: {
     $queryRaw: jest.Mock;
     $transaction: jest.Mock;
-    dataHealthRun: { create: jest.Mock; update: jest.Mock; findFirst: jest.Mock };
+    dataHealthRun: {
+      create: jest.Mock;
+      update: jest.Mock;
+      findFirst: jest.Mock;
+      findMany: jest.Mock;
+    };
     dataHealthFinding: {
       findMany: jest.Mock;
       count: jest.Mock;
@@ -41,6 +47,7 @@ describe('DataHealthService', () => {
         create: jest.fn().mockResolvedValue({ id: 1n, startedAt: RUN_AT }),
         update: jest.fn().mockResolvedValue({}),
         findFirst: jest.fn().mockResolvedValue(null),
+        findMany: jest.fn().mockResolvedValue([]),
       },
       dataHealthFinding: {
         findMany: jest.fn().mockResolvedValue([]),
@@ -504,6 +511,105 @@ describe('DataHealthService', () => {
       ['5', true],
       ['6', false],
     ]);
+  });
+
+  // Vòng 3 (AC-A3-11): phép kiểm chạy bằng hàm `load(db, now)` thay cho câu SQL.
+  describe('phép kiểm chạy bằng hàm (load)', () => {
+    type Load = (db: unknown, now: Date) => Promise<Record<string, unknown>[]>;
+    /** Phép kiểm chạy bằng hàm: không có `sql`. Ép qua unknown để biên dịch được cả với kiểu cũ (sql bắt buộc). */
+    const loadCheck = (code: string, load: jest.Mock<ReturnType<Load>, Parameters<Load>>) =>
+      ({
+        ...check(code),
+        sql: undefined,
+        columns: [{ key: 'vat_tu', label: 'Vật tư' }],
+        load,
+      }) as unknown as DataHealthCheck;
+
+    it('AC-A3-11: load ném lỗi -> summary mã đó = -1, lỗi ghi mã + lý do, phép kiểm khác vẫn có số, run vẫn xong', async () => {
+      const load = jest
+        .fn<ReturnType<Load>, Parameters<Load>>()
+        .mockRejectedValue(new Error('boom'));
+      service.checks = [loadCheck('K', load), check('B')];
+      prisma.$queryRaw.mockResolvedValueOnce([{ entity_key: 'mat:2', vat_tu: 'Y' }]);
+      prisma.dataHealthFinding.count.mockResolvedValue(1);
+
+      await service.run('CRON');
+
+      expect(load).toHaveBeenCalledTimes(1);
+      const updateArg = (prisma.dataHealthRun.update.mock.calls as unknown[][])[0][0] as {
+        data: { summary: Record<string, number>; finishedAt: unknown; error: string };
+      };
+      expect(updateArg.data.summary).toEqual({ K: -1, B: 1 });
+      expect(updateArg.data.finishedAt).toBeInstanceOf(Date);
+      expect(updateArg.data.error).toContain('K');
+      expect(updateArg.data.error).toContain('boom');
+      // Phép kiểm B vẫn ghi phát hiện của nó.
+      expect(prisma.dataHealthFinding.createMany).toHaveBeenCalledTimes(1);
+      // Báo Admin phép kiểm lỗi.
+      expect(notifications.emit).toHaveBeenCalledWith(
+        'DATA_HEALTH_NEW_FINDINGS',
+        expect.objectContaining({
+          params: expect.objectContaining({ failedCount: 1, failed: 'Phép K' }) as unknown,
+        }),
+      );
+    });
+
+    it('AC-A3-11: load ném lỗi -> KHÔNG đóng phát hiện cũ của mã đó (không chạy được thì không biết đã hết hay chưa)', async () => {
+      const load = jest
+        .fn<ReturnType<Load>, Parameters<Load>>()
+        .mockRejectedValue(new Error('boom'));
+      service.checks = [loadCheck('K', load)];
+      prisma.dataHealthFinding.findMany.mockResolvedValue([
+        { id: 9n, entityKey: 'kcs:HAN:pi:1', resolvedAt: null },
+      ]);
+      prisma.dataHealthFinding.count.mockResolvedValue(1);
+
+      await service.run('CRON');
+
+      expect(prisma.dataHealthFinding.updateMany).not.toHaveBeenCalled();
+      // getReport() cuối run() luôn đọc findMany({ where: { resolvedAt: null } }); chỉ syncFindings
+      // mới đọc theo checkCode, nên kiểm không có lời gọi nào theo mã.
+      expect(prisma.dataHealthFinding.findMany).not.toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({ checkCode: expect.anything() as unknown }) as unknown,
+        }),
+      );
+      expect(prisma.dataHealthRun.update).toHaveBeenCalledWith({
+        where: { id: 1n },
+        data: expect.objectContaining({ summary: { K: -1 } }) as unknown,
+      });
+    });
+
+    it('load thành công: gọi đúng 1 lần với (prisma, startedAt của lần chạy), không đi qua $queryRaw; dòng trả về ghi như dòng SQL', async () => {
+      const load = jest
+        .fn<ReturnType<Load>, Parameters<Load>>()
+        .mockResolvedValue([{ entity_key: 'kcs:HAN:pi:7', vat_tu: 'X' }]);
+      service.checks = [loadCheck('K', load)];
+      prisma.dataHealthFinding.count.mockResolvedValue(1);
+
+      await service.run('CRON');
+
+      expect(load).toHaveBeenCalledTimes(1);
+      expect(load.mock.calls[0][0]).toBe(prisma);
+      expect(load.mock.calls[0][1]).toEqual(RUN_AT);
+      expect(prisma.$queryRaw).not.toHaveBeenCalled();
+      expect(prisma.dataHealthFinding.createMany).toHaveBeenCalledWith({
+        data: [
+          {
+            checkCode: 'K',
+            entityKey: 'kcs:HAN:pi:7',
+            detail: { vat_tu: 'X' },
+            firstSeenAt: RUN_AT,
+            lastSeenAt: RUN_AT,
+          },
+        ],
+        skipDuplicates: true,
+      });
+      expect(prisma.dataHealthRun.update).toHaveBeenCalledWith({
+        where: { id: 1n },
+        data: expect.objectContaining({ summary: { K: 1 }, error: null }) as unknown,
+      });
+    });
   });
 });
 

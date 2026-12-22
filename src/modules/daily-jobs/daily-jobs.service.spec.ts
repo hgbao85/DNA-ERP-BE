@@ -195,7 +195,7 @@ describe('DailyJobsService', () => {
     user: { findMany: jest.Mock };
     notification: { findMany: jest.Mock; findFirst: jest.Mock };
   };
-  let dataHealth: { run: jest.Mock };
+  let dataHealth: { run: jest.Mock; checks: { code: string }[] };
   let board: { getBoard: jest.Mock };
   let notifications: { emit: jest.Mock; resolve: jest.Mock };
   let dailyOutput: { alertsForDay: jest.Mock };
@@ -218,7 +218,7 @@ describe('DailyJobsService', () => {
         findFirst: jest.fn().mockResolvedValue(null),
       },
     };
-    dataHealth = { run: jest.fn().mockResolvedValue({}) };
+    dataHealth = { run: jest.fn().mockResolvedValue({}), checks: [{ code: 'A' }, { code: 'B' }] };
     board = { getBoard: jest.fn().mockResolvedValue(boardOf([])) };
     notifications = {
       emit: jest.fn().mockResolvedValue(undefined),
@@ -273,6 +273,7 @@ describe('DailyJobsService', () => {
       tx.$queryRaw.mockResolvedValue([{ locked: false }]);
       await service.tick(MORNING);
       expect(prisma.dataHealthRun.findFirst).not.toHaveBeenCalled();
+      expect(dataHealth.run).not.toHaveBeenCalled();
       expect(board.getBoard).not.toHaveBeenCalled();
     });
 
@@ -282,8 +283,70 @@ describe('DailyJobsService', () => {
     });
   });
 
-  describe('kiểm tra dữ liệu 1 lần/ngày', () => {
-    it('hôm nay chưa có lần tự chạy ĐÃ XONG -> chạy, tra theo 00:00 giờ VN', async () => {
+  describe('kiểm tra dữ liệu 2 lần/ngày (0h + 12h giờ VN) - vòng 3', () => {
+    type FakeRun = {
+      trigger: 'CRON' | 'MANUAL';
+      startedAt: Date;
+      finishedAt: Date | null;
+      summary: Record<string, number> | null;
+    };
+    const FULL = { A: 0, B: 3 };
+    // 29/10/2026 giờ VN = UTC + 7. Mốc giờ VN của ngày 29/10.
+    const vn = (hhmm: string, day = '29') => {
+      const [h, m] = hhmm.split(':').map(Number);
+      return new Date(Date.UTC(2026, 9, Number(day), h - 7, m));
+    };
+    const run = (
+      trigger: 'CRON' | 'MANUAL',
+      start: Date,
+      over: Partial<FakeRun> = {},
+    ): FakeRun => ({
+      trigger,
+      startedAt: start,
+      finishedAt: new Date(start.getTime() + 60_000),
+      summary: FULL,
+      ...over,
+    });
+    /**
+     * Giả `dataHealthRun.findFirst` đúng 2 truy vấn đã chốt (1.11 câu 3): (a) CRON + startedAt.gte + finishedAt not null;
+     * (b) finishedAt not null, startedAt giảm dần. Điều kiện lạ -> ném lỗi (không để test xanh giả).
+     */
+    const fakeRuns = (runs: FakeRun[]) => {
+      prisma.dataHealthRun.findFirst.mockImplementation(
+        (args: {
+          where: {
+            trigger?: string;
+            startedAt?: { gte: Date };
+            finishedAt?: { not: null };
+          };
+          orderBy?: unknown;
+        }) => {
+          const w = args.where;
+          if (w.finishedAt?.not !== null) throw new Error('truy vấn lạ: thiếu finishedAt not null');
+          const done = runs.filter((r) => r.finishedAt !== null);
+          if (w.trigger === 'CRON') {
+            if (!w.startedAt?.gte) throw new Error('truy vấn (a) thiếu startedAt.gte');
+            const hit = done.find(
+              (r) => r.trigger === 'CRON' && r.startedAt.getTime() >= w.startedAt!.gte.getTime(),
+            );
+            return Promise.resolve(hit ? { id: 1n } : null);
+          }
+          if (w.trigger === undefined && w.startedAt === undefined) {
+            // Truy vấn (b) PHẢI lấy lần mới nhất: orderBy startedAt giảm dần (thiếu / 'asc' = đọc nhầm lần cũ nhất).
+            if (JSON.stringify(args.orderBy) !== JSON.stringify({ startedAt: 'desc' })) {
+              throw new Error('truy vấn lạ: (b) thiếu orderBy { startedAt: "desc" }');
+            }
+            const latest = [...done].sort(
+              (x, y) => y.startedAt.getTime() - x.startedAt.getTime(),
+            )[0];
+            return Promise.resolve(latest ? { summary: latest.summary } : null);
+          }
+          throw new Error('truy vấn lạ');
+        },
+      );
+    };
+
+    it('hôm nay chưa có lần tự chạy ĐÃ XONG -> chạy, tra theo 00:00 giờ VN (trước 12h)', async () => {
       await service.runDataHealthIfDue(MORNING);
       expect(prisma.dataHealthRun.findFirst).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -297,15 +360,92 @@ describe('DailyJobsService', () => {
       expect(dataHealth.run).toHaveBeenCalledWith('CRON');
     });
 
-    it('đã chạy xong hôm nay -> bỏ qua', async () => {
-      prisma.dataHealthRun.findFirst.mockResolvedValue({ id: 1n });
-      await service.runDataHealthIfDue(MORNING);
+    it('AC-J-1: 11:00 VN, đã có CRON xong lúc 00:05 hôm nay, summary đủ mã -> không chạy', async () => {
+      fakeRuns([run('CRON', vn('00:05'))]);
+      await service.runDataHealthIfDue(vn('11:00'));
       expect(dataHealth.run).not.toHaveBeenCalled();
     });
 
-    it('Admin đang bấm "Kiểm ngay" (409) -> nuốt lỗi, lần sau kiểm lại', async () => {
+    it('AC-J-2: 12:10 VN, CRON xong gần nhất lúc 00:05 -> chạy (mốc lượt 12:00), tra theo 12:00 giờ VN', async () => {
+      fakeRuns([run('CRON', vn('00:05'))]);
+      await service.runDataHealthIfDue(vn('12:10'));
+      expect(prisma.dataHealthRun.findFirst).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: {
+            trigger: 'CRON',
+            startedAt: { gte: vn('12:00') },
+            finishedAt: { not: null },
+          },
+        }),
+      );
+      expect(dataHealth.run).toHaveBeenCalledWith('CRON');
+    });
+
+    it('AC-J-3: 12:30 VN, đã có CRON xong lúc 12:05, summary đủ mã -> không chạy', async () => {
+      fakeRuns([run('CRON', vn('00:05')), run('CRON', vn('12:05'))]);
+      await service.runDataHealthIfDue(vn('12:30'));
+      expect(dataHealth.run).not.toHaveBeenCalled();
+    });
+
+    it('AC-J-4: 15:00 VN, có CRON xong 12:05 nhưng summary thiếu 1 mã đang khai -> chạy lại', async () => {
+      fakeRuns([run('CRON', vn('12:05'), { summary: { A: 0 } })]);
+      await service.runDataHealthIfDue(vn('15:00'));
+      expect(dataHealth.run).toHaveBeenCalledWith('CRON');
+    });
+
+    it('AC-J-5: 00:05 ngày mới, lần gần nhất 12:05 hôm qua -> chạy; 409 từ run bị nuốt, không ném', async () => {
+      fakeRuns([run('CRON', vn('12:05', '29'))]);
       dataHealth.run.mockRejectedValue(new ConflictException());
-      await expect(service.runDataHealthIfDue(MORNING)).resolves.toBeUndefined();
+      await expect(service.runDataHealthIfDue(vn('00:05', '30'))).resolves.toBeUndefined();
+      expect(dataHealth.run).toHaveBeenCalledWith('CRON');
+    });
+
+    it('lỗi khác 409 từ run -> vẫn ném ra (không nuốt lỗi lạ)', async () => {
+      fakeRuns([]);
+      dataHealth.run.mockRejectedValue(new Error('boom'));
+      await expect(service.runDataHealthIfDue(vn('12:10'))).rejects.toThrow('boom');
+    });
+
+    it('AC-J-6 biên: 12:00:00.000 VN đúng, CRON xong 00:05 -> chạy (tính vào lượt 12h)', async () => {
+      fakeRuns([run('CRON', vn('00:05'))]);
+      await service.runDataHealthIfDue(vn('12:00'));
+      expect(dataHealth.run).toHaveBeenCalledWith('CRON');
+    });
+
+    it('AC-J-6 biên: 11:59:59.999 VN, CRON xong 00:05 -> không chạy (còn lượt 0h)', async () => {
+      fakeRuns([run('CRON', vn('00:05'))]);
+      await service.runDataHealthIfDue(new Date(vn('12:00').getTime() - 1));
+      expect(dataHealth.run).not.toHaveBeenCalled();
+    });
+
+    it('AC-J-7: CRON bắt đầu 11:59 xong 12:01, lúc 12:10 -> chạy (mốc theo startedAt, không theo finishedAt)', async () => {
+      fakeRuns([run('CRON', vn('11:59'), { finishedAt: vn('12:01') })]);
+      await service.runDataHealthIfDue(vn('12:10'));
+      expect(dataHealth.run).toHaveBeenCalledWith('CRON');
+    });
+
+    it('AC-J-8: summary đủ mã nhưng 1 mã = -1 (phép kiểm lỗi hoài) -> không chạy lại mỗi 10 phút', async () => {
+      fakeRuns([run('CRON', vn('12:05'), { summary: { A: -1, B: 3 } })]);
+      await service.runDataHealthIfDue(vn('15:00'));
+      expect(dataHealth.run).not.toHaveBeenCalled();
+    });
+
+    it('AC-J-9: MANUAL xong 12:05 đủ mã nhưng chưa có CRON sau 12:00 -> vẫn chạy CRON ("Kiểm ngay" không thay lượt)', async () => {
+      fakeRuns([run('CRON', vn('00:05')), run('MANUAL', vn('12:05'))]);
+      await service.runDataHealthIfDue(vn('12:30'));
+      expect(dataHealth.run).toHaveBeenCalledWith('CRON');
+    });
+
+    it('AC-J-10: CRON 12:05 chưa xong (finishedAt null) -> chạy', async () => {
+      fakeRuns([run('CRON', vn('00:05')), run('CRON', vn('12:05'), { finishedAt: null })]);
+      await service.runDataHealthIfDue(vn('12:30'));
+      expect(dataHealth.run).toHaveBeenCalledWith('CRON');
+    });
+
+    it('lần chạy xong gần nhất là MANUAL thiếu mã (dù CRON hôm nay đủ) -> chạy lại: xét summary của lần xong gần nhất', async () => {
+      fakeRuns([run('CRON', vn('12:05')), run('MANUAL', vn('13:00'), { summary: { A: 0 } })]);
+      await service.runDataHealthIfDue(vn('15:00'));
+      expect(dataHealth.run).toHaveBeenCalledWith('CRON');
     });
   });
 

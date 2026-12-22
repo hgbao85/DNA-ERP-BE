@@ -682,6 +682,14 @@ export class CuttingProposalsService implements OnApplicationBootstrap {
     return this.queuedSolveIds.has(key) || this.runningSolves.has(key);
   }
 
+  /**
+   * (22/12/2026) Id các lượt tính đang chờ + đang chạy trong hàng đợi của CHÍNH tiến trình này (chỉ đúng trong 1 tiến trình, như
+   * isSolveActive) - màn "Kiểm tra dữ liệu" dùng để không coi lượt còn chờ trong hàng đợi là treo.
+   */
+  getActiveSolveIds(): string[] {
+    return [...new Set([...this.queuedSolveIds, ...this.runningSolves.keys()])];
+  }
+
   /** (30/11/2026) Vị trí chờ (1 = kế tiếp) của lượt đang chờ; null nếu không chờ. Set giữ thứ tự thêm = thứ tự xếp hàng. */
   private solveQueuePosition(proposalId: bigint): number | null {
     const key = proposalId.toString();

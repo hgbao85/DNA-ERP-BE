@@ -1,7 +1,9 @@
-import { ConflictException, Inject, Injectable, Logger } from '@nestjs/common';
+import { ConflictException, Inject, Injectable, Logger, Optional } from '@nestjs/common';
+import { ModuleRef } from '@nestjs/core';
 import { Prisma } from '../../generated/prisma/client';
 import { PRISMA_SERVICE, PrismaServiceType } from '../../prisma/prisma.service';
-import { vnDayKey } from '../../common/utils/floor-stats.util';
+import { vnDayKey, vnDayStart } from '../../common/utils/floor-stats.util';
+import { CuttingProposalsService } from '../cutting-proposals/cutting-proposals.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import {
   DataHealthNotificationParams,
@@ -11,11 +13,19 @@ import {
   DATA_HEALTH_CHECKS,
   DataHealthCheck,
   DataHealthColumn,
+  DataHealthLoaderContext,
   DataHealthSeverity,
   ROW_LIMIT,
 } from './data-health.checks';
+import {
+  DataHealthAreaCode,
+  DataHealthAreaView,
+  computeDataHealthAreas,
+} from './data-health.areas';
+import { dataHealthSlotStart, isDataHealthRunStale } from './data-health.slot';
+import { applyTrendGaps, computeAreaTrends, dataHealthTrendDays } from './data-health.trend';
 
-/** CRON = lần tự chạy hằng ngày (DailyJobsService, hẹn giờ trong app), MANUAL = Admin bấm "Kiểm ngay". */
+/** CRON = lần tự chạy theo lịch 0h / 12h giờ VN (DailyJobsService, hẹn giờ trong app), MANUAL = Admin bấm "Kiểm ngay". */
 export type DataHealthTrigger = 'CRON' | 'MANUAL';
 
 /** entityType/entityId của thông báo "bất thường mới" - resolve() đóng nó khi không còn dòng nào mở. */
@@ -42,6 +52,8 @@ export interface DataHealthFindingView {
 
 export interface DataHealthCheckView {
   code: string;
+  /** Bước của luồng ERP (22/12/2026). */
+  area: DataHealthAreaCode;
   title: string;
   severity: DataHealthSeverity;
   description: string;
@@ -70,11 +82,21 @@ export interface DataHealthReport {
   totalOpen: number;
   newCount: number;
   checks: DataHealthCheckView[];
+  /** Lần kiểm gần nhất đã lỡ trọn một lượt 0h / 12h giờ VN (22/12/2026); không có lần nào thì false. */
+  lastRunStale: boolean;
+  /** Có ít nhất 1 phép kiểm lần gần nhất chạm trần ROW_LIMIT (22/12/2026). */
+  anyTruncated: boolean;
+  /** Sơ đồ bước đủ 14, đúng thứ tự (22/12/2026). */
+  areas: DataHealthAreaView[];
+  /** 7 ngày VN 'YYYY-MM-DD' ứng với `areas[].trend` (cũ -> mới, ngày cuối là hôm nay). */
+  trendDays: string[];
+  /** Mốc lượt tự kiểm kế tiếp (ISO). */
+  nextRunAt: string;
 }
 
 /**
- * "Kiểm tra dữ liệu" mỗi ngày (2026-10-28, changelog 2026-09-25 mục 32.19-32.20; từ 32.24 tự chạy bằng DailyJobsService - lần
- * đầu máy chủ thức trong ngày - thay lịch GitHub Actions): chạy lần lượt các phép kiểm CHỈ ĐỌC ở
+ * "Kiểm tra dữ liệu" 2 lần mỗi ngày (lượt 0 giờ và 12 giờ giờ VN từ 21/12/2026; 2026-10-28, changelog 2026-09-25 mục
+ * 32.19-32.20; từ 32.24 tự chạy bằng DailyJobsService thay lịch GitHub Actions): chạy lần lượt các phép kiểm CHỈ ĐỌC ở
  * data-health.checks.ts, gom kết quả thành phát hiện theo (checkCode, entityKey) để biết dòng nào mới / đã có / đã hết, rồi báo
  * Admin khi có dòng MỚI. Không sửa dữ liệu nghiệp vụ nào.
  *
@@ -91,7 +113,22 @@ export class DataHealthService {
   constructor(
     @Inject(PRISMA_SERVICE) private readonly prisma: PrismaServiceType,
     private readonly notifications: NotificationsService,
+    @Optional() private readonly moduleRef?: ModuleRef,
   ) {}
+
+  /**
+   * Ngữ cảnh đưa cho loader (22/12/2026): id lượt tính cắt còn trong hàng đợi của máy chủ. Lấy CuttingProposalsService lúc chạy
+   * qua ModuleRef (không import module, tránh vòng phụ thuộc); lấy không được thì rỗng (hành vi như cũ). Hàng đợi nằm trong bộ nhớ
+   * nên chỉ đúng trong 1 tiến trình.
+   */
+  private loaderContext(): DataHealthLoaderContext {
+    try {
+      const svc = this.moduleRef?.get(CuttingProposalsService, { strict: false });
+      return { activeSolveIds: svc ? svc.getActiveSolveIds() : [] };
+    } catch {
+      return { activeSolveIds: [] };
+    }
+  }
 
   async run(trigger: DataHealthTrigger, triggeredById?: string): Promise<DataHealthReport> {
     if (this.running) {
@@ -135,12 +172,15 @@ export class DataHealthService {
     };
 
     try {
+      const ctx = this.loaderContext();
       for (const check of this.checks) {
         let rows: Record<string, unknown>[];
         try {
-          rows = await this.prisma.$queryRaw<Record<string, unknown>[]>(check.sql);
+          rows = check.load
+            ? await check.load(this.prisma, now, ctx)
+            : await this.prisma.$queryRaw<Record<string, unknown>[]>(check.sql);
         } catch (e) {
-          fail(check, 'chạy SQL', e);
+          fail(check, check.load ? 'đọc dữ liệu' : 'chạy SQL', e);
           continue;
         }
         summary[check.code] = rows.length;
@@ -375,6 +415,7 @@ export class DataHealthService {
       const lastCount = summary && check.code in summary ? summary[check.code] : null;
       return {
         code: check.code,
+        area: check.area,
         title: check.title,
         severity: check.severity,
         description: check.description,
@@ -403,12 +444,41 @@ export class DataHealthService {
       pendingView.error =
         'Không thấy lần kiểm kết thúc - máy chủ có thể đã khởi động lại giữa chừng.';
     }
+    const lastRunStale = lastRun !== null && isDataHealthRunStale(lastRun.startedAt, now);
+    // Xu hướng 7 ngày (22/12/2026): 1 truy vấn CHỈ ĐỌC, chỉ 3 cột; đếm mở / đóng theo mốc trong bộ nhớ.
+    const { days: trendDays, ends } = dataHealthTrendDays(now);
+    const trendRows = await this.prisma.dataHealthFinding.findMany({
+      where: {
+        firstSeenAt: { lte: now },
+        OR: [
+          { resolvedAt: null },
+          { resolvedAt: { gt: new Date(ends[0].getTime() - 24 * 3_600_000) } },
+        ],
+      },
+      select: { checkCode: true, firstSeenAt: true, resolvedAt: true },
+    });
+    const codeToArea: Record<string, string> = {};
+    for (const c of this.checks) codeToArea[c.code] = c.area;
+    const trends = computeAreaTrends(trendRows, codeToArea, ends);
+    // Ngày chưa có số (góp ý B 22/12/2026): chỉ ngày có lượt kiểm ĐÃ XONG mà summary có mã của bước (>= 0) mới có số, còn lại null.
+    const doneRuns = await this.prisma.dataHealthRun.findMany({
+      where: { finishedAt: { not: null }, startedAt: { gte: vnDayStart(trendDays[0])! } },
+      select: { startedAt: true, summary: true },
+    });
+    const codesByArea: Record<string, string[]> = {};
+    for (const c of this.checks) (codesByArea[c.area] ??= []).push(c.code);
+    const gappedTrends = applyTrendGaps(trends, doneRuns, trendDays, codesByArea, summary);
     return {
       lastRun: lastRun ? view(lastRun) : null,
       pendingRun: pendingView,
       totalOpen: open.length,
       newCount,
       checks,
+      lastRunStale,
+      anyTruncated: checks.some((c) => c.truncated),
+      areas: computeDataHealthAreas(checks, lastRunStale, gappedTrends),
+      trendDays,
+      nextRunAt: new Date(dataHealthSlotStart(now).getTime() + 12 * 3_600_000).toISOString(),
     };
   }
 }

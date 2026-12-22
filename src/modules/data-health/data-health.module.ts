@@ -7,7 +7,7 @@ import { DataHealthService } from './data-health.service';
   imports: [NotificationsModule],
   controllers: [DataHealthController],
   providers: [DataHealthService],
-  // DailyJobsService gọi run('CRON') mỗi ngày 1 lần (hẹn giờ trong app, 2026-10-29).
+  // DailyJobsService gọi run('CRON') 2 lượt mỗi ngày - từ 0h và từ 12h giờ VN (hẹn giờ trong app, 2026-10-29; 2 lượt từ 21/12/2026).
   exports: [DataHealthService],
 })
 export class DataHealthModule {}
