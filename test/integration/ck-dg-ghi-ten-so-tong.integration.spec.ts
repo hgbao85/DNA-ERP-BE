@@ -122,7 +122,14 @@ describe('CK / ĐG ghi tên: số tổng, tin, đường quét, đồng thời (
       expect(await piecesOf(on)).toEqual(await piecesOf(off));
       const packOf = async (l: Lenh) =>
         dataOf<unknown>(await c.call('admin', 'get', `${base(l)}/packaging`));
-      expect(await packOf(on)).toEqual({ totalQty: 20, packedQty: 6, remainingQty: 14 });
+      expect(await packOf(on)).toEqual({
+        totalQty: 20,
+        packedQty: 6,
+        remainingQty: 14,
+        availableQty: 14,
+        setsPassed: null,
+        inTransitQty: 0,
+      });
       expect(await packOf(on)).toEqual(await packOf(off));
       // bản gom nhiều SKU (bảng thống kê / tổng hợp lệnh)
       const batchPieces = async (l: Lenh) =>

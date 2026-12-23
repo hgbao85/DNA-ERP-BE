@@ -588,6 +588,13 @@ describe('Chuyền kiểm + Đóng gói QR (integration, real Postgres)', () => 
       setsPassed: 1,
       availableQty: 1,
     });
+    // Màn thủ kho đọc cùng số với trần lúc ghi, không phải số còn lại của lệnh.
+    expect(await pis.getPackaging(world.piId.toString(), itemOf(world))).toMatchObject({
+      remainingQty: 3,
+      availableQty: 1,
+      setsPassed: 1,
+      inTransitQty: 0,
+    });
     expect(msg(await err(pack(world, 2)))).toMatch(/trong đó 2 bộ đầu kỳ.*còn đóng được 1/);
     await pack(world, 1);
     // Đủ 3 bộ lệnh tự làm đã qua kiểm: đóng nốt 2 bộ cuối, không vượt số lượng lệnh.

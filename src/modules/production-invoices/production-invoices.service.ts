@@ -4351,11 +4351,27 @@ export class ProductionInvoicesService implements OnModuleInit {
       item.id,
       item.mfgProduct.factoryCode,
     );
-    const packedQty = await this.sumPacked(item.id);
+    // 23/12/2026: trả thêm số đóng được ngay để màn thủ kho không hiểu nhầm "còn lại theo lệnh" là số được đóng.
+    const capBySets = isCkDgQrEnabled();
+    const [packedQty, inTransitQty, sets, notMadeQty] = await Promise.all([
+      this.sumPacked(item.id),
+      sumPackedInTransit(this.prisma, item.id),
+      capBySets ? loadSetsPassed(this.prisma, productionOrder.bomRevisionId, item.id) : null,
+      capBySets ? sumPackedNotMadeByOrder(this.prisma, item.id) : 0,
+    ]);
     return new PackagingResponseDto({
       totalQty: productionOrder.quantity,
       packedQty,
       remainingQty: productionOrder.quantity - packedQty,
+      availableQty: packingAvailable({
+        orderQty: productionOrder.quantity,
+        setsPassed: sets ?? Number.POSITIVE_INFINITY,
+        packedQty,
+        notMadeQty,
+        inTransitQty,
+      }),
+      setsPassed: sets,
+      inTransitQty,
     });
   }
 
