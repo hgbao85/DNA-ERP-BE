@@ -4,6 +4,7 @@ import {
   ForbiddenException,
   Inject,
   Injectable,
+  Optional,
   Logger,
 } from '@nestjs/common';
 import {
@@ -14,6 +15,14 @@ import {
 } from '../../generated/prisma/client';
 import { MATERIAL_GROUP_SYSTEM_KEYS } from '../../common/constants/material-group-system-keys.constant';
 import { lockBusinessKey } from '../../common/utils/advisory-lock.util';
+import { CountableUnitsService } from '../../common/countable-units/countable-units.service';
+import { fmtVnQty, assertWholeQty } from '../../common/utils/count-qty.util';
+import {
+  DEFAULT_COUNTABLE_UNITS,
+  isSteelBarMaterial,
+  isWholeQty,
+  materialRoundsUp,
+} from '../../common/utils/countable-unit.util';
 import {
   IdempotencyKeyInUseException,
   assertSameIdempotentRequest,
@@ -67,6 +76,8 @@ export interface PurchaseReceiptResult {
   overQty: number;
   allocation: PreviewLine[];
   allocationAdjusted: boolean;
+  /** Cảnh báo không chặn (vd số nhận quy đổi ra không nguyên với hàng đếm); rỗng khi không có. */
+  warnings: string[];
 }
 
 /**
@@ -85,7 +96,13 @@ export class PurchaseReceiptsService {
     @Inject(PRISMA_SERVICE) private readonly prisma: PrismaServiceType,
     private readonly proposals: PurchaseProposalsService,
     private readonly notifications: NotificationsService,
+    // @Optional để test tự dựng provider khỏi khai báo; module là @Global nên app thật luôn có.
+    @Optional() private readonly countableUnits?: CountableUnitsService,
   ) {}
+
+  private async countableList(): Promise<readonly string[]> {
+    return this.countableUnits ? await this.countableUnits.list() : DEFAULT_COUNTABLE_UNITS;
+  }
 
   async preview(
     dto: PreviewPurchaseReceiptDto,
@@ -126,6 +143,38 @@ export class PurchaseReceiptsService {
     if (!Array.isArray(lines)) return lines;
     const first = lines[0];
     const total = round4(dto.unitRateQty * supplierUnitQty);
+    // 22/12/2026: hàng đếm (cái, tấm, gói...) - số nhận phải nguyên. Không có Ô2 (quy đổi) thì CHẶN (đặt TRƯỚC kiểm phiếu giao để
+    // lỗi lẻ hiện trước); có Ô2 (dto.supplierUnitQty != null) thì chỉ cảnh báo, không tự làm tròn (số nhận phải bằng phiếu giao).
+    const warnings: string[] = [];
+    const material = first.item.material;
+    const countable = materialRoundsUp(
+      {
+        unit: material.unit,
+        purchaseRoundUp: material.purchaseRoundUp,
+        stockLengthMm: first.item.stockLengthMm,
+        isSteelBar: isSteelBarMaterial({
+          groupSystemKey: material.materialGroup?.systemKey,
+          steelSubGroup: material.steelSubGroup,
+        }),
+      },
+      await this.countableList(),
+    );
+    if (countable && !isWholeQty(total)) {
+      if (dto.supplierUnitQty == null) {
+        assertWholeQty({
+          qty: total,
+          countable,
+          label: material.code,
+          unit: material.unit,
+          kind: 'receipt',
+        });
+      } else {
+        warnings.push(
+          `Số nhận quy ra ${fmtVnQty(total)} ${material.unit} không nguyên (${fmtVnQty(dto.unitRateQty)} × ${fmtVnQty(supplierUnitQty)}). ` +
+            `Hàng tính theo ${material.unit} nên tồn kho phải là số nguyên: kiểm đếm lại hàng thật.`,
+        );
+      }
+    }
     // 4.5: không dung sai, kể cả hàng cân/đo - cân lại lệch phiếu giao thì NCC sửa phiếu rồi mới nhận.
     const checked = dto.supplierUnitQty != null ? dto.supplierUnitQty : dto.unitRateQty;
     if (round4(dto.deliveredQty) !== round4(checked)) {
@@ -338,6 +387,7 @@ export class PurchaseReceiptsService {
       overQty,
       allocation: this.toPreview(lines, finalAllocation),
       allocationAdjusted: adjusted,
+      warnings,
     };
   }
 
@@ -463,6 +513,7 @@ export class PurchaseReceiptsService {
       overQty: 0,
       allocation: [],
       allocationAdjusted: false,
+      warnings: [],
     };
   }
 
@@ -787,6 +838,7 @@ export class PurchaseReceiptsService {
       overQty: r.overQty.toNumber(),
       allocation: preview,
       allocationAdjusted: r.allocationAdjusted,
+      warnings: [],
     };
   }
 }

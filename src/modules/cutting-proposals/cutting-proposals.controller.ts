@@ -194,10 +194,11 @@ export class CuttingProposalsController {
     return this.cuttingProposalsService.cancelBatchSolve(id, userId);
   }
 
-  /** Luồng mới 08/12/2026 (Quản lý câu 2b): KHSX chọn xưởng cho phương án MC Tự động chưa có xưởng -> phần mềm tính lại theo xưởng. */
+  /** Luồng mới 08/12/2026 (Quản lý câu 2b): KHSX chọn xưởng cho phương án MC Tự động chưa có xưởng -> phần mềm tính lại theo xưởng.
+   *  22/12/2026: Admin làm thay KHSX được (cả "Trả lại" bên dưới); bấm Tính / xoá / huỷ lượt vẫn chỉ QLSX (quản lý chốt). */
   @Post('cutting-batch-solves/:id/rework-for-workshop')
   @RequirePermissions(CREATE)
-  @RequireRole(BUSINESS_ROLES.PRODUCTION_PLANNER)
+  @RequireRole(BUSINESS_ROLES.PRODUCTION_PLANNER, DEFAULT_ROLES.ADMIN)
   reworkForWorkshop(
     @Param('id') id: string,
     @Body() dto: ReworkForWorkshopDto,
@@ -210,7 +211,7 @@ export class CuttingProposalsController {
   @Post('cutting-batch-solves/:id/return')
   @HttpCode(HttpStatus.NO_CONTENT)
   @RequirePermissions(CREATE)
-  @RequireRole(BUSINESS_ROLES.PRODUCTION_PLANNER)
+  @RequireRole(BUSINESS_ROLES.PRODUCTION_PLANNER, DEFAULT_ROLES.ADMIN)
   returnBatchSolve(
     @Param('id') id: string,
     @Body() dto: ReturnBatchSolveDto,

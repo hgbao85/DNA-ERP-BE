@@ -22,6 +22,7 @@ import {
   SEGMENT_STOCKTAKE_NOT_CONVERTED_MESSAGE,
   SegmentStocktakeService,
 } from '../../src/modules/segment-stock/segment-stocktake.service';
+import { CountableUnitsService } from '../../src/common/countable-units/countable-units.service';
 import { StockLedgerService } from '../../src/modules/stock/stock-ledger.service';
 import { StockReservationsService } from '../../src/modules/stock/stock-reservations.service';
 import { PrismaModule } from '../../src/prisma/prisma.module';
@@ -162,6 +163,7 @@ describe('P3: vật tư Hàn / Sơn đã nhận + kiểm kê đoạn (integratio
         MaterialIssuesService,
         SegmentStocktakeService,
         StockLedgerService,
+        CountableUnitsService,
         StockReservationsService,
         { provide: NotificationsService, useValue: notif },
         { provide: RealtimeService, useValue: realtime },

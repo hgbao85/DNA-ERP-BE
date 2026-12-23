@@ -97,6 +97,15 @@ export class SupplierOrderItemDto {
   @Expose() @ApiProperty() purchaseQty!: number;
   @Expose() @ApiProperty() status!: string;
   @Expose() @ApiProperty() receivedQty!: number;
+  /// Quy cách của dòng (không có thì quy cách vật tư).
+  @Expose() @ApiPropertyOptional({ nullable: true }) spec!: string | null;
+  @Expose() @ApiPropertyOptional({ nullable: true }) stockLengthMm!: number | null;
+  /// Phần làm tròn lên đã cộng vào purchaseQty (đơn nháp, dòng mang chênh); 0 khi không có.
+  @Expose() @ApiProperty() roundUpQty!: number;
+  /// Khoá nhóm vật tư trong đơn: mã vật tư|quy cách|chiều dài cây.
+  @Expose() @ApiProperty() groupKey!: string;
+  /// Tổng purchaseQty của cả nhóm (đã tròn lên với vật tư đếm, nguyên văn với vật tư khác).
+  @Expose() @ApiProperty() groupPurchaseQty!: number;
   /// Mã lệnh sản xuất của dòng (mã PI; số LSX khi người A làm xong Đợt 2).
   @Expose() @ApiPropertyOptional({ nullable: true }) orderCode!: string | null;
   /// "Đóng phần thiếu" (7.13): số đặt − đã nhận lúc đóng, lý do, lúc đóng. null = chưa đóng.

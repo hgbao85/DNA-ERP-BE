@@ -20,6 +20,8 @@ export class MaterialIssuePlanItemResponseDto {
   @Expose() @ApiProperty() remainingToIssue!: number;
   /** Rà soát 18/12/2026: số đang nằm trên phiếu XK chờ ký - ĐÃ trừ khỏi remainingToIssue (còn lập phiếu được). */
   @Expose() @ApiProperty() pendingSlipQty!: number;
+  /** Vật tư tính theo đơn vị đếm (22/12/2026): remainingToIssue đã làm tròn lên, ô xuất chỉ nhận số nguyên. */
+  @Expose() @ApiProperty() countable!: boolean;
 
   constructor(partial: Partial<MaterialIssuePlanItemResponseDto>) {
     Object.assign(this, partial);

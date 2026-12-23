@@ -1,6 +1,11 @@
 import { BadRequestException, Inject, Injectable, Logger } from '@nestjs/common';
 import { ClsService } from 'nestjs-cls';
 import { AuditAction, ProdItemStageType } from '../../generated/prisma/client';
+import {
+  FINISHED_MATERIAL_DEADLINE_LABEL,
+  MATERIAL_DEADLINE_LABEL,
+  PROD_ITEM_STAGE_LABEL,
+} from '../../common/constants/prod-item-stage-label.constant';
 import { BUSINESS_ROLES } from '../../common/constants/roles.constant';
 import { AppClsStore } from '../../common/interfaces/cls-store.interface';
 import { auditEvent } from '../../common/utils/audit-event.util';
@@ -177,18 +182,8 @@ export class ItemDeadlineWriter {
       d ? d.toLocaleDateString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh' }) : '(chưa có)';
     const changed = (a: Date | null | undefined, b: Date | null | undefined) =>
       (a?.getTime() ?? null) !== (b?.getTime() ?? null);
-    const stageLabel: Record<string, string> = {
-      FRAME: 'Khung cơ khí',
-      // Phần A – Đợt 3 (YC10): đổi "Đan" -> "Nhập đan", "Kiểm tra chuyển kho" -> "Chuyền kiểm"; thêm 2 mốc ngày bắt đầu.
-      WEAVING: 'Nhập đan',
-      TRANSFER_CHECK: 'Chuyền kiểm',
-      PACKAGING: 'Đóng gói',
-      PHOI_START: 'Bắt đầu Phôi',
-      PACKAGING_START: 'Bắt đầu đóng gói',
-      FRAME_PHOI: 'Phôi',
-      FRAME_HAN: 'Hàn',
-      FRAME_SON: 'Sơn',
-    };
+    // Nhãn mốc: bảng chung PROD_ITEM_STAGE_LABEL (22/12/2026). Bảng riêng cũ ở đây thiếu 3 mốc thêm sau (Phú Tài giao khung,
+    // Bắt đầu lắp ráp, Lắp xong) nên tin ghi mã thô; mốc FRAME đổi "Khung cơ khí" -> "Khung" cho khớp form sửa mốc.
     const stageRoles: Record<string, string[]> = {
       FRAME: [BUSINESS_ROLES.PHOI_STAFF, BUSINESS_ROLES.HAN_STAFF, BUSINESS_ROLES.SON_STAFF],
       PHOI_START: [BUSINESS_ROLES.PHOI_STAFF], // Phần A – Đợt 3
@@ -212,7 +207,7 @@ export class ItemDeadlineWriter {
 
     if (changed(before.materialDeadline, after.materialDeadline)) {
       changes.push(
-        `Mua VT khung & đan: ${fmt(before.materialDeadline)} → ${fmt(after.materialDeadline)}`,
+        `${MATERIAL_DEADLINE_LABEL}: ${fmt(before.materialDeadline)} → ${fmt(after.materialDeadline)}`,
       );
       oldValue.materialDeadline = iso(before.materialDeadline);
       newValue.materialDeadline = iso(after.materialDeadline);
@@ -221,7 +216,7 @@ export class ItemDeadlineWriter {
     // "Mua VT còn lại" (2026-10-27): vật tư thành phẩm về kho VTTP rồi xuất đóng gói - báo Mua hàng + thủ kho VTTP/thành phẩm.
     if (changed(before.finishedMaterialDeadline, after.finishedMaterialDeadline)) {
       changes.push(
-        `Mua VT còn lại: ${fmt(before.finishedMaterialDeadline)} → ${fmt(after.finishedMaterialDeadline)}`,
+        `${FINISHED_MATERIAL_DEADLINE_LABEL}: ${fmt(before.finishedMaterialDeadline)} → ${fmt(after.finishedMaterialDeadline)}`,
       );
       oldValue.finishedMaterialDeadline = iso(before.finishedMaterialDeadline);
       newValue.finishedMaterialDeadline = iso(after.finishedMaterialDeadline);
@@ -237,8 +232,9 @@ export class ItemDeadlineWriter {
     for (const stage of after.stages) {
       const prev = before.stages.find((st) => st.stageType === stage.stageType);
       if (prev && !changed(prev.deadline, stage.deadline)) continue;
-      const label = stageLabel[stage.stageType] ?? stage.stageType;
-      changes.push(`${label}: ${fmt(prev?.deadline)} → ${fmt(stage.deadline)}`);
+      changes.push(
+        `${PROD_ITEM_STAGE_LABEL[stage.stageType]}: ${fmt(prev?.deadline)} → ${fmt(stage.deadline)}`,
+      );
       oldValue[`stage.${stage.stageType}`] = iso(prev?.deadline);
       newValue[`stage.${stage.stageType}`] = iso(stage.deadline);
       (stageRoles[stage.stageType] ?? []).forEach((r) => roles.add(r));

@@ -6,6 +6,7 @@ import {
   Injectable,
   Logger,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import {
   IssueSlipLineKind,
@@ -16,6 +17,13 @@ import {
   ProductionOrder,
   StockLedgerRefType,
 } from '../../generated/prisma/client';
+import { CountableUnitsService } from '../../common/countable-units/countable-units.service';
+import {
+  DEFAULT_COUNTABLE_UNITS,
+  isSteelBarMaterial,
+  materialRoundsUp,
+} from '../../common/utils/countable-unit.util';
+import { fmtVnQty, issueCap } from '../../common/utils/count-qty.util';
 import { draftSlipKey, loadDraftSlipQty } from '../../common/utils/issue-slip-draft.util';
 import { Paginated } from '../../common/dto/paginated-response.dto';
 import { PaginationQueryDto } from '../../common/dto/pagination-query.dto';
@@ -49,6 +57,10 @@ import { ReceiveMaterialIssueDto } from './dto/receive-material-issue.dto';
 /** Rà soát 14/11 XK5: định mức × số lượng tính bằng số thực ra lẻ sát dưới (0,57 × 100 = 56,99999999999999) - làm tròn 4 số lẻ (Decimal(14,4)) trước khi so / hiển thị. */
 const round4 = (n: number): number => Math.round(n * 1e4) / 1e4 + 0;
 
+/** Số còn lập phiếu trong kế hoạch: hàng đếm làm tròn lên PHẦN CÒN LẠI (base = trần − đã xuất) TRƯỚC, rồi mới trừ phiếu chờ ký (23/12/2026); số âm (vượt thật) giữ nguyên để không giấu bất thường. */
+const planRemaining = (base: number, pending: number, countable: boolean): number =>
+  countable && base > 0 ? round4(issueCap(base, true) - pending) : round4(base - pending);
+
 const MATERIAL_ISSUE_INCLUDE = {
   productionOrder: {
     include: {
@@ -74,6 +86,8 @@ export interface PreparedMaterialIssue {
   materialBigId: bigint;
   warehouse: { id: bigint; code: string };
   dto: CreateMaterialIssueDto;
+  /** Vật tư tính theo đơn vị đếm (22/12/2026): trần xuất = ceil(phần còn lại). Thiếu = false. */
+  countable?: boolean;
 }
 
 /// Kho vật lý để trừ tồn/ghi ledger KHÔNG còn hardcode 1 code - đọc động từ Material.warehouseId
@@ -115,7 +129,13 @@ export class MaterialIssuesService {
     private readonly stockReservationsService: StockReservationsService,
     private readonly notifications: NotificationsService,
     private readonly realtime: RealtimeService,
+    // Danh sách đơn vị đếm (22/12/2026). @Optional để test cũ dựng service không có vẫn chạy (dùng danh sách mặc định).
+    @Optional() private readonly countableUnits?: CountableUnitsService,
   ) {}
+
+  private async countableList(): Promise<readonly string[]> {
+    return this.countableUnits ? await this.countableUnits.list() : DEFAULT_COUNTABLE_UNITS;
+  }
 
   /** Phát realtime SAU KHI transaction đã commit (xem RealtimeService). */
   private publishRealtime(
@@ -193,14 +213,15 @@ export class MaterialIssuesService {
       where: { id: order.productionInvoiceItemId },
       select: { productionInvoiceId: true },
     });
-    const warehouse = await this.findMaterialWarehouseOrThrow(
+    const { countable, ...warehouse } = await this.findMaterialWarehouseOrThrow(
       materialBigId,
       piItem.productionInvoiceId,
+      await this.countableList(),
     );
     // Gate theo ĐÚNG instance kho vật lý của vật tư này (không chỉ cùng gia đình vat-tu-tp) - Thủ
     // kho của vat-tu-tp-2 không được xuất vật tư đang thật sự nằm ở kho vat-tu-tp gốc và ngược lại.
     this.assertWarehouseScope(warehouseScope, warehouse.code);
-    return { order, materialBigId, warehouse, dto };
+    return { order, materialBigId, warehouse, dto, countable };
   }
 
   /** Rà soát 18/12/2026: khoá của (lệnh, công đoạn, vật tư) - cùng khoá createInTx() để lập phiếu và xác nhận phiếu đi tuần tự. */
@@ -218,7 +239,8 @@ export class MaterialIssuesService {
       p.order.quantity,
     );
     const issuedSoFar = await this.sumIssued(tx, p.order.id, p.dto.stage, p.materialBigId);
-    return round4(plannedQty - issuedSoFar);
+    // Hàng đếm (22/12/2026): xuất tới ceil(phần còn lại); trần này dùng cho cả lập phiếu XK (assertSlipQuotasInTx).
+    return issueCap(round4(plannedQty - issuedSoFar), p.countable ?? false);
   }
 
   /** Phần ghi TRONG transaction (caller mở transaction) - không gửi thông báo, xem afterCreate(). */
@@ -253,10 +275,16 @@ export class MaterialIssuesService {
       );
       const issuedSoFar = await this.sumIssued(tx, order.id, dto.stage, materialBigId);
       const remaining = round4(plannedQty - issuedSoFar);
-      if (dto.issuedQty > remaining) {
+      const countable = p.countable ?? false;
+      const cap = issueCap(remaining, countable);
+      if (dto.issuedQty > cap) {
         throw new BadRequestException(
-          `Số lượng xuất (${dto.issuedQty}) vượt quá số lượng còn có thể xuất cho vật tư ${dto.materialId} ` +
-            `công đoạn ${dto.stage} (định mức ${plannedQty}, đã xuất ${issuedSoFar}, còn ${remaining})`,
+          `Số lượng xuất (${fmtVnQty(dto.issuedQty)}) vượt quá số lượng còn có thể xuất cho vật tư ${dto.materialId} ` +
+            `công đoạn ${dto.stage} (định mức ${fmtVnQty(plannedQty)}, đã xuất ${fmtVnQty(issuedSoFar)}, còn ${fmtVnQty(cap)}` +
+            (countable && cap !== remaining
+              ? ` (phần còn lại theo định mức ${fmtVnQty(remaining)}, được xuất làm tròn lên)`
+              : '') +
+            ')',
         );
       }
 
@@ -291,9 +319,13 @@ export class MaterialIssuesService {
         undefined,
         piItem.productionInvoiceId!,
       );
-      if (dto.issuedQty > availableQty) {
+      // Hàng đếm: khả dụng lẻ vì giữ chỗ lệnh khác lẻ -> so ceil(khả dụng) VÀ tồn thật (22/12/2026).
+      const availableCap = countable
+        ? Math.min(issueCap(availableQty, true), onHand)
+        : availableQty;
+      if (dto.issuedQty > availableCap) {
         throw new ConflictException(
-          `Tồn kho khả dụng (${availableQty}) không đủ xuất ${dto.issuedQty} cho vật tư ${dto.materialId} - kiểm tra lại tồn kho thực tế trước khi xuất`,
+          `Tồn kho khả dụng (${fmtVnQty(availableQty)}) không đủ xuất ${fmtVnQty(dto.issuedQty)} cho vật tư ${dto.materialId} - kiểm tra lại tồn kho thực tế trước khi xuất`,
         );
       }
       // YC11: chừa phần SKU cần sớm hơn trong cùng lệnh gộp còn cần (mọi công đoạn) - xem sku-priority.util.ts.
@@ -452,8 +484,17 @@ export class MaterialIssuesService {
       issuedByKey.set(key, (issuedByKey.get(key) ?? 0) + i.issuedQty.toNumber());
     }
 
+    const countableList = await this.countableList();
     return consumableBoms.map((cb) => {
       const key = `${cb.stage}:${cb.materialId}`;
+      const countable = materialRoundsUp(
+        {
+          unit: cb.material.unit,
+          purchaseRoundUp: cb.material.purchaseRoundUp,
+          isSteelBar: false,
+        },
+        countableList,
+      );
       const requiredQty = round4(cb.qtyPerUnit.toNumber() * order.quantity);
       const issuedQty = round4(issuedByKey.get(key) ?? 0);
       const pendingSlipQty = round4(
@@ -467,9 +508,10 @@ export class MaterialIssuesService {
         unit: cb.material.unit,
         requiredQty,
         issuedQty,
-        // Rà soát 18/12/2026: trừ cả phần đang trên phiếu chờ ký.
-        remainingToIssue: round4(requiredQty - issuedQty - pendingSlipQty),
+        // Rà soát 18/12/2026: trừ cả phần đang trên phiếu chờ ký. Hàng đếm: ceil (22/12/2026).
+        remainingToIssue: planRemaining(round4(requiredQty - issuedQty), pendingSlipQty, countable),
         pendingSlipQty,
+        countable,
       });
     });
   }
@@ -652,11 +694,16 @@ export class MaterialIssuesService {
   private async findMaterialWarehouseOrThrow(
     id: bigint,
     productionInvoiceId: bigint | null,
-  ): Promise<{ id: bigint; code: string }> {
+    countableList: readonly string[],
+  ): Promise<{ id: bigint; code: string; countable: boolean }> {
     const material = await this.prisma.material.findUnique({
       where: { id },
       select: {
         code: true,
+        unit: true,
+        purchaseRoundUp: true,
+        steelSubGroup: true,
+        materialGroup: { select: { systemKey: true } },
         warehouseId: true,
         warehouse: { select: { id: true, code: true, kind: true, workshopId: true } },
       },
@@ -673,7 +720,18 @@ export class MaterialIssuesService {
       material.warehouse,
       productionInvoiceId,
     );
-    return { id: real.id, code: real.code };
+    const countable = materialRoundsUp(
+      {
+        unit: material.unit,
+        purchaseRoundUp: material.purchaseRoundUp,
+        isSteelBar: isSteelBarMaterial({
+          groupSystemKey: material.materialGroup?.systemKey,
+          steelSubGroup: material.steelSubGroup,
+        }),
+      },
+      countableList,
+    );
+    return { id: real.id, code: real.code, countable };
   }
 
   private async findOneOrThrow(id: string): Promise<MaterialIssueRow> {

@@ -17,6 +17,7 @@ import { MaterialIssuesService } from '../../src/modules/material-issues/materia
 import { NotificationsService } from '../../src/modules/notifications/notifications.service';
 import { SegmentStockService } from '../../src/modules/segment-stock/segment-stock.service';
 import { SegmentProductionService } from '../../src/modules/segment-stock/segment-production.service';
+import { CountableUnitsService } from '../../src/common/countable-units/countable-units.service';
 import { StockLedgerService } from '../../src/modules/stock/stock-ledger.service';
 import { StockReservationsService } from '../../src/modules/stock/stock-reservations.service';
 import { PrismaModule } from '../../src/prisma/prisma.module';
@@ -126,6 +127,7 @@ describe('Giữ chỗ tồn kho vật tư tiêu hao theo PI (integration, real P
         ConsumableMaterialPurchaseService,
         ProductionOrdersService,
         StockLedgerService,
+        CountableUnitsService,
         StockReservationsService,
         { provide: NotificationsService, useValue: { emit: jest.fn(), resolve: jest.fn() } },
         { provide: RealtimeService, useValue: { publishEntityChanged: jest.fn() } },

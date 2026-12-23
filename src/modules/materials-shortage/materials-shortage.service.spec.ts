@@ -1,3 +1,4 @@
+import { DEFAULT_COUNTABLE_UNITS } from '../../common/utils/countable-unit.util';
 import { MaterialsShortageService } from './materials-shortage.service';
 
 // Hôm nay 03/12/2026 (10:00 giờ VN).
@@ -95,7 +96,13 @@ describe('MaterialsShortageService', () => {
         ]),
       },
     };
-    service = new MaterialsShortageService(prisma as never);
+    service = new MaterialsShortageService(
+      prisma as never,
+      {
+        list: () => Promise.resolve([...DEFAULT_COUNTABLE_UNITS]),
+        invalidate: () => undefined,
+      } as never,
+    );
   });
 
   it('không có nhu cầu: rows rỗng, vẫn có ghi chú giả định', async () => {

@@ -13,6 +13,13 @@ import { StockQuantService } from './stock-quant.service';
 export class StockQuantController {
   constructor(private readonly stockQuantService: StockQuantService) {}
 
+  /** 22/12/2026: tồn lẻ của vật tư đếm cần kiểm đếm. Khai báo TRƯỚC các route có tham số (nếu sau này thêm). */
+  @Get('fractional')
+  @RequirePermissions({ module: PERMISSION_MODULES.STOCK, action: PermissionAction.VIEW })
+  findFractional(@CurrentUser('warehouseScope') scope: string | null) {
+    return this.stockQuantService.findFractional(scope);
+  }
+
   @Get()
   @RequirePermissions({ module: PERMISSION_MODULES.STOCK, action: PermissionAction.VIEW })
   findAll(

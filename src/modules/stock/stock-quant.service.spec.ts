@@ -1,4 +1,5 @@
 import { PrismaServiceType } from '../../prisma/prisma.service';
+import { CountableUnitsService } from '../../common/countable-units/countable-units.service';
 import { StockQuantService } from './stock-quant.service';
 import { StockReservationsService } from './stock-reservations.service';
 
@@ -37,6 +38,7 @@ describe('StockQuantService', () => {
     service = new StockQuantService(
       prisma as unknown as PrismaServiceType,
       stockReservationsService as unknown as import('./stock-reservations.service').StockReservationsService,
+      { list: jest.fn().mockResolvedValue([]) } as unknown as CountableUnitsService,
     );
   });
 

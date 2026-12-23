@@ -29,6 +29,7 @@ const row = (over: Partial<MaterialsShortageRow>): MaterialsShortageRow => ({
   pool: 'TON_CHUNG_RA',
   warehouseName: 'Xưởng X',
   negativeStock: false,
+  roundUp: false,
   ...over,
 });
 

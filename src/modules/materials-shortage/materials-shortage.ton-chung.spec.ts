@@ -1,3 +1,4 @@
+import { DEFAULT_COUNTABLE_UNITS } from '../../common/utils/countable-unit.util';
 import { MaterialsShortageService } from './materials-shortage.service';
 
 jest.mock('../material-yield-recipes/shared-pool-demand.util', () => ({
@@ -119,7 +120,13 @@ describe('MaterialsShortageService - dòng theo lệnh không lấy lại tồn 
       },
       warehouse: { findMany: jest.fn().mockResolvedValue([]) },
     };
-    return new MaterialsShortageService(prisma as never).get(14, NOW);
+    return new MaterialsShortageService(
+      prisma as never,
+      {
+        list: () => Promise.resolve([...DEFAULT_COUNTABLE_UNITS]),
+        invalidate: () => undefined,
+      } as never,
+    ).get(14, NOW);
   };
 
   it('tồn 1,01 tấm ở kho Phú An: chỉ là cung của dòng tồn chung Phú An, dòng LENH (Phước An) không có', async () => {

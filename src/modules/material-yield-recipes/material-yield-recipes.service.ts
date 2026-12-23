@@ -4,10 +4,17 @@ import {
   Inject,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import { BomRevisionStatus, Prisma, SteelSubGroup } from '../../generated/prisma/client';
 import { SHARED_POOL_OPEN_STATUSES } from './shared-pool-demand.util';
 import { MATERIAL_GROUP_SYSTEM_KEYS } from '../../common/constants/material-group-system-keys.constant';
+import { CountableUnitsService } from '../../common/countable-units/countable-units.service';
+import {
+  DEFAULT_COUNTABLE_UNITS,
+  isSteelBarMaterial,
+  materialRoundsUp,
+} from '../../common/utils/countable-unit.util';
 import { parseBigIntId } from '../../common/utils/parse-bigint-id.util';
 import { PRISMA_SERVICE, PrismaServiceType, PrismaTx } from '../../prisma/prisma.service';
 import { CreateMaterialYieldRecipeDto } from './dto/create-material-yield-recipe.dto';
@@ -17,8 +24,12 @@ import { UpdateMaterialYieldRecipeDto } from './dto/update-material-yield-recipe
 import { NOT_CANCELLED_ORDER } from '../../common/utils/cancelled-order.util';
 
 const RECIPE_INCLUDE = {
-  outputMaterial: { include: { warehouse: true } },
-  inputMaterial: { include: { warehouse: true } },
+  outputMaterial: {
+    include: { warehouse: true, materialGroup: { select: { systemKey: true } } },
+  },
+  inputMaterial: {
+    include: { warehouse: true, materialGroup: { select: { systemKey: true } } },
+  },
 } satisfies Prisma.MaterialYieldRecipeInclude;
 type RecipeWithRefs = Prisma.MaterialYieldRecipeGetPayload<{ include: typeof RECIPE_INCLUDE }>;
 
@@ -31,7 +42,11 @@ type RecipeWithRefs = Prisma.MaterialYieldRecipeGetPayload<{ include: typeof REC
  */
 @Injectable()
 export class MaterialYieldRecipesService {
-  constructor(@Inject(PRISMA_SERVICE) private readonly prisma: PrismaServiceType) {}
+  constructor(
+    @Inject(PRISMA_SERVICE) private readonly prisma: PrismaServiceType,
+    // Danh sách đơn vị đếm (22/12/2026). @Optional để test dựng service không có vẫn chạy; module là @Global nên app thật luôn có.
+    @Optional() private readonly countableUnits?: CountableUnitsService,
+  ) {}
 
   async create(dto: CreateMaterialYieldRecipeDto): Promise<MaterialYieldRecipeResponseDto> {
     const outputMaterialId = parseBigIntId(dto.outputMaterialId);
@@ -221,6 +236,9 @@ export class MaterialYieldRecipesService {
       );
     }
 
+    const countableList = this.countableUnits
+      ? await this.countableUnits.list()
+      : DEFAULT_COUNTABLE_UNITS;
     const result: MaterialYieldRecipeDemandItemResponseDto[] = [];
     for (const recipe of recipes) {
       const key = recipe.outputMaterialId.toString();
@@ -244,6 +262,17 @@ export class MaterialYieldRecipesService {
           inputMaterialName: recipe.inputMaterial.name,
           inputMaterialUnit: recipe.inputMaterial.unit,
           requiredInputQty: Math.ceil(shortfallOutputQty / recipe.piecesPerBar),
+          countable: materialRoundsUp(
+            {
+              unit: recipe.outputMaterial.unit,
+              purchaseRoundUp: recipe.outputMaterial.purchaseRoundUp,
+              isSteelBar: isSteelBarMaterial({
+                groupSystemKey: recipe.outputMaterial.materialGroup?.systemKey,
+                steelSubGroup: recipe.outputMaterial.steelSubGroup,
+              }),
+            },
+            countableList,
+          ),
         }),
       );
     }

@@ -84,6 +84,10 @@ export interface MaterialsDueRow {
   warehouseName: string | null;
   /** Lệnh gộp 2+ SKU dùng chung dòng mua: "Hàng về chia trước cho <LSX>, rồi <LSX>" (thứ tự ưu tiên khi xuất); 1 SKU = null. */
   priorityNote?: string | null;
+  /** Vật tư tính theo đơn vị đếm (làm tròn lên khi hiện tổng); sắt cây luôn false. Số lưu `remainingQty` không đổi. */
+  roundUp: boolean;
+  /** Tổng `remainingQty` các dòng mở cùng khoá materialId|spec|stockLengthMm|supplierOrderId (dòng chưa vào đơn: supplierOrderId rỗng). */
+  materialRemainingTotal: number;
 }
 
 /** Đếm trên tập đã lọc theo phạm vi người xem (người mua / kho), TRƯỚC bộ lọc view - để hiện số trên các nút lọc. */

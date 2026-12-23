@@ -99,6 +99,8 @@ const dueRow = (over: Partial<MaterialsDueRow> = {}): MaterialsDueRow => {
     buyerName: 'Lan',
     warehouseCode: 'phoi-son-han',
     warehouseName: 'Kho Phôi',
+    roundUp: false,
+    materialRemainingTotal: 20,
     ...over,
   };
 };
@@ -167,6 +169,7 @@ const shortRow = (over: Partial<MaterialsShortageRow> = {}): MaterialsShortageRo
   pool: 'LENH',
   warehouseName: null,
   negativeStock: false,
+  roundUp: false,
   ...over,
 });
 const shortageOf = (rows: MaterialsShortageRow[]): MaterialsShortageResponse => ({

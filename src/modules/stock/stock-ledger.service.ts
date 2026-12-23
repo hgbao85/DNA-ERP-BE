@@ -4,6 +4,7 @@ import {
   ForbiddenException,
   Inject,
   Injectable,
+  Optional,
 } from '@nestjs/common';
 import { Prisma, StockLedgerRefType } from '../../generated/prisma/client';
 import { Paginated } from '../../common/dto/paginated-response.dto';
@@ -21,6 +22,13 @@ import { warehouseWhereForScope } from '../../common/utils/warehouse-family.util
 import { TRON_SEGMENT_STEPS, isNormalizedSegmentSteps } from '../../common/utils/segment-code.util';
 import { vnDayStart } from '../../common/utils/floor-stats.util';
 import { PRISMA_SERVICE, PrismaServiceType, PrismaTx } from '../../prisma/prisma.service';
+import { CountableUnitsService } from '../../common/countable-units/countable-units.service';
+import {
+  DEFAULT_COUNTABLE_UNITS,
+  isSteelBarMaterial,
+  materialRoundsUp,
+} from '../../common/utils/countable-unit.util';
+import { fmtVnQty } from '../../common/utils/count-qty.util';
 import { MATERIAL_GROUP_SYSTEM_KEYS } from '../../common/constants/material-group-system-keys.constant';
 import { RealtimeService } from '../../realtime/realtime.service';
 import { RealtimeEntity, RealtimeEntityAction } from '../../realtime/realtime.contract';
@@ -118,7 +126,13 @@ export class StockLedgerService {
     @Inject(PRISMA_SERVICE) private readonly prisma: PrismaServiceType,
     private readonly realtime: RealtimeService,
     private readonly reservations: StockReservationsService,
+    // @Optional để test tự dựng provider khỏi khai báo; module là @Global nên app thật luôn có.
+    @Optional() private readonly countableUnits?: CountableUnitsService,
   ) {}
+
+  private async countableList(): Promise<readonly string[]> {
+    return this.countableUnits ? await this.countableUnits.list() : DEFAULT_COUNTABLE_UNITS;
+  }
 
   /** Phát realtime SAU KHI transaction đã commit (xem RealtimeService). */
   private publishRealtime(
@@ -264,6 +278,8 @@ export class StockLedgerService {
       toWarehouseId,
     );
     await this.assertWholeCountQty(dto);
+    // 22/12/2026: danh sách đơn vị đếm đọc 1 lần NGOÀI transaction, rồi truyền xuống bước kiểm tồn sau chỉnh.
+    const countableList = await this.countableList();
 
     const input = {
       fromWarehouseId,
@@ -301,7 +317,7 @@ export class StockLedgerService {
       const done = await this.prisma.$transaction(async (tx) => {
         const raced = await this.replayAdjustInTx(tx, input);
         if (raced) return { raced };
-        return this.postAdjustLockedInTx(tx, input, realWarehouseId);
+        return this.postAdjustLockedInTx(tx, input, realWarehouseId, countableList);
       });
       if ('raced' in done) return done.raced;
       const { entry, warning } = done;
@@ -341,7 +357,7 @@ export class StockLedgerService {
             `Tồn mảnh hiện tại đã đổi (đang là ${currentQty}, bạn thấy ${dto.expectedCurrentQty}) - tải lại trang và thử lại`,
           );
         }
-        return this.postAdjustLockedInTx(tx, input, realWarehouseId);
+        return this.postAdjustLockedInTx(tx, input, realWarehouseId, countableList);
       });
       if ('raced' in done) return done.raced;
       this.publishRealtime('STOCK', pieceId, 'ADJUSTED', userId);
@@ -394,7 +410,7 @@ export class StockLedgerService {
           `Tồn kho hiện tại đã đổi (đang là ${currentQty}, bạn thấy ${dto.expectedCurrentQty}) - tải lại trang và thử lại`,
         );
       }
-      return this.postAdjustLockedInTx(tx, input, realWarehouseId);
+      return this.postAdjustLockedInTx(tx, input, realWarehouseId, countableList);
     });
     if ('raced' in adjusted) return adjusted.raced;
     this.publishRealtime('STOCK', materialId, 'ADJUSTED', userId);
@@ -461,6 +477,7 @@ export class StockLedgerService {
     tx: PrismaTx,
     input: PostStockEntryInput,
     realWarehouseId: bigint,
+    countableList: readonly string[],
   ): Promise<{ entry: StockLedgerResponseDto; warning: string | null }> {
     if (input.segmentSpecId !== undefined) {
       // Nhánh tồn đoạn: chặn giống kiểm kê đoạn - dữ liệu đoạn chưa chuyển đổi thì số sửa tay sẽ bị lượt chuyển đổi xoá. Đếm SAU
@@ -512,6 +529,46 @@ export class StockLedgerService {
       throw new BadRequestException(
         `Tồn hiện có ${Math.round(onHand * 1e4) / 1e4} - không giảm ${input.qty} được (tồn sẽ âm). Tải lại số tồn rồi sửa lại`,
       );
+    }
+    // 22/12/2026: vật tư đếm (cái, tấm, gói...) - tồn SAU chỉnh phải nguyên (không kiểm phần chênh: 17,24 -> 17 là chênh lẻ
+    // nhưng đúng). Kiểm SAU khoá FOR UPDATE nên `after` là số thật của đúng ô. Sắt cây không thuộc việc này.
+    if (input.materialId !== undefined) {
+      const m = await tx.material.findUnique({
+        where: { id: input.materialId },
+        select: {
+          code: true,
+          unit: true,
+          purchaseRoundUp: true,
+          steelSubGroup: true,
+          materialGroup: { select: { systemKey: true } },
+        },
+      });
+      if (
+        m &&
+        materialRoundsUp(
+          {
+            unit: m.unit,
+            purchaseRoundUp: m.purchaseRoundUp,
+            stockLengthMm: stockLengthMm > 0 ? stockLengthMm : null,
+            isSteelBar: isSteelBarMaterial({
+              groupSystemKey: m.materialGroup?.systemKey,
+              steelSubGroup: m.steelSubGroup,
+            }),
+          },
+          countableList,
+        ) &&
+        !Number.isInteger(after)
+      ) {
+        // Có quy cách / chiều dài thì ghi rõ ô đang chỉnh (màn hiện tổng nhiều ô của cùng vật tư).
+        const cellParts = [
+          spec ? `quy cách ${spec}` : null,
+          stockLengthMm > 0 ? `chiều dài ${stockLengthMm} mm` : null,
+        ].filter((x): x is string => x !== null);
+        const cellText = cellParts.length > 0 ? ` (${cellParts.join(', ')})` : '';
+        throw new BadRequestException(
+          `Tồn của "${m.code}"${cellText} sau khi chỉnh phải là số nguyên (đang chỉnh về ${fmtVnQty(after)} ${m.unit}). Kiểm đếm lại rồi nhập số nguyên.`,
+        );
+      }
     }
     let warning: string | null = null;
     if (decreases && input.materialId !== undefined) {

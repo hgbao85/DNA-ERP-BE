@@ -63,10 +63,11 @@ export class ProductionInvoicesController {
   /**
    * KHSX gộp nhiều SKU thành 1 lệnh sản xuất để cắt chung (màn "Tối ưu cắt sắt").
    * Khai báo TRƯỚC mọi route ':id' để 'merge' không bị nuốt thành tham số id.
+   * 22/12/2026 (quản lý chốt): Admin làm thay KHSX được (tạo lệnh, cắt riêng, gửi Sếp, trả lệnh về); Giám đốc vẫn duyệt.
    */
   @Post('merge')
   @RequirePermissions(CREATE)
-  @RequireRole(BUSINESS_ROLES.PRODUCTION_PLANNER)
+  @RequireRole(BUSINESS_ROLES.PRODUCTION_PLANNER, DEFAULT_ROLES.ADMIN)
   merge(@Body() dto: MergeProductionInvoiceDto, @CurrentUser('id') userId: string) {
     return this.productionInvoicesService.mergeItems(dto, userId);
   }
@@ -80,7 +81,7 @@ export class ProductionInvoicesController {
    */
   @Post('items/:itemId/claim-solo')
   @RequirePermissions(CREATE)
-  @RequireRole(BUSINESS_ROLES.PRODUCTION_PLANNER)
+  @RequireRole(BUSINESS_ROLES.PRODUCTION_PLANNER, DEFAULT_ROLES.ADMIN)
   claimSolo(@Param('itemId') itemId: string, @Body() dto: ClaimSoloDto) {
     return this.productionInvoicesService.claimSolo(itemId, dto);
   }
@@ -172,7 +173,7 @@ export class ProductionInvoicesController {
    *  Xem ProductionInvoicesService.sendBatchToBossByPlanner(). */
   @Post(':id/khsx-send-to-boss-batch')
   @RequirePermissions(UPDATE)
-  @RequireRole(BUSINESS_ROLES.PRODUCTION_PLANNER)
+  @RequireRole(BUSINESS_ROLES.PRODUCTION_PLANNER, DEFAULT_ROLES.ADMIN)
   sendBatchToBossByPlanner(
     @Param('id') id: string,
     @Body() dto: SendBatchToBossDto,
@@ -192,7 +193,7 @@ export class ProductionInvoicesController {
    *  Xem ProductionInvoicesService.returnUnsentByPlanner(). */
   @Post(':id/khsx-return')
   @RequirePermissions(UPDATE)
-  @RequireRole(BUSINESS_ROLES.PRODUCTION_PLANNER)
+  @RequireRole(BUSINESS_ROLES.PRODUCTION_PLANNER, DEFAULT_ROLES.ADMIN)
   returnUnsentByPlanner(
     @Param('id') id: string,
     @Body() dto: RejectItemDto,

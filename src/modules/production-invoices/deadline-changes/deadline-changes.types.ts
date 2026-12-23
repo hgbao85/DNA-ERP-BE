@@ -16,6 +16,11 @@
  *
  * Ngày luôn là ngày VN 'YYYY-MM-DD'.
  */
+import {
+  FINISHED_MATERIAL_DEADLINE_LABEL,
+  MATERIAL_DEADLINE_LABEL,
+  PROD_ITEM_STAGE_LABEL as STAGE_LABEL,
+} from '../../../common/constants/prod-item-stage-label.constant';
 
 /** Q9-2 (Sếp chọn B): true = thứ tự mốc ngược là LỖI (chặn dòng); false = chỉ cảnh báo. */
 export const ORDER_VIOLATION_BLOCKS = true;
@@ -36,24 +41,27 @@ export interface DeadlineEvaluateOpts {
   planFile?: boolean;
 }
 
-/** Các mốc sửa được, ĐÚNG thứ tự cột Excel / form (Phú An). Hạn giao KHÔNG nằm ở đây (2.4). */
+/**
+ * Các mốc sửa được, ĐÚNG thứ tự cột Excel / form (Phú An). Hạn giao KHÔNG nằm ở đây (2.4).
+ * Nhãn lấy từ bảng chung `PROD_ITEM_STAGE_LABEL` (22/12/2026) - không gõ lại chữ ở đây.
+ */
 export const DEADLINE_FIELDS = [
-  { key: 'materialDeadline', label: 'Mua VT khung & đan' },
-  { key: 'stage.PHOI_START', label: 'Bắt đầu Phôi' },
-  { key: 'stage.FRAME_PHOI', label: 'Phôi' },
-  { key: 'stage.FRAME_HAN', label: 'Hàn' },
+  { key: 'materialDeadline', label: MATERIAL_DEADLINE_LABEL },
+  { key: 'stage.PHOI_START', label: STAGE_LABEL.PHOI_START },
+  { key: 'stage.FRAME_PHOI', label: STAGE_LABEL.FRAME_PHOI },
+  { key: 'stage.FRAME_HAN', label: STAGE_LABEL.FRAME_HAN },
   // Phú Tài (14/12/2026, câu 3a): ngày xưởng gia công ngoài giao đủ khung về Kho Sơn Phú An. SKU không làm ở Phú Tài để trống.
-  { key: 'stage.OUTSOURCE_FRAME', label: 'Phú Tài giao khung' },
-  { key: 'stage.FRAME_SON', label: 'Sơn' },
-  { key: 'stage.FRAME', label: 'Khung' },
-  { key: 'stage.WEAVING', label: 'Nhập đan' },
+  { key: 'stage.OUTSOURCE_FRAME', label: STAGE_LABEL.OUTSOURCE_FRAME },
+  { key: 'stage.FRAME_SON', label: STAGE_LABEL.FRAME_SON },
+  { key: 'stage.FRAME', label: STAGE_LABEL.FRAME },
+  { key: 'stage.WEAVING', label: STAGE_LABEL.WEAVING },
   // Hàng gỗ/sofa (11/12/2026): lắp xong mới sang chuyền kiểm. SKU sắt để trống 2 mốc này.
-  { key: 'stage.ASSEMBLY_START', label: 'Bắt đầu lắp ráp' },
-  { key: 'stage.ASSEMBLY_DONE', label: 'Lắp xong' },
-  { key: 'stage.TRANSFER_CHECK', label: 'Chuyền kiểm' },
-  { key: 'finishedMaterialDeadline', label: 'Mua VT còn lại' },
-  { key: 'stage.PACKAGING_START', label: 'Bắt đầu đóng gói' },
-  { key: 'stage.PACKAGING', label: 'Đóng gói' },
+  { key: 'stage.ASSEMBLY_START', label: STAGE_LABEL.ASSEMBLY_START },
+  { key: 'stage.ASSEMBLY_DONE', label: STAGE_LABEL.ASSEMBLY_DONE },
+  { key: 'stage.TRANSFER_CHECK', label: STAGE_LABEL.TRANSFER_CHECK },
+  { key: 'finishedMaterialDeadline', label: FINISHED_MATERIAL_DEADLINE_LABEL },
+  { key: 'stage.PACKAGING_START', label: STAGE_LABEL.PACKAGING_START },
+  { key: 'stage.PACKAGING', label: STAGE_LABEL.PACKAGING },
 ] as const;
 
 export type DeadlineFieldKey = (typeof DEADLINE_FIELDS)[number]['key'];

@@ -1,10 +1,18 @@
-import { Inject, Injectable } from '@nestjs/common';
+import { Inject, Injectable, Optional } from '@nestjs/common';
 import { Prisma } from '../../generated/prisma/client';
 import { parseBigIntId } from '../../common/utils/parse-bigint-id.util';
 import { warehouseWhereForScope } from '../../common/utils/warehouse-family.util';
 import { PRISMA_SERVICE, PrismaServiceType } from '../../prisma/prisma.service';
 import { ListStockQuantQueryDto } from './dto/list-stock-quant-query.dto';
 import { StockQuantResponseDto } from './dto/stock-quant-response.dto';
+import { FractionalStockQuantResponseDto } from './dto/fractional-stock-quant-response.dto';
+import { CountableUnitsService } from '../../common/countable-units/countable-units.service';
+import {
+  DEFAULT_COUNTABLE_UNITS,
+  isSteelBarMaterial,
+  isWholeQty,
+  materialRoundsUp,
+} from '../../common/utils/countable-unit.util';
 import { StockReservationsService } from './stock-reservations.service';
 
 type StockQuantWithRefs = Prisma.StockQuantGetPayload<{
@@ -28,7 +36,13 @@ export class StockQuantService {
   constructor(
     @Inject(PRISMA_SERVICE) private readonly prisma: PrismaServiceType,
     private readonly stockReservationsService: StockReservationsService,
+    // @Optional để test tự dựng provider khỏi khai báo; module là @Global nên app thật luôn có.
+    @Optional() private readonly countableUnits?: CountableUnitsService,
   ) {}
+
+  private async countableList(): Promise<readonly string[]> {
+    return this.countableUnits ? await this.countableUnits.list() : DEFAULT_COUNTABLE_UNITS;
+  }
 
   async findAll(
     query: ListStockQuantQueryDto,
@@ -63,6 +77,64 @@ export class StockQuantService {
       ),
     );
     return rows.map((r) => this.toResponseDto(r, reserved));
+  }
+
+  /**
+   * 22/12/2026: tồn LẺ của vật tư tính theo đơn vị đếm (kho thật, theo phạm vi kho của người xem) cho thủ kho kiểm đếm rồi chỉnh
+   * về số nguyên. Chỉ vật tư `materialRoundsUp` (sắt cây không thuộc việc này); gợi ý = số nguyên gần nhất.
+   */
+  async findFractional(scope: string | null = null): Promise<FractionalStockQuantResponseDto[]> {
+    const countableList = await this.countableList();
+    const rows = await this.prisma.stockQuant.findMany({
+      where: {
+        materialId: { not: null },
+        warehouse: { ...(warehouseWhereForScope(scope) ?? {}), isVirtual: false },
+      },
+      include: {
+        warehouse: true,
+        material: { include: { materialGroup: { select: { systemKey: true } } } },
+        segmentSpec: { include: { material: true } },
+        piece: true,
+        productVariant: true,
+      },
+      orderBy: { id: 'asc' },
+    });
+    const candidates = rows.filter((r) => {
+      if (!r.material || isWholeQty(r.qty.toNumber())) return false;
+      return materialRoundsUp(
+        {
+          unit: r.material.unit,
+          purchaseRoundUp: r.material.purchaseRoundUp,
+          stockLengthMm: r.stockLengthMm > 0 ? r.stockLengthMm : null,
+          isSteelBar: isSteelBarMaterial({
+            groupSystemKey: r.material.materialGroup?.systemKey,
+            steelSubGroup: r.material.steelSubGroup,
+          }),
+        },
+        countableList,
+      );
+    });
+    const reserved = await this.stockReservationsService.getReservedQtyMap(
+      candidates.flatMap((r) =>
+        r.materialId ? [{ warehouseId: r.warehouseId, materialId: r.materialId }] : [],
+      ),
+    );
+    return candidates.map((r) => {
+      const dto = this.toResponseDto(r, reserved);
+      return new FractionalStockQuantResponseDto({
+        warehouseId: dto.warehouseId,
+        warehouseCode: dto.warehouseCode,
+        materialId: r.materialId!.toString(),
+        materialCode: r.material!.code,
+        materialName: r.material!.name,
+        unit: r.material!.unit,
+        spec: dto.spec,
+        stockLengthMm: dto.stockLengthMm,
+        qty: dto.qty,
+        availableQty: dto.availableQty,
+        suggestedQty: Math.round(dto.qty),
+      });
+    });
   }
 
   private toResponseDto(

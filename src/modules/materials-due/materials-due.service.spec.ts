@@ -1,3 +1,4 @@
+import { DEFAULT_COUNTABLE_UNITS } from '../../common/utils/countable-unit.util';
 import { BadRequestException } from '@nestjs/common';
 import type { AuthenticatedUser } from '../../common/interfaces/jwt-payload.interface';
 import { CACHE_TTL_MS, MaterialsDueService } from './materials-due.service';
@@ -151,7 +152,13 @@ describe('MaterialsDueService (Phần A – Đợt 4, YC6)', () => {
         }),
       },
     };
-    service = new MaterialsDueService(prisma as never);
+    service = new MaterialsDueService(
+      prisma as never,
+      {
+        list: () => Promise.resolve([...DEFAULT_COUNTABLE_UNITS]),
+        invalidate: () => undefined,
+      } as never,
+    );
   });
 
   const all = (over: { view?: 'all' } = {}) =>

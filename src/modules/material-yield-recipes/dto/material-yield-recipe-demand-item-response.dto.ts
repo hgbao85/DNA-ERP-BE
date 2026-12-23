@@ -25,6 +25,9 @@ export class MaterialYieldRecipeDemandItemResponseDto {
   /** ceil(shortfallOutputQty / piecesPerBar) - số đơn vị inputMaterial cần xuất để bù đủ. */
   @Expose() @ApiProperty() requiredInputQty!: number;
 
+  /** Vật tư ra tính theo đơn vị đếm (22/12/2026): số cần / còn thiếu là số nguyên. */
+  @Expose() @ApiProperty() countable!: boolean;
+
   constructor(partial: Partial<MaterialYieldRecipeDemandItemResponseDto>) {
     Object.assign(this, partial);
   }

@@ -41,6 +41,9 @@ export interface BossMaterialsDueRow {
   materialName: string;
   unit: string;
   remainingQty: number;
+  /** Vật tư đếm: hiện thêm tổng đã làm tròn (cả vật tư còn thiếu). Số lưu `remainingQty` không đổi. */
+  roundUp: boolean;
+  materialRemainingTotal: number;
   lenhCode: string;
   deadline: string;
   daysLeft: number;

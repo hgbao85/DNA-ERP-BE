@@ -5,6 +5,7 @@ import {
   IdempotencyKeyInUseException,
   IdempotencyKeyReusedException,
 } from '../../common/utils/idempotency.util';
+import { CountableUnitsService } from '../../common/countable-units/countable-units.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { PurchaseProposalsService, ReceiveLine } from './purchase-proposals.service';
 import { PurchaseReceiptsService } from './purchase-receipts.service';
@@ -133,6 +134,7 @@ describe('PurchaseReceiptsService', () => {
       prisma as unknown as PrismaServiceType,
       proposals as unknown as PurchaseProposalsService,
       notifications as unknown as NotificationsService,
+      { list: jest.fn().mockResolvedValue([]) } as unknown as CountableUnitsService,
     );
   });
 

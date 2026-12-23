@@ -7,6 +7,8 @@ import {
 import { ClsService } from 'nestjs-cls';
 import { Prisma, PurchaseProposalStatus, SupplierOrderStatus } from '../../generated/prisma/client';
 import { AppClsStore } from '../../common/interfaces/cls-store.interface';
+import { CountableUnitsService } from '../../common/countable-units/countable-units.service';
+import { DEFAULT_COUNTABLE_UNITS } from '../../common/utils/countable-unit.util';
 import { PrismaServiceType } from '../../prisma/prisma.service';
 import { RealtimeService } from '../../realtime/realtime.service';
 import { PurchaseProposalsService } from './purchase-proposals.service';
@@ -40,7 +42,7 @@ describe('SupplierOrdersService (bản v8 mục 4.10 - đơn đặt hàng NCC)',
     productionInvoice: { findMany: jest.Mock };
     productionInvoiceItem: { findMany: jest.Mock };
     purchaseProposal: { update: jest.Mock };
-    auditLog: { create: jest.Mock };
+    auditLog: { create: jest.Mock; findFirst: jest.Mock; findMany: jest.Mock };
     $queryRaw: jest.Mock;
     $executeRaw: jest.Mock;
     $transaction: jest.Mock;
@@ -122,7 +124,11 @@ describe('SupplierOrdersService (bản v8 mục 4.10 - đơn đặt hàng NCC)',
         findMany: jest.fn().mockResolvedValue([]),
         upsert: jest.fn(),
       },
-      auditLog: { create: jest.fn() },
+      auditLog: {
+        create: jest.fn(),
+        findFirst: jest.fn().mockResolvedValue(null),
+        findMany: jest.fn().mockResolvedValue([]),
+      },
       stockQuant: { groupBy: jest.fn().mockResolvedValue([]) },
       // Mã lệnh hiển thị (loadLenhDisplayCodes của người A): PI 50 có dòng mang số LSX MY-313.
       productionInvoice: {
@@ -155,6 +161,10 @@ describe('SupplierOrdersService (bản v8 mục 4.10 - đơn đặt hàng NCC)',
       proposals as unknown as PurchaseProposalsService,
       cls as unknown as ClsService<AppClsStore>,
       { publishEntityChanged: jest.fn() } as unknown as RealtimeService,
+      {
+        list: jest.fn().mockResolvedValue([...DEFAULT_COUNTABLE_UNITS]),
+        invalidate: jest.fn(),
+      } as unknown as CountableUnitsService,
     );
   });
 

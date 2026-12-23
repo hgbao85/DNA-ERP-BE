@@ -93,6 +93,23 @@ describe('nonSteelBuyQty (công thức số mua dùng chung 3 nguồn)', () => {
       }).buyQty,
     ).toBe(0);
   });
+
+  // Test canh hồi quy (22/12/2026, P0-AC8): xanh trên code hiện tại. Làm tròn hàng đếm chỉ xảy ra ở
+  // bước GỘP theo vật tư (lượt mua / xuất), KHÔNG làm tròn từng lệnh ở công thức số mua này.
+  it('P0-AC8: tiêu hao "Cái", ô làm tròn trống, 3 lệnh cùng cần 0,24 -> mỗi dòng vẫn 0,24', () => {
+    for (let lenh = 0; lenh < 3; lenh++) {
+      const r = nonSteelBuyQty({
+        required: 0.24,
+        available: 0,
+        ownConsumedQty: 0,
+        inTransitQty: 0,
+        wastePct: 0,
+        purchaseRoundUp: null,
+        defaultRoundUp: false,
+      });
+      expect(r.buyQty).toBe(0.24);
+    }
+  });
 });
 
 describe('accumulateConsumableRequired', () => {

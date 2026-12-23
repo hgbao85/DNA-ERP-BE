@@ -535,10 +535,24 @@ export function draftWorkshopIdOf(solverOptions: unknown): bigint | null {
 /** Luồng mới 08/12/2026: QLSX chọn MC Laser khi tính thì phương án thuộc xưởng này (xưởng có máy Laser). */
 export const LASER_WORKSHOP_CODE = 'PHU_AN';
 
-/** Nháp bị huỷ vì Sales huỷ dòng / đổi số (cancelStaleDraftsForSalesInTx). */
+/**
+ * Người tính phương án gốc (QLSX) của một lượt: solverOptions.solverOwnerId (lượt "tính lại theo xưởng" do KHSX / Admin bấm,
+ * 23/12/2026) nếu có, không thì người bấm (requestedById).
+ */
+export function solverOwnerIdOf(
+  requestedById: string | null | undefined,
+  solverOptions: unknown,
+): string | null {
+  const raw = (solverOptions as { solverOwnerId?: unknown } | null)?.solverOwnerId;
+  if (typeof raw === 'string' && raw !== '') return raw;
+  return requestedById ?? null;
+}
+
+/** Nháp bị huỷ vì Sales huỷ dòng / đổi số (cancelStaleDraftsForSalesInTx) hoặc bị trả lại (returnBatchSolve). */
 export interface CancelledDraft {
   id: bigint;
   wasCalculating: boolean;
+  /** Người nhận tin = người tính phương án gốc (solverOwnerIdOf), không nhất thiết người bấm của lượt này. */
   requestedById: string | null;
   label: string;
 }
@@ -911,6 +925,8 @@ export class CuttingProposalsService implements OnApplicationBootstrap {
   async requestForBatch(
     dto: RequestCuttingBatchDto,
     actorUserId: string,
+    // Chỉ dùng nội bộ (reworkForWorkshop, 23/12/2026): QLSX đã tính phương án gốc - không có trong DTO / API.
+    internal?: { solverOwnerId?: string | null },
   ): Promise<CuttingProposalResponseDto> {
     const itemIds = [...new Set(dto.productionInvoiceItemIds.map((id) => parseBigIntId(id)))].sort(
       (a, b) => (a < b ? -1 : a > b ? 1 : 0),
@@ -930,6 +946,7 @@ export class CuttingProposalsService implements OnApplicationBootstrap {
     if (dto.solverTimeLimitSecondsOverride != null) {
       options.solverTimeLimitSecondsOverride = dto.solverTimeLimitSecondsOverride;
     }
+    if (internal?.solverOwnerId) options.solverOwnerId = internal.solverOwnerId;
     const wantedQty = parseWantedQuantities(dto.quantities, itemIds);
     // Luồng mới 08/12/2026 (Quản lý 15:33 + 16:04): QLSX tính KHÔNG theo xưởng, ưu tiên MC Tự động cho cả 2 xưởng. QLSX chọn MC Laser
     // (trường hợp đặc biệt; hoặc để mặc định mà máy mặc định có Laser) thì phần mềm hiểu là Xưởng Phú An - xưởng có máy Laser - và tính
@@ -1433,7 +1450,7 @@ export class CuttingProposalsService implements OnApplicationBootstrap {
     return {
       id: d.id,
       wasCalculating: d.status === CuttingProposalStatus.CALCULATING,
-      requestedById: d.requestedById,
+      requestedById: solverOwnerIdOf(d.requestedById, d.solverOptions),
       label: [
         ...new Set(d.items.map((it) => it.productionInvoiceItem.mfgProduct.factoryCode)),
       ].join(' + '),
@@ -1476,7 +1493,8 @@ export class CuttingProposalsService implements OnApplicationBootstrap {
    * Luồng mới 08/12/2026 (Quản lý 16:04, câu 2b): phương án QLSX tính bằng MC Tự động chưa có xưởng; KHSX chọn xưởng thì phần mềm
    * TÍNH LẠI đúng tổ hợp đó (cùng SKU, cùng số bộ, cùng chế độ cắt) theo xưởng KHSX chọn - trừ đoạn tồn + cây lẻ của kho Phôi xưởng đó,
    * không để mua dư. Phương án cũ (chưa có xưởng) bị thay. Chỉ phương án đã có xưởng mới tạo lệnh được (ProductionInvoicesService).
-   * Lượt mới ghi người bấm = KHSX (KHSX nhận tin khi tính xong).
+   * Lượt mới ghi requestedById = người bấm (KHSX / Admin); QLSX đã tính phương án gốc được ghi ở solverOptions.solverOwnerId
+   * (23/12/2026) để các tin "chưa dùng được" / "trả lại" / "tự huỷ" tới đúng QLSX đó (xem solverOwnerIdOf).
    */
   async reworkForWorkshop(
     id: string,
@@ -1490,6 +1508,7 @@ export class CuttingProposalsService implements OnApplicationBootstrap {
         status: true,
         productionOrderId: true,
         productionInvoiceId: true,
+        requestedById: true,
         solverOptions: true,
         items: { select: { productionInvoiceItemId: true, quantity: true } },
       },
@@ -1530,9 +1549,12 @@ export class CuttingProposalsService implements OnApplicationBootstrap {
           }
         : {}),
     };
-    const created = await this.requestForBatch(dto, actorUserId);
+    // Phương án cũ không ghi người tính (requestedById null) thì không truyền tham số nội bộ.
+    const created = p.requestedById
+      ? await this.requestForBatch(dto, actorUserId, { solverOwnerId: p.requestedById })
+      : await this.requestForBatch(dto, actorUserId);
     // Phương án chưa có xưởng không dùng tạo lệnh được nữa - thay bằng lượt mới (lượt mới tính hỏng thì KHSX chọn xưởng lại trên
-    // lượt cũ không được nữa: báo QLSX tính lại).
+    // lượt cũ không được nữa: tin "chưa dùng được" báo QLSX đã tính phương án gốc, kèm người bấm tính lại - 23/12/2026).
     await this.prisma.$transaction(async (tx) => {
       const old = (
         await this.findOpenDraftsInTx(
@@ -1548,7 +1570,6 @@ export class CuttingProposalsService implements OnApplicationBootstrap {
   }
 
   /**
-   * Gói 1 (Quản lý 08/12/2026, câu 2a): KHSX thấy phương án QLSX tính chưa ổn  /**
    * Gói 1 (Quản lý 08/12/2026, câu 2a): KHSX thấy phương án QLSX tính chưa ổn (hao cao, sai máy, sai chiều dài cây) thì bấm "Trả lại"
    * kèm lý do: nháp huỷ (SKU về danh sách chờ của QLSX), lý do ghi vào solverOptions.returnReason, QLSX đã tính nhận tin để tính lại.
    */
@@ -1595,6 +1616,7 @@ export class CuttingProposalsService implements OnApplicationBootstrap {
     try {
       await this.notifications.emit('CUTTING_DRAFT_RETURNED', {
         entityId: bigId.toString(),
+        actorId: actorUserId,
         dedupeKey: `CUTTING_DRAFT_RETURNED:${bigId}`,
         params: {
           label: cancelled.label,
@@ -2339,6 +2361,17 @@ export class CuttingProposalsService implements OnApplicationBootstrap {
   }
 
   /**
+   * Lý do tồn nháp không còn đủ ở kho Phôi xưởng HIỆN TẠI của lệnh (null = đủ). Chỉ đọc, không khoá. Dùng cho "Đã kiểm" sau
+   * đổi xưởng (23/12/2026): báo ngay thay vì để Giám đốc duyệt mới 409.
+   */
+  async preSolvedStockShortReasonFor(
+    cuttingProposalId: bigint,
+    invoiceId: bigint,
+  ): Promise<string | null> {
+    return this.preSolvedStockShortReason(cuttingProposalId, invoiceId);
+  }
+
+  /**
    * Cây lẻ (chiều dài khác chiều dài mua) mà phương án tính trước dùng, gom theo (kho thật, vật tư, chiều dài). Kho = kho Phôi của
    * xưởng làm lệnh (xưởng gia công ngoài -> xưởng cấp), cùng cách approve() giữ chỗ. Vật tư chưa có Kho thì bỏ qua (báo riêng).
    */
@@ -2350,6 +2383,7 @@ export class CuttingProposalsService implements OnApplicationBootstrap {
     Array<{
       warehouseId: bigint;
       warehouseCode: string;
+      warehouseName: string;
       materialId: bigint;
       materialCode: string;
       lengthMm: number;
@@ -2394,6 +2428,7 @@ export class CuttingProposalsService implements OnApplicationBootstrap {
     const out: Array<{
       warehouseId: bigint;
       warehouseCode: string;
+      warehouseName: string;
       materialId: bigint;
       materialCode: string;
       lengthMm: number;
@@ -2406,11 +2441,20 @@ export class CuttingProposalsService implements OnApplicationBootstrap {
       out.push({
         warehouseId: wh.id,
         warehouseCode: wh.code,
+        warehouseName: `kho ${wh.code}`,
         materialId: n.materialId,
         materialCode: m.code,
         lengthMm: n.lengthMm,
         bars: n.bars,
       });
+    }
+    if (out.length > 0) {
+      const whs = await db.warehouse.findMany({
+        where: { id: { in: [...new Set(out.map((o) => o.warehouseId))] } },
+        select: { id: true, name: true },
+      });
+      const nameById = new Map(whs.map((w) => [w.id, w.name]));
+      for (const o of out) o.warehouseName = nameById.get(o.warehouseId) || o.warehouseName;
     }
     return out;
   }
@@ -2493,7 +2537,7 @@ export class CuttingProposalsService implements OnApplicationBootstrap {
       const free = available - pending;
       if (free < n.bars) {
         shorts.push(
-          `${n.materialCode} cây lẻ ${n.lengthMm} mm: nháp dùng ${n.bars} cây, kho ${n.warehouseCode} còn ${Math.max(0, free)} cây chưa thuộc lệnh nào${pending > 0 ? ` (${pending} cây vừa được Sếp duyệt cho lệnh khác)` : ''}`,
+          `${n.materialCode} cây lẻ ${n.lengthMm} mm: nháp dùng ${n.bars} cây, ${n.warehouseName} còn ${Math.max(0, free)} cây chưa thuộc lệnh nào${pending > 0 ? ` (${pending} cây vừa được Sếp duyệt cho lệnh khác)` : ''}`,
         );
       }
     }
@@ -2544,7 +2588,7 @@ export class CuttingProposalsService implements OnApplicationBootstrap {
       );
       if (available < n.bars) {
         shorts.push(
-          `${n.materialCode} cây lẻ ${n.lengthMm} mm: nháp dùng ${n.bars} cây, kho ${n.warehouseCode} nay còn ${Math.max(0, available)} cây chưa bị giữ`,
+          `${n.materialCode} cây lẻ ${n.lengthMm} mm: nháp dùng ${n.bars} cây, ${n.warehouseName} nay còn ${Math.max(0, available)} cây chưa bị giữ`,
         );
       }
     }
@@ -2593,10 +2637,30 @@ export class CuttingProposalsService implements OnApplicationBootstrap {
           ? segmentCodeLabel(sp.material.code, sp.cutLengthMm.toNumber(), c.segment_steps)
           : `cỡ đoạn ${c.segment_spec_id}`;
       };
+      // Tên kho / xưởng cho câu lỗi (không in số id): chỉ tra khi thật sự có dòng lệch kho.
+      const mismatchIds = phoi
+        ? [...byWarehouse.keys()].filter((id) => phoi.id.toString() !== id)
+        : [];
+      let mismatchNames: Map<string, string> | null = null;
+      let ownWorkshopName: string | null = null;
+      if (mismatchIds.length > 0) {
+        const whs = await this.prisma.warehouse.findMany({
+          where: { id: { in: mismatchIds.map((id) => BigInt(id)) } },
+          select: { id: true, name: true },
+        });
+        mismatchNames = new Map(whs.map((w) => [w.id.toString(), w.name]));
+        if (ownWorkshopId != null) {
+          const ws = await this.prisma.workshop.findUnique({
+            where: { id: ownWorkshopId },
+            select: { name: true },
+          });
+          ownWorkshopName = ws?.name ?? null;
+        }
+      }
       for (const [warehouseId, cells] of byWarehouse) {
         if (phoi && phoi.id.toString() !== warehouseId) {
           shorts.push(
-            `nháp dùng đoạn tồn ở kho Phôi của xưởng khác (kho ${warehouseId}), lệnh nay làm ở xưởng khác`,
+            `nháp dùng đoạn tồn ở ${mismatchNames?.get(warehouseId) ?? 'kho Phôi của xưởng khác'}, lệnh nay làm ở ${ownWorkshopName ?? 'xưởng khác'}`,
           );
           continue;
         }
@@ -2726,11 +2790,15 @@ export class CuttingProposalsService implements OnApplicationBootstrap {
         this.logger.warn(
           `Lượt tính ${proposalId} chưa dùng được (${proposal.status}): ${proposal.errorMessage ?? reason}`,
         );
+        // 23/12/2026: lượt "tính lại theo xưởng" báo QLSX đã tính phương án gốc, kèm người bấm tính lại.
+        const owner = solverOwnerIdOf(requestedById, proposal.solverOptions) ?? requestedById;
         await this.notifications.emit('CUTTING_SOLVE_FAILED', {
           entityId: proposalId.toString(),
           dedupeKey: `CUTTING_SOLVE_FAILED:${proposalId}`,
           params: {
             ...params,
+            requestedById: owner,
+            ...(owner !== requestedById ? { alsoNotifyIds: [requestedById] } : {}),
             reason: userFacingSolveFailure(proposal.status, reason, proposal.errorMessage),
           },
         });

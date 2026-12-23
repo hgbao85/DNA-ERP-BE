@@ -1,5 +1,6 @@
 import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { PrismaServiceType } from '../../prisma/prisma.service';
+import { CountableUnitsService } from '../../common/countable-units/countable-units.service';
 import { NetworkAccessService } from '../../common/network/network-access.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { SystemConfigService } from './system-config.service';
@@ -62,6 +63,7 @@ describe('SystemConfigService', () => {
     floorPublicUrl: null,
     floorAllowedIps: [],
     lsxPrefixes: [],
+    countableUnits: ['Cái', 'Con'],
     updatedAt: new Date('2026-01-01'),
   };
 
@@ -89,6 +91,7 @@ describe('SystemConfigService', () => {
       prisma as unknown as PrismaServiceType,
       notifications as unknown as NotificationsService,
       network as unknown as NetworkAccessService,
+      { invalidate: jest.fn(), list: jest.fn() } as unknown as CountableUnitsService,
     );
   });
 

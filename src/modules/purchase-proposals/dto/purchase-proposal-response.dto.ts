@@ -68,6 +68,8 @@ export class PurchaseProposalItemResponseDto {
   @Expose() @ApiPropertyOptional({ nullable: true }) purchaseWastePercentage!: number | null;
   /// Vật tư nhóm Sắt (STEEL_BAR) - nhận hàng bắt buộc ảnh phiếu cân xe (Đợt 5d, bản v8 4.6).
   @Expose() @ApiProperty() isSteel!: boolean;
+  /** Hàng tính theo đơn vị đếm (22/12/2026): nhận hàng bắt số nguyên (hoặc quy đổi). Sắt cây luôn false. */
+  @Expose() @ApiProperty() countable!: boolean;
   /// Lỗi C (07/12/2026): dòng mua GỘP tồn chung chốt / pat (không thuộc lệnh nào) - FE gắn nhãn "Mua tồn chung".
   @Expose() @ApiProperty() sharedPool!: boolean;
   /// Kho nhận hàng THẬT của riêng vật tư này - nguồn xác thực để Thủ kho nhận hàng (xem

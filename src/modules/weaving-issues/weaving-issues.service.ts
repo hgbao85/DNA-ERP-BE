@@ -6,8 +6,16 @@ import {
   Injectable,
   Logger,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import { ClsService } from 'nestjs-cls';
+import { CountableUnitsService } from '../../common/countable-units/countable-units.service';
+import {
+  DEFAULT_COUNTABLE_UNITS,
+  isSteelBarMaterial,
+  materialRoundsUp,
+} from '../../common/utils/countable-unit.util';
+import { fmtVnQty, issueCap } from '../../common/utils/count-qty.util';
 import { auditEvent } from '../../common/utils/audit-event.util';
 import { AppClsStore } from '../../common/interfaces/cls-store.interface';
 import {
@@ -111,6 +119,8 @@ export interface PreparedWeavingMaterial {
   qty: number;
   /** Định mức vật tư kèm của (lệnh, mảnh): Σ định mức vật tư/mảnh × số mảnh/SP × số SP của lệnh (rà soát 14/11 XK2). */
   plannedQty: number;
+  /** Vật tư tính theo đơn vị đếm (22/12/2026): trần cấp kèm = ceil(phần còn lại). Thiếu = false. */
+  countable?: boolean;
 }
 type WeavingReceiptRow = Prisma.WeavingReceiptGetPayload<{
   include: typeof WEAVING_RECEIPT_INCLUDE;
@@ -172,7 +182,13 @@ export class WeavingIssuesService {
     private readonly realtime: RealtimeService,
     private readonly cls: ClsService<AppClsStore>,
     private readonly wovenStock: WovenStockService,
+    // Danh sách đơn vị đếm (22/12/2026). @Optional để test cũ dựng service không có vẫn chạy (dùng danh sách mặc định).
+    @Optional() private readonly countableUnits?: CountableUnitsService,
   ) {}
+
+  private async countableList(): Promise<readonly string[]> {
+    return this.countableUnits ? await this.countableUnits.list() : DEFAULT_COUNTABLE_UNITS;
+  }
 
   /** Phát realtime SAU KHI transaction đã commit (xem RealtimeService). */
   private publishRealtime(
@@ -268,7 +284,7 @@ export class WeavingIssuesService {
     );
     if (p.qty > cap.byPlan) {
       throw new BadRequestException(
-        `Mảnh ${p.pieceName}: xuất ${p.qty} vượt định mức còn lại ${Math.max(0, cap.byPlan)} (định mức ${p.plannedQty}, đã xuất ${cap.issued}, đang trên phiếu chờ ký ${cap.onDraft}${cap.fromStock ? `, đã lấy từ tồn khung đan kho thành phẩm ${cap.fromStock}` : ''})`,
+        `Mảnh ${p.pieceName}: xuất ${fmtVnQty(p.qty)} vượt định mức còn lại ${fmtVnQty(Math.max(0, cap.byPlan))} (định mức ${fmtVnQty(p.plannedQty)}, đã xuất ${fmtVnQty(cap.issued)}, đang trên phiếu chờ ký ${fmtVnQty(cap.onDraft)}${cap.fromStock ? `, đã lấy từ tồn khung đan kho thành phẩm ${fmtVnQty(cap.fromStock)}` : ''})`,
       );
     }
     if (p.qty > cap.byStock) {
@@ -527,7 +543,15 @@ export class WeavingIssuesService {
     }
     const material = await this.prisma.material.findUnique({
       where: { id: materialBigId },
-      select: { code: true, warehouseId: true, warehouse: { select: { code: true } } },
+      select: {
+        code: true,
+        unit: true,
+        purchaseRoundUp: true,
+        steelSubGroup: true,
+        materialGroup: { select: { systemKey: true } },
+        warehouseId: true,
+        warehouse: { select: { code: true } },
+      },
     });
     if (!material?.warehouseId || !material.warehouse) {
       throw new BadRequestException(
@@ -552,6 +576,17 @@ export class WeavingIssuesService {
       materialCode: material.code,
       warehouseId: material.warehouseId,
       qty,
+      countable: materialRoundsUp(
+        {
+          unit: material.unit,
+          purchaseRoundUp: material.purchaseRoundUp,
+          isSteelBar: isSteelBarMaterial({
+            groupSystemKey: material.materialGroup?.systemKey,
+            steelSubGroup: material.steelSubGroup,
+          }),
+        },
+        await this.countableList(),
+      ),
       plannedQty: round4(
         matched.reduce((sum, l) => sum + l.qtyPerPiece, 0) * bomPiece.qtyPerUnit * order.quantity,
       ),
@@ -591,9 +626,16 @@ export class WeavingIssuesService {
     const issuedQty = issued._sum.qty?.toNumber() ?? 0;
     const draftQty = onDraft._sum.qty?.toNumber() ?? 0;
     const remaining = round4(p.plannedQty - issuedQty - draftQty);
-    if (p.qty > remaining) {
+    // Hàng đếm (22/12/2026): cấp kèm tới ceil(phần còn lại).
+    const countable = p.countable ?? false;
+    const cap = countable ? issueCap(remaining, true) : remaining;
+    if (p.qty > cap) {
       throw new BadRequestException(
-        `Vật tư ${p.materialCode}: cấp kèm ${p.qty} vượt định mức còn lại ${Math.max(0, remaining)} (định mức ${p.plannedQty}, đã cấp ${round4(issuedQty)}, đang trên phiếu chờ ký ${round4(draftQty)})`,
+        `Vật tư ${p.materialCode}: cấp kèm ${fmtVnQty(p.qty)} vượt định mức còn lại ${fmtVnQty(Math.max(0, cap))}` +
+          (countable && cap !== remaining
+            ? ` (phần còn lại theo định mức ${fmtVnQty(remaining)}, được xuất làm tròn lên)`
+            : '') +
+          ` (định mức ${fmtVnQty(p.plannedQty)}, đã cấp ${fmtVnQty(round4(issuedQty))}, đang trên phiếu chờ ký ${fmtVnQty(round4(draftQty))})`,
       );
     }
   }
@@ -615,9 +657,13 @@ export class WeavingIssuesService {
       undefined,
       p.productionInvoiceId,
     );
-    if (p.qty > availableQty) {
+    // Hàng đếm: so ceil(khả dụng) VÀ tồn thật (22/12/2026).
+    const availableCap = p.countable
+      ? Math.min(issueCap(availableQty, true), onHand)
+      : availableQty;
+    if (p.qty > availableCap) {
       throw new ConflictException(
-        `Tồn kho khả dụng của ${p.materialCode} (${round4(availableQty)}) không đủ cấp kèm ${p.qty}`,
+        `Tồn kho khả dụng của ${p.materialCode} (${fmtVnQty(round4(availableQty))}) không đủ cấp kèm ${fmtVnQty(p.qty)}`,
       );
     }
   }
@@ -647,9 +693,12 @@ export class WeavingIssuesService {
       undefined,
       p.productionInvoiceId,
     );
-    if (p.qty > availableQty) {
+    const availableCap = p.countable
+      ? Math.min(issueCap(availableQty, true), onHand)
+      : availableQty;
+    if (p.qty > availableCap) {
       throw new ConflictException(
-        `Tồn kho khả dụng của ${p.materialCode} (${round4(availableQty)}) không đủ cấp kèm ${p.qty}`,
+        `Tồn kho khả dụng của ${p.materialCode} (${fmtVnQty(round4(availableQty))}) không đủ cấp kèm ${fmtVnQty(p.qty)}`,
       );
     }
     // YC11: chừa phần SKU cần sớm hơn trong cùng lệnh gộp còn cần - xem sku-priority.util.ts.
@@ -1088,7 +1137,7 @@ export class WeavingIssuesService {
       }),
       this.prisma.pieceMaterialItem.findMany({
         where: { bomRevisionId: { in: bomRevisionIds } },
-        include: { material: true },
+        include: { material: { include: { materialGroup: { select: { systemKey: true } } } } },
       }),
     ]);
     const wireGroupId = systemGroups.find(
@@ -1128,6 +1177,7 @@ export class WeavingIssuesService {
       onHandByMaterialWarehouse.set(`${s.materialId}:${s.warehouseId}`, s.qty.toNumber());
     }
 
+    const countableList = await this.countableList();
     const toLine = (r: (typeof lineItems)[number]) =>
       new WeavingPieceMaterialLineResponseDto({
         materialId: r.materialId.toString(),
@@ -1140,6 +1190,17 @@ export class WeavingIssuesService {
         // không biết productionOrderId) - mặc định 0 ở đây.
         issuedQty: 0,
         onHandQty: onHandByMaterialWarehouse.get(`${r.materialId}:${r.material.warehouseId}`) ?? 0,
+        countable: materialRoundsUp(
+          {
+            unit: r.material.unit,
+            purchaseRoundUp: r.material.purchaseRoundUp,
+            isSteelBar: isSteelBarMaterial({
+              groupSystemKey: r.material.materialGroup?.systemKey,
+              steelSubGroup: r.material.steelSubGroup,
+            }),
+          },
+          countableList,
+        ),
       });
 
     for (const r of lineItems) {

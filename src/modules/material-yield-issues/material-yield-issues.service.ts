@@ -6,6 +6,7 @@ import {
   Injectable,
   Logger,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import { ClsService } from 'nestjs-cls';
 import { auditEvent } from '../../common/utils/audit-event.util';
@@ -18,6 +19,13 @@ import {
   ProductionOrder,
   StockLedgerRefType,
 } from '../../generated/prisma/client';
+import { CountableUnitsService } from '../../common/countable-units/countable-units.service';
+import {
+  DEFAULT_COUNTABLE_UNITS,
+  isSteelBarMaterial,
+  materialRoundsUp,
+} from '../../common/utils/countable-unit.util';
+import { fmtVnQty, issueCap } from '../../common/utils/count-qty.util';
 import { draftSlipKey, loadDraftSlipQty } from '../../common/utils/issue-slip-draft.util';
 import { Paginated } from '../../common/dto/paginated-response.dto';
 import { PaginationQueryDto } from '../../common/dto/pagination-query.dto';
@@ -71,6 +79,12 @@ export type MaterialYieldIssueRow = Prisma.MaterialYieldIssueGetPayload<{
 /// MATERIAL_ISSUE dùng cho mọi luồng "tiêu hao tại xưởng".
 const PRODUCTION_WAREHOUSE_CODE = 'PRODUCTION';
 
+const round4 = (n: number): number => Math.round(n * 1e4) / 1e4 + 0;
+
+/** Số còn lập phiếu trong kế hoạch: hàng đếm làm tròn lên PHẦN CÒN LẠI (base = định mức − đã xuất) TRƯỚC, rồi mới trừ phiếu chờ ký (23/12/2026); số âm (vượt thật) giữ nguyên để không giấu bất thường. Cùng cách với material-issues / packaging-issues. */
+const planRemaining = (base: number, pending: number, countable: boolean): number =>
+  countable && base > 0 ? round4(issueCap(base, true) - pending) : round4(base - pending);
+
 /**
  * Xuất kho nguyên liệu thô Vật tư thành phẩm (Sắt La → Pat, Thanh nhôm → chân nhôm) cho Phôi -
  * thêm 2026-09-04, mirror MaterialIssuesService (KHÔNG mirror SteelIssuesService): xuất TỰ DO theo
@@ -92,6 +106,8 @@ export interface PreparedMaterialYieldIssue {
   /** Kho thật (đã đổi theo xưởng của lệnh). */
   warehouse: { id: bigint; code: string };
   dto: CreateMaterialYieldIssueDto;
+  /** Vật tư tính theo đơn vị đếm (22/12/2026): trần xuất = ceil(phần còn lại). Thiếu = false. */
+  countable?: boolean;
 }
 
 @Injectable()
@@ -105,7 +121,13 @@ export class MaterialYieldIssuesService {
     private readonly notifications: NotificationsService,
     private readonly realtime: RealtimeService,
     private readonly cls: ClsService<AppClsStore>,
+    // Danh sách đơn vị đếm (22/12/2026). @Optional để test cũ dựng service không có vẫn chạy (dùng danh sách mặc định).
+    @Optional() private readonly countableUnits?: CountableUnitsService,
   ) {}
+
+  private async countableList(): Promise<readonly string[]> {
+    return this.countableUnits ? await this.countableUnits.list() : DEFAULT_COUNTABLE_UNITS;
+  }
 
   /** Phát realtime SAU KHI transaction đã commit (xem RealtimeService). */
   private publishRealtime(
@@ -204,7 +226,7 @@ export class MaterialYieldIssuesService {
     const materialBigId = parseBigIntId(dto.materialId);
     const material = await this.prisma.material.findUnique({
       where: { id: materialBigId },
-      include: { warehouse: true },
+      include: { warehouse: true, materialGroup: { select: { systemKey: true } } },
     });
     if (!material) {
       throw new NotFoundException(`Không tìm thấy vật tư ${dto.materialId}`);
@@ -230,6 +252,17 @@ export class MaterialYieldIssuesService {
       materialName: material.name,
       warehouse: { id: realWarehouse.id, code: realWarehouse.code },
       dto,
+      countable: materialRoundsUp(
+        {
+          unit: material.unit,
+          purchaseRoundUp: material.purchaseRoundUp,
+          isSteelBar: isSteelBarMaterial({
+            groupSystemKey: material.materialGroup?.systemKey,
+            steelSubGroup: material.steelSubGroup,
+          }),
+        },
+        await this.countableList(),
+      ),
     };
   }
 
@@ -247,7 +280,8 @@ export class MaterialYieldIssuesService {
       p.order.quantity,
     );
     const issuedSoFar = await this.sumIssued(tx, p.order.id, p.materialBigId);
-    return requiredQty - issuedSoFar;
+    // Hàng đếm (22/12/2026): xuất tới ceil(phần còn lại); trần này dùng cho cả lập phiếu XK (assertSlipQuotasInTx).
+    return issueCap(requiredQty - issuedSoFar, p.countable ?? false);
   }
 
   /** Ghi 1 lần xuất TRONG transaction của người gọi. */
@@ -281,10 +315,16 @@ export class MaterialYieldIssuesService {
       );
       const issuedSoFar = await this.sumIssued(tx, order.id, materialBigId);
       const remaining = requiredQty - issuedSoFar;
-      if (dto.issuedQty > remaining) {
+      const countable = p.countable ?? false;
+      const cap = issueCap(remaining, countable);
+      if (dto.issuedQty > cap) {
         throw new BadRequestException(
-          `Số lượng xuất (${dto.issuedQty}) vượt quá số lượng còn có thể xuất cho vật tư ${material.name} ` +
-            `(định mức ${requiredQty}, đã xuất ${issuedSoFar}, còn ${remaining})`,
+          `Số lượng xuất (${fmtVnQty(dto.issuedQty)}) vượt quá số lượng còn có thể xuất cho vật tư ${material.name} ` +
+            `(định mức ${fmtVnQty(requiredQty)}, đã xuất ${fmtVnQty(issuedSoFar)}, còn ${fmtVnQty(cap)}` +
+            (countable && cap !== remaining
+              ? ` (phần còn lại theo định mức ${fmtVnQty(remaining)}, được xuất làm tròn lên)`
+              : '') +
+            ')',
         );
       }
 
@@ -318,9 +358,13 @@ export class MaterialYieldIssuesService {
         undefined,
         piItem.productionInvoiceId!,
       );
-      if (dto.issuedQty > availableQty) {
+      // Hàng đếm: so ceil(khả dụng) VÀ tồn thật (22/12/2026).
+      const availableCap = countable
+        ? Math.min(issueCap(availableQty, true), onHand)
+        : availableQty;
+      if (dto.issuedQty > availableCap) {
         throw new ConflictException(
-          `Tồn kho khả dụng (${availableQty}) không đủ xuất ${dto.issuedQty} cho vật tư ${material.name} - kiểm tra lại tồn kho thực tế trước khi xuất`,
+          `Tồn kho khả dụng (${fmtVnQty(availableQty)}) không đủ xuất ${fmtVnQty(dto.issuedQty)} cho vật tư ${material.name} - kiểm tra lại tồn kho thực tế trước khi xuất`,
         );
       }
       // YC11: chừa phần SKU cần sớm hơn trong cùng lệnh gộp còn cần - xem sku-priority.util.ts.
@@ -544,7 +588,19 @@ export class MaterialYieldIssuesService {
     const drafts = await loadDraftSlipQty(this.prisma, IssueSlipLineKind.MATERIAL_YIELD, [
       order.id,
     ]);
+    const countableList = await this.countableList();
     return [...requiredByMaterial.entries()].map(([materialId, v]) => {
+      const yieldMaterial = yieldRows.find((y) => y.materialId.toString() === materialId)?.material;
+      const countable = yieldMaterial
+        ? materialRoundsUp(
+            {
+              unit: yieldMaterial.unit,
+              purchaseRoundUp: yieldMaterial.purchaseRoundUp,
+              isSteelBar: false,
+            },
+            countableList,
+          )
+        : false;
       const issuedQty = issuedByMaterial.get(materialId) ?? 0;
       const pendingSlipQty = drafts.get(draftSlipKey(order.id, materialId)) ?? 0;
       return new MaterialYieldIssuePlanItemResponseDto({
@@ -555,8 +611,10 @@ export class MaterialYieldIssuesService {
         requiredQty: v.required,
         issuedQty,
         // Rà soát 18/12/2026: trừ cả phần đang trên phiếu chờ ký.
-        remainingToIssue: v.required - issuedQty - pendingSlipQty,
+        // Hàng đếm: làm tròn lên phần còn lại TRƯỚC, rồi mới trừ phiếu chờ ký (23/12/2026).
+        remainingToIssue: planRemaining(round4(v.required - issuedQty), pendingSlipQty, countable),
         pendingSlipQty,
+        countable,
       });
     });
   }

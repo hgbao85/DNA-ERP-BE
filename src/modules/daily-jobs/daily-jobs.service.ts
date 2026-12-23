@@ -6,6 +6,7 @@ import {
   OnModuleDestroy,
   OnModuleInit,
 } from '@nestjs/common';
+import { displayQty, isWholeQty, roundUpQty } from '../../common/utils/countable-unit.util';
 import { PRISMA_SERVICE, PrismaServiceType } from '../../prisma/prisma.service';
 import { VN_OFFSET_MS, vnDayKey } from '../../common/utils/floor-stats.util';
 import { addDays } from '../../common/utils/timeline-suggest.util';
@@ -78,6 +79,34 @@ export function vnHour(d: Date): number {
 
 const ddmmyyyy = (day: string) => `${day.slice(8, 10)}/${day.slice(5, 7)}/${day.slice(0, 4)}`;
 const fmt = (n: number) => Number(n.toFixed(2)).toLocaleString('vi-VN');
+/** Số hiển thị của vật tư đếm: làm tròn lên khi roundUp (số lưu không đổi). */
+const fmtShown = (n: number, roundUp: boolean | undefined) => fmt(displayQty(n, roundUp === true));
+/** Khoá gom "cả vật tư" của 1 dòng cần về: vật tư + quy cách / chiều dài (nằm trong tên) + đơn NCC. */
+const dueTotalKey = (r: MaterialsDueRow) =>
+  `${r.materialId}|${r.materialName}|${r.supplierOrderCode ?? ''}`;
+/**
+ * Phần nối "(cả vật tư còn thiếu 2 Cuộn)": CHỈ khi roundUp và (nhóm >= 2 dòng hoặc tổng lẻ); mỗi nhóm nối đúng 1 lần (`seen`).
+ * Dòng từng lệnh vẫn giữ số lẻ.
+ */
+const dueTotalSuffix = (
+  r: MaterialsDueRow,
+  counts: Map<string, number>,
+  seen: Set<string>,
+): string => {
+  if (r.roundUp !== true) return '';
+  const key = dueTotalKey(r);
+  if (seen.has(key)) return '';
+  const total = r.materialRemainingTotal ?? r.remainingQty;
+  const many = (counts.get(key) ?? 0) >= 2 || Math.abs(total - r.remainingQty) > 0.00005;
+  if (!many && isWholeQty(total)) return '';
+  seen.add(key);
+  return ` (cả vật tư còn thiếu ${fmt(roundUpQty(total))} ${r.unit})`;
+};
+const dueTotalCounts = (rows: MaterialsDueRow[]): Map<string, number> => {
+  const m = new Map<string, number>();
+  for (const r of rows) m.set(dueTotalKey(r), (m.get(dueTotalKey(r)) ?? 0) + 1);
+  return m;
+};
 const cellOf = (r: MilestoneRow, key: MilestoneKey): MilestoneCell | undefined =>
   r.milestones.find((m) => m.key === key);
 const lateText = (d: number) => (d < 0 ? `trễ ${-d} ngày` : d === 0 ? 'hôm nay' : `còn ${d} ngày`);
@@ -433,7 +462,7 @@ export class DailyJobsService implements OnModuleInit, OnModuleDestroy {
       const poolTag = r.pool !== 'LENH' && r.warehouseName ? ` (tồn chung ${r.warehouseName})` : '';
       let line =
         `${r.name}${r.spec ? ' ' + r.spec : ''}${r.stockLengthMm ? ` (cây ${r.stockLengthMm})` : ''}${poolTag}` +
-        `: thiếu ${fmt(r.shortQty)} ${r.unit} từ ${day.slice(8, 10)}/${day.slice(5, 7)}`;
+        `: thiếu ${fmtShown(r.shortQty, r.roundUp)} ${r.unit} từ ${day.slice(8, 10)}/${day.slice(5, 7)}`;
       if (r.overdueOrdered > 0) {
         line += ` (${fmt(r.overdueOrdered)} ${r.unit} đã đặt, quá hạn nhập chưa về)`;
       }
@@ -642,10 +671,18 @@ export class DailyJobsService implements OnModuleInit, OnModuleDestroy {
         const g = `${dueLenhOf(r)}|${dueStatusText(r)}`;
         groups.set(g, [...(groups.get(g) ?? []), r]);
       }
+      const counts = dueTotalCounts(mine);
+      const seen = new Set<string>();
       const lines = [...groups.values()].map(
         (rs) =>
           `${dueLenhOf(rs[0])} (${dueStatusText(rs[0])}): ` +
-          rs.map((r) => `${r.materialName} còn thiếu ${fmt(r.remainingQty)} ${r.unit}`).join(', '),
+          rs
+            .map(
+              (r) =>
+                `${r.materialName} còn thiếu ${fmt(r.remainingQty)} ${r.unit}` +
+                dueTotalSuffix(r, counts, seen),
+            )
+            .join(', '),
       );
       return {
         overdue: mine.filter((r) => r.state === 'OVERDUE').length,
@@ -718,10 +755,13 @@ export class DailyJobsService implements OnModuleInit, OnModuleDestroy {
   static materialsDeadlineAlert(
     critical: MaterialsDueRow[],
   ): MaterialsDeadlineAlertNotificationParams {
+    const counts = dueTotalCounts(critical);
+    const seen = new Set<string>();
     const lines = critical.map(
       (r) =>
         `${dueLenhOf(r)} · ${r.state === 'DEADLINE_TODAY' ? 'hạn chót hôm nay' : dueStatusText(r)}: ` +
         `${r.materialName} còn thiếu ${fmt(r.remainingQty)} ${r.unit}` +
+        dueTotalSuffix(r, counts, seen) +
         (r.buyerName ? ` (${r.buyerName})` : ''),
     );
     return {

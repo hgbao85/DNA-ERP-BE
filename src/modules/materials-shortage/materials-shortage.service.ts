@@ -1,5 +1,7 @@
-import { Inject, Injectable } from '@nestjs/common';
+import { Inject, Injectable, Optional } from '@nestjs/common';
 import { NOT_CANCELLED_ITEM } from '../../common/utils/cancelled-order.util';
+import { CountableUnitsService } from '../../common/countable-units/countable-units.service';
+import { DEFAULT_COUNTABLE_UNITS, materialRoundsUp } from '../../common/utils/countable-unit.util';
 import { vnDayKey } from '../../common/utils/floor-stats.util';
 import { purchaseDeadlineOf, purchaseGroupOf } from '../../common/utils/frame-deadline.util';
 import { loadLenhDisplayCodes } from '../../common/utils/lenh-code.util';
@@ -47,6 +49,7 @@ interface MaterialInfo {
   code: string;
   name: string;
   unit: string;
+  purchaseRoundUp: boolean | null;
   detailKind: Parameters<typeof purchaseGroupOf>[0];
   groupName: string | null;
 }
@@ -93,7 +96,15 @@ const keyOf = (materialId: string, stockLengthMm: number, spec: string) =>
  */
 @Injectable()
 export class MaterialsShortageService {
-  constructor(@Inject(PRISMA_SERVICE) private readonly prisma: PrismaServiceType) {}
+  constructor(
+    @Inject(PRISMA_SERVICE) private readonly prisma: PrismaServiceType,
+    // @Optional để test tự dựng provider khỏi khai báo; module là @Global nên app thật luôn có.
+    @Optional() private readonly countableUnits?: CountableUnitsService,
+  ) {}
+
+  private async countableList(): Promise<readonly string[]> {
+    return this.countableUnits ? await this.countableUnits.list() : DEFAULT_COUNTABLE_UNITS;
+  }
 
   async get(
     horizonDays: number = DEFAULT_HORIZON_DAYS,
@@ -101,6 +112,7 @@ export class MaterialsShortageService {
   ): Promise<MaterialsShortageResponse> {
     const today = vnDayKey(now);
     const horizonEnd = addDays(today, horizonDays);
+    const countableList = await this.countableList();
 
     // Tồn chung (lỗi C): công thức đã bật + nhu cầu còn lại theo lệnh. Không có công thức đã bật thì đường cũ không đổi.
     const poolRecipes = await loadSharedPoolRecipes(this.prisma);
@@ -191,6 +203,7 @@ export class MaterialsShortageService {
           code: m.code,
           name: m.name,
           unit: m.unit,
+          purchaseRoundUp: m.purchaseRoundUp ?? null,
           detailKind: m.detailKind,
           groupName: m.materialGroup?.name ?? null,
         });
@@ -428,6 +441,14 @@ export class MaterialsShortageService {
         pool: 'LENH',
         warehouseName: null,
         negativeStock: false,
+        roundUp: materialRoundsUp(
+          {
+            unit: info.unit,
+            purchaseRoundUp: info.purchaseRoundUp,
+            stockLengthMm: meta.len > 0 ? meta.len : null,
+          },
+          countableList,
+        ),
       });
     }
 
@@ -465,6 +486,7 @@ export class MaterialsShortageService {
         pool: 'TON_CHUNG_VAO',
         warehouseName: b.workshopName,
         negativeStock: false,
+        roundUp: false,
       });
     }
     rows.sort(
@@ -692,6 +714,7 @@ export class MaterialsShortageService {
         pool: 'TON_CHUNG_RA',
         warehouseName: wsName,
         negativeStock: onHand < 0,
+        roundUp: false,
       });
     }
     return out;
@@ -706,6 +729,7 @@ const MATERIAL_SELECT = {
   code: true,
   name: true,
   unit: true,
+  purchaseRoundUp: true,
   detailKind: true,
   warehouseId: true,
   warehouse: { select: { workshopId: true } },
@@ -716,6 +740,7 @@ type RawMaterial = {
   code: string;
   name: string;
   unit: string;
+  purchaseRoundUp?: boolean | null;
   detailKind: MaterialInfo['detailKind'];
   materialGroup: { name: string } | null;
 };

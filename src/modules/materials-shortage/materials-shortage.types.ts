@@ -53,6 +53,8 @@ export interface MaterialsShortageRow {
   warehouseName: string | null;
   /** Dòng 'TON_CHUNG_RA' có tồn < 0 → FE tô đỏ "Tồn chung âm — kho đếm lại". */
   negativeStock: boolean;
+  /** Vật tư tính theo đơn vị đếm: màn / tin hiện `shortQty` làm tròn lên (số lưu không đổi). Sắt cây và dòng tồn chung luôn false. */
+  roundUp: boolean;
 }
 
 export type MaterialsShortagePool = 'LENH' | 'TON_CHUNG_RA' | 'TON_CHUNG_VAO';

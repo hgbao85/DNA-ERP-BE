@@ -256,6 +256,7 @@ export const FIELD_LABELS: Record<string, string> = {
   companyPhone: 'số điện thoại công ty',
   companyEmail: 'email công ty',
   lsxPrefixes: 'danh sách tiền tố số LSX',
+  countableUnits: 'danh sách đơn vị đếm',
   floorPublicUrl: 'địa chỉ web sàn xưởng',
   floorAllowedIps: 'danh sách IP được vào sàn xưởng',
   defaultCurrency: 'tiền tệ mặc định',

@@ -1,4 +1,4 @@
-import { BadRequestException, Inject, Injectable } from '@nestjs/common';
+import { BadRequestException, Inject, Injectable, Optional } from '@nestjs/common';
 import { BUSINESS_ROLES, DEFAULT_ROLES } from '../../common/constants/roles.constant';
 import type { AuthenticatedUser } from '../../common/interfaces/jwt-payload.interface';
 import { vnDayKey, vnDayStart } from '../../common/utils/floor-stats.util';
@@ -6,6 +6,8 @@ import { purchaseDeadlineOf, purchaseGroupOf } from '../../common/utils/frame-de
 import { loadLenhDisplayCodes } from '../../common/utils/lenh-code.util';
 import { purchaseLineMatcher } from '../../common/utils/purchase-line-sku.util';
 import { addDays } from '../../common/utils/timeline-suggest.util';
+import { CountableUnitsService } from '../../common/countable-units/countable-units.service';
+import { DEFAULT_COUNTABLE_UNITS, materialRoundsUp } from '../../common/utils/countable-unit.util';
 import {
   ProductionInvoiceStatus,
   ProductionOrderFloorStage,
@@ -80,7 +82,15 @@ export class MaterialsDueService {
     nf: number;
   } | null = null;
 
-  constructor(@Inject(PRISMA_SERVICE) private readonly prisma: PrismaServiceType) {}
+  constructor(
+    @Inject(PRISMA_SERVICE) private readonly prisma: PrismaServiceType,
+    // @Optional để test tự dựng provider khỏi khai báo; module là @Global nên app thật luôn có.
+    @Optional() private readonly countableUnits?: CountableUnitsService,
+  ) {}
+
+  private async countableList(): Promise<readonly string[]> {
+    return this.countableUnits ? await this.countableUnits.list() : DEFAULT_COUNTABLE_UNITS;
+  }
 
   /** API của màn: luôn tính mới (người dùng bấm tải lại phải thấy số mới) rồi cập nhật bộ nhớ tạm cho badge. */
   async list(
@@ -224,7 +234,8 @@ export class MaterialsDueService {
       return { rows: c.rows, n: c.n, nf: c.nf, today };
     }
     const { n, nf } = await this.readEarliestArrivalDays();
-    const rows = await this.compute(today, n, nf);
+    const countableList = await this.countableList();
+    const rows = await this.compute(today, n, nf, countableList);
     this.cache = { day: today, at: now.getTime(), rows, n, nf };
     return { rows, n, nf, today };
   }
@@ -245,6 +256,7 @@ export class MaterialsDueService {
     today: string,
     nFrame: number,
     nFinished: number,
+    countableList: readonly string[],
   ): Promise<MaterialsDueRow[]> {
     // 1. Dòng mua còn mở, thuộc PI (lọc status theo chỉ mục) - chỉ lấy đúng cột cần, 1 truy vấn cho cả danh sách.
     const lines = await this.prisma.purchaseProposalItem.findMany({
@@ -269,6 +281,7 @@ export class MaterialsDueService {
           select: {
             name: true,
             unit: true,
+            purchaseRoundUp: true,
             detailKind: true,
             buyerId: true,
             buyer: { select: { firstName: true, lastName: true } },
@@ -359,6 +372,7 @@ export class MaterialsDueService {
     const day = (d: Date | null) => (d ? vnDayKey(d) : null);
 
     const rows: MaterialsDueRow[] = [];
+    const groupKeys: string[] = [];
     for (const l of open) {
       const piKey = String(l.proposal.productionInvoiceId);
       const materialId = String(l.materialId);
@@ -453,8 +467,30 @@ export class MaterialsDueService {
         warehouseCode: whCode,
         warehouseName: whName,
         priorityNote,
+        roundUp: materialRoundsUp(
+          {
+            unit: l.material.unit,
+            purchaseRoundUp: l.material.purchaseRoundUp,
+            stockLengthMm: l.stockLengthMm,
+          },
+          countableList,
+        ),
+        materialRemainingTotal: 0,
       });
+      groupKeys.push(
+        `${materialId}|${l.spec ?? ''}|${l.stockLengthMm ?? ''}|${order ? String(order.id) : ''}`,
+      );
     }
+
+    // Tổng còn thiếu theo vật tư (quyết định 22/12): khoá materialId|spec|stockLengthMm|supplierOrderId, tính TRƯỚC khi lọc người xem / view.
+    const totals = new Map<string, number>();
+    rows.forEach((r, i) =>
+      totals.set(groupKeys[i], (totals.get(groupKeys[i]) ?? 0) + r.remainingQty),
+    );
+    rows.forEach((r, i) => {
+      r.materialRemainingTotal = round4(totals.get(groupKeys[i]) ?? r.remainingQty);
+    });
+    // Sắp xếp theo thứ tự cũ; khoá nhóm không cần sau bước này.
 
     rows.sort(
       (a, b) =>

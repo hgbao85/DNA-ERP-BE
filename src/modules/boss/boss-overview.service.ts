@@ -204,6 +204,8 @@ export class BossOverviewService {
         materialName: r.materialName,
         unit: r.unit,
         remainingQty: r.remainingQty,
+        roundUp: r.roundUp,
+        materialRemainingTotal: r.materialRemainingTotal,
         lenhCode: r.lenhCode,
         deadline: r.deadline as string,
         daysLeft: r.daysLeft as number,

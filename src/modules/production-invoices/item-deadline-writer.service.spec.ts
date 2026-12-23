@@ -1,5 +1,6 @@
 import { ClsService } from 'nestjs-cls';
 import { AppClsStore } from '../../common/interfaces/cls-store.interface';
+import { ProdItemStageType } from '../../generated/prisma/client';
 import { PrismaServiceType } from '../../prisma/prisma.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { ItemDeadlineWriter } from './item-deadline-writer.service';
@@ -159,6 +160,30 @@ describe('ItemDeadlineWriter (Phần A – Đợt 9)', () => {
         expect(emitParams().buyerIds).toBeUndefined();
         expect(emitParams().roles).toContain('PURCHASER');
       });
+    });
+
+    // Sổ lỗi 15/12: 3 mốc thêm sau (Phú Tài giao khung 14/12, 2 mốc lắp ráp 11/12) thiếu nhãn -> tin ghi mã thô "ASSEMBLY_DONE: …".
+    it('mọi kiểu mốc ra nhãn tiếng Việt trong tin đổi hạn (không lộ mã thô)', async () => {
+      const all = Object.values(ProdItemStageType);
+      const after = {
+        ...base,
+        stages: all.map((stageType) => ({ stageType, deadline: day('2026-11-20') })),
+      };
+      await writer.auditAndNotifyDeadlineChange('PI-7', base, after);
+      const changes = (
+        notifications.emit.mock.calls as [string, { params: { changes: string[] } }][]
+      )[0][1].params.changes;
+      expect(changes).toHaveLength(all.length);
+      expect(changes.filter((c) => all.some((stageType) => c.startsWith(`${stageType}:`)))).toEqual(
+        [],
+      );
+      expect(changes).toEqual(
+        expect.arrayContaining([
+          expect.stringMatching(/^Phú Tài giao khung: /),
+          expect.stringMatching(/^Bắt đầu lắp ráp: /),
+          expect.stringMatching(/^Lắp xong: /),
+        ]),
+      );
     });
 
     it('không đổi gì thì không audit / báo', async () => {

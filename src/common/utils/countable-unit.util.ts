@@ -1,0 +1,116 @@
+/**
+ * Vật tư tính theo đơn vị ĐẾM (cái, tấm, gói...) - quyết định 22/12/2026: số mua / nhận / xuất / tồn phải là số nguyên.
+ * Danh sách đơn vị đếm do Admin khai ở SystemConfig.countableUnits; ô "Làm tròn khi mua" của vật tư ghi đè danh sách.
+ * File thuần (không phụ thuộc Prisma / Nest) để dùng ở mọi module.
+ */
+
+/** 19 đơn vị đếm mặc định (khớp mặc định cột SystemConfig.countableUnits). KHÔNG có Kg, Mm, Mét, Lít. */
+export const DEFAULT_COUNTABLE_UNITS: readonly string[] = [
+  'Cái',
+  'Con',
+  'Tấm',
+  'Thùng',
+  'Bộ',
+  'Cuộn',
+  'Cây',
+  'Tờ',
+  'Nhãn',
+  'Hộp',
+  'Lon',
+  'Chân',
+  'Đôi',
+  'Can',
+  'Dây',
+  'Bình',
+  'Hũ',
+  'Đoạn',
+  'Gói',
+];
+
+function round4(n: number): number {
+  return Math.round(n * 10000) / 10000;
+}
+
+/** So đơn vị: NFC + trim + gộp khoảng trắng + chữ thường (locale vi). Giữ dấu: 'Cây' khác 'Cay'. */
+export function normalizeUnit(u: string | null | undefined): string {
+  return (u ?? '').normalize('NFC').trim().replace(/\s+/g, ' ').toLocaleLowerCase('vi');
+}
+
+/** Chuẩn hoá danh sách Admin nhập: trim, gộp khoảng trắng, NFC, bỏ rỗng, bỏ trùng (không phân biệt hoa thường); giữ cách viết đầu tiên. */
+export function normalizeCountableUnits(raw: string[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of raw ?? []) {
+    const cleaned = (item ?? '').normalize('NFC').trim().replace(/\s+/g, ' ');
+    if (!cleaned) continue;
+    const key = normalizeUnit(cleaned);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(cleaned);
+  }
+  return out;
+}
+
+/** Đơn vị có nằm trong danh sách đếm không. Danh sách rỗng thì false. */
+export function isCountableUnit(unit: string | null | undefined, list: readonly string[]): boolean {
+  const key = normalizeUnit(unit);
+  if (!key) return false;
+  return list.some((u) => normalizeUnit(u) === key);
+}
+
+/** Ô "Làm tròn khi mua" của vật tư (true / false) ghi đè danh sách; null / undefined thì theo danh sách. */
+export function shouldRoundUp(
+  purchaseRoundUp: boolean | null | undefined,
+  unit: string | null | undefined,
+  list: readonly string[],
+): boolean {
+  return purchaseRoundUp ?? isCountableUnit(unit, list);
+}
+
+/**
+ * Sắt cây = có chiều dài cây (stockLengthMm), HOẶC nhóm Sắt (STEEL_BAR) với nhóm con null / SOFTWARE.
+ * Sắt tự tính (SELF_CALC) và vật tư thành phẩm nhóm Sắt (vd chân nhôm, đơn vị Cái) KHÔNG phải sắt cây.
+ */
+export function isSteelBarMaterial(m: {
+  stockLengthMm?: number | null;
+  groupSystemKey?: string | null;
+  steelSubGroup?: string | null;
+}): boolean {
+  if (m.stockLengthMm != null) return true;
+  return (
+    m.groupSystemKey === 'STEEL_BAR' && (m.steelSubGroup == null || m.steelSubGroup === 'SOFTWARE')
+  );
+}
+
+/**
+ * Hàm các nơi gọi: vật tư này có làm tròn / bắt số nguyên không. Sắt cây (có stockLengthMm hoặc thuộc nhóm sắt cây) luôn false -
+ * đơn vị hiển thị của dòng sắt là "cây" trùng danh sách nhưng sắt không thuộc việc này.
+ */
+export function materialRoundsUp(
+  m: {
+    unit: string | null | undefined;
+    purchaseRoundUp?: boolean | null;
+    stockLengthMm?: number | null;
+    isSteelBar?: boolean;
+  },
+  list: readonly string[],
+): boolean {
+  if (m.stockLengthMm != null || m.isSteelBar) return false;
+  return shouldRoundUp(m.purchaseRoundUp, m.unit, list);
+}
+
+/** Làm tròn lên số nguyên (round4 trước để 3,00000001 không thành 4). */
+export function roundUpQty(qty: number): number {
+  return Math.ceil(round4(qty));
+}
+
+/** Số hiển thị: làm tròn lên khi roundUp, ngược lại giữ nguyên. */
+export function displayQty(qty: number, roundUp: boolean): number {
+  return roundUp ? roundUpQty(qty) : qty;
+}
+
+/** Số có nguyên không, tính theo round4 (3,00001 và 3,00000001 đều coi là nguyên; 3,5 thì không). */
+export function isWholeQty(qty: number): boolean {
+  const r = round4(qty);
+  return r === Math.round(r);
+}

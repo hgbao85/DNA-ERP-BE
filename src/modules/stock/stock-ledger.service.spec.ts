@@ -5,6 +5,7 @@ import {
   SEGMENT_STOCKTAKE_NOT_CONVERTED_MESSAGE,
   StockLedgerService,
 } from './stock-ledger.service';
+import { CountableUnitsService } from '../../common/countable-units/countable-units.service';
 import { StockReservationsService } from './stock-reservations.service';
 import { RealtimeService } from '../../realtime/realtime.service';
 import {
@@ -26,6 +27,7 @@ describe('StockLedgerService', () => {
     warehouse: { findMany: jest.Mock };
     warehouseTransfer: { findMany: jest.Mock };
     productionBatch: { findMany: jest.Mock };
+    material: { findUnique: jest.Mock };
     materialIssue: { findMany: jest.Mock };
     packagingIssue: { findMany: jest.Mock };
     materialYieldIssue: { findMany: jest.Mock };
@@ -75,6 +77,7 @@ describe('StockLedgerService', () => {
       warehouse: { findMany: jest.fn().mockResolvedValue([fromWh, toWh]) },
       warehouseTransfer: { findMany: jest.fn().mockResolvedValue([]) },
       productionBatch: { findMany: jest.fn().mockResolvedValue([]) },
+      material: { findUnique: jest.fn().mockResolvedValue(null) },
       materialIssue: { findMany: jest.fn().mockResolvedValue([]) },
       packagingIssue: { findMany: jest.fn().mockResolvedValue([]) },
       materialYieldIssue: { findMany: jest.fn().mockResolvedValue([]) },
@@ -89,6 +92,7 @@ describe('StockLedgerService', () => {
       prisma as unknown as PrismaServiceType,
       realtimeStub as unknown as RealtimeService,
       reservations as unknown as StockReservationsService,
+      { list: jest.fn().mockResolvedValue([]) } as unknown as CountableUnitsService,
     );
   });
 

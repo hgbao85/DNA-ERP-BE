@@ -1,5 +1,7 @@
 import { join } from 'path';
 import ExcelJS from 'exceljs';
+import { fmtVnQty } from '../../common/utils/count-qty.util';
+import { groupKeyOf } from './supplier-order-rounding.util';
 
 /**
  * Phiếu đề xuất mua theo ĐƠN ĐẶT HÀNG NCC (2026-11-04, bản v8 mục 7.6, 7.8, 7.11) - điền vào đúng
@@ -39,6 +41,8 @@ export interface PrintItemInput {
   requiredQty: number | null;
   /** % hao hụt khi mua đã áp cho dòng (dòng cũ chưa lưu thì lấy % hiện tại của vật tư). */
   wastePct: number;
+  /** Phần làm tròn lên đã cộng vào purchaseQty của dòng này (đơn nháp); tuỳ chọn, mặc định 0. */
+  roundUpQty?: number;
 }
 
 /**
@@ -110,7 +114,11 @@ export function wrappedLineCount(text: string, colWidth: number): number {
 export function buildPrintRows(items: PrintItemInput[]): PrintRow[] {
   const groups = new Map<string, PrintItemInput[]>();
   for (const it of items) {
-    const key = `${it.materialCode}|${it.spec ?? ''}|${it.stockLengthMm ?? ''}`;
+    const key = groupKeyOf({
+      spec: it.spec,
+      stockLengthMm: it.stockLengthMm,
+      material: { code: it.materialCode, spec: null },
+    });
     groups.set(key, [...(groups.get(key) ?? []), it]);
   }
   const rows: PrintRow[] = [];
@@ -138,15 +146,24 @@ export function buildPrintRows(items: PrintItemInput[]): PrintRow[] {
       .filter(Boolean)
       .join(' - ');
     const wastePct = Math.max(...group.map((it) => it.wastePct));
+    const roundUpQty = round4(group.reduce((s, it) => s + (it.roundUpQty ?? 0), 0));
+    const notes = [
+      wastePct > 0 && wasteQty > 0
+        ? `Hao hụt ${fmtVnQty(round4(wastePct))}%: +${fmtVnQty(wasteQty)}`
+        : '',
+      roundUpQty > 0 ? `Làm tròn lên +${fmtVnQty(roundUpQty)}` : '',
+    ].filter(Boolean);
     rows.push({
       name,
       unit: first.unit,
       stock: round4(Math.max(...group.map((it) => it.actualStock))),
       normQty,
       proposedQty,
-      orders: [...proposedByOrder].map(([code, qty]) => `${code}: ${round4(qty)}`).join('; '),
-      // Ghi chú chỉ ghi hao hụt (anh bỏ mã hàng 23/11); không có hao hụt thì để trống.
-      note: wastePct > 0 && wasteQty > 0 ? `Hao hụt ${round4(wastePct)}%: +${wasteQty}` : '',
+      orders: [...proposedByOrder]
+        .map(([code, qty]) => `${code}: ${fmtVnQty(round4(qty))}`)
+        .join('; '),
+      // Ghi chú: hao hụt (anh bỏ mã hàng 23/11) và phần làm tròn lên của đơn nháp (22/12); không có thì để trống.
+      note: notes.join('; '),
     });
   }
   return rows;

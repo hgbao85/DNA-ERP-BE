@@ -156,6 +156,20 @@ export class UpdateSystemConfigDto {
   })
   lsxPrefixes?: string[];
 
+  // 22/12/2026: đơn vị đếm (cái, tấm, gói...) - vật tư có đơn vị trong danh sách thì mua / nhận / xuất theo số nguyên.
+  @ApiPropertyOptional({
+    type: [String],
+    example: ['Cái', 'Tấm', 'Gói'],
+    description:
+      'Danh sách đơn vị đếm (tối đa 60 mục, mỗi mục tối đa 20 ký tự); BE chuẩn hoá: bỏ rỗng, bỏ trùng không phân biệt hoa thường.',
+  })
+  @IsOptional()
+  @IsArray({ message: 'Danh sách đơn vị đếm phải là một danh sách' })
+  @ArrayMaxSize(60, { message: 'Danh sách đơn vị đếm tối đa 60 mục' })
+  @IsString({ each: true, message: 'Mỗi đơn vị đếm phải là chữ' })
+  @MaxLength(20, { each: true, message: 'Đơn vị đếm không được quá 20 ký tự' })
+  countableUnits?: string[];
+
   @ApiPropertyOptional({
     nullable: true,
     type: String,

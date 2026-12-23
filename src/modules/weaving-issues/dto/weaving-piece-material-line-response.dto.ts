@@ -18,6 +18,8 @@ export class WeavingPieceMaterialLineResponseDto {
   /// StockReservation - chỉ tham khảo hiển thị, không phải số dùng để chặn xuất; create() tự kiểm
   /// availableQty thật lúc ghi sổ) tại đúng kho của material này (Material.warehouseId).
   @Expose() @ApiProperty() onHandQty!: number;
+  /// Vật tư tính theo đơn vị đếm (22/12/2026): ô cấp kèm chỉ nhận số nguyên.
+  @Expose() @ApiProperty() countable!: boolean;
 
   constructor(partial: Partial<WeavingPieceMaterialLineResponseDto>) {
     Object.assign(this, partial);

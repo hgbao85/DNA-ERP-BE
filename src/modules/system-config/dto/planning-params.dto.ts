@@ -8,6 +8,8 @@ export class PlanningParamsDto {
   @Expose() @ApiProperty() containerVolumeM3!: number;
   /** Phần A – Đợt 2: tiền tố số LSX Admin khai (vd ["MY","GP"]); rỗng = mọi tiền tố đúng dạng. FE dùng cho ô chọn tiền tố. */
   @Expose() @ApiProperty({ type: [String] }) lsxPrefixes!: string[];
+  /** 22/12/2026: danh sách đơn vị đếm (cái, tấm, gói...) - FE biết vật tư nào làm tròn / bắt số nguyên. */
+  @Expose() @ApiProperty({ type: [String] }) countableUnits!: string[];
 
   // Phần A – Đợt 3 (YC10)
   /** Năng lực cont/ngày (Phú An + mỗi kho đóng gói) - FE tính mốc đề xuất. */

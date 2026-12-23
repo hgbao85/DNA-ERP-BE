@@ -1,3 +1,4 @@
+import { DEFAULT_COUNTABLE_UNITS } from '../../common/utils/countable-unit.util';
 import type { MaterialsShortageRow } from './materials-shortage.types';
 import { MaterialsShortageService } from './materials-shortage.service';
 
@@ -161,7 +162,13 @@ describe('MaterialsShortageService - tồn chung (QA lỗi C, AC22-AC25, AC18)',
       },
       warehouse: { findMany: jest.fn().mockResolvedValue([]) },
     };
-    service = new MaterialsShortageService(prisma as never);
+    service = new MaterialsShortageService(
+      prisma as never,
+      {
+        list: () => Promise.resolve([...DEFAULT_COUNTABLE_UNITS]),
+        invalidate: () => undefined,
+      } as never,
+    );
   });
 
   /** AC22: L1 30 kg chốt (PHOI_START 10/12), L2 20 kg (PHOI_START 14/12); tồn chốt 5; sắt phi tồn 10, không hàng về. */

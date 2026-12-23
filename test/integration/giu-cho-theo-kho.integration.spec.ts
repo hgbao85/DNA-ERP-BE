@@ -12,6 +12,7 @@ import {
 } from '../../src/generated/prisma/client';
 import { NotificationsService } from '../../src/modules/notifications/notifications.service';
 import { SegmentStockService } from '../../src/modules/segment-stock/segment-stock.service';
+import { CountableUnitsService } from '../../src/common/countable-units/countable-units.service';
 import { StockLedgerService } from '../../src/modules/stock/stock-ledger.service';
 import { StockReservationsService } from '../../src/modules/stock/stock-reservations.service';
 import { WorkshopMoveService } from '../../src/modules/warehouse-transfers/workshop-move.service';
@@ -75,6 +76,7 @@ describe('Giữ chỗ theo kho sau đổi xưởng (integration, real Postgres)'
       ],
       providers: [
         StockLedgerService,
+        CountableUnitsService,
         StockReservationsService,
         WorkshopMoveService,
         { provide: NotificationsService, useValue: { emit: jest.fn(), resolve: jest.fn() } },

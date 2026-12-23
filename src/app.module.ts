@@ -69,6 +69,7 @@ import { SteelIssuesModule } from './modules/steel-issues/steel-issues.module';
 import { FloorModule } from './modules/floor/floor.module';
 import { NetworkAccessGuard } from './common/network/network-access.guard';
 import { NetworkAccessModule } from './common/network/network-access.module';
+import { CountableUnitsModule } from './common/countable-units/countable-units.module';
 import { QcReviewsModule } from './modules/qc-reviews/qc-reviews.module';
 import { WeavingIssuesModule } from './modules/weaving-issues/weaving-issues.module';
 import { MaterialIssuesModule } from './modules/material-issues/material-issues.module';
@@ -204,6 +205,7 @@ import { RealtimeModule } from './realtime/realtime.module';
     WorkQueueModule,
     RealtimeModule,
     NetworkAccessModule,
+    CountableUnitsModule,
   ],
   providers: [
     { provide: APP_GUARD, useClass: ThrottlerGuard },

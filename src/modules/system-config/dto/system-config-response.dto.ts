@@ -74,6 +74,8 @@ export class SystemConfigResponseDto {
 
   /** Phần A – Đợt 2: tiền tố số LSX Admin khai (vd MY, GP); rỗng = nhận mọi tiền tố. */
   @Expose() @ApiProperty({ type: [String] }) lsxPrefixes!: string[];
+  /** 22/12/2026: danh sách đơn vị đếm (vật tư thuộc danh sách thì số mua / nhận / xuất là số nguyên). */
+  @Expose() @ApiProperty({ type: [String] }) countableUnits!: string[];
 
   /** Địa chỉ ERP in lên tem QR máy xưởng; null = dùng địa chỉ trình duyệt đang mở. */
   @Expose() @ApiProperty({ nullable: true, type: String }) floorPublicUrl!: string | null;

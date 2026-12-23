@@ -2166,13 +2166,20 @@ export class ProductionInvoicesService implements OnModuleInit {
     );
   }
 
-  /** Phần A: KHSX bấm "Đã kiểm" -> tắt cờ, ghi ai/lúc nào. Không tính lại / duyệt phương án mới. */
+  /**
+   * Phần A: KHSX bấm "Đã kiểm" -> tắt cờ, ghi ai/lúc nào. Không tính lại / duyệt phương án mới.
+   * 23/12/2026: trước khi tắt cờ, nếu phương án nháp (DRAFT) dùng cây lẻ / đoạn tồn mà kho Phôi xưởng
+   * MỚI không còn đủ thì 409 ngay (kèm cách xử lý) thay vì để Giám đốc duyệt mới gặp.
+   */
   async confirmCuttingRecheck(
     piId: string,
     actorUserId: string,
   ): Promise<ProductionInvoiceResponseDto> {
     const pi = await this.findOneOrThrow(piId);
     const displayCode = lenhDisplayCode(pi, pi.items);
+    if (pi.cuttingRecheckRequired === true) {
+      await this.assertDraftStockFitsNewWorkshop(pi, displayCode);
+    }
     const { count } = await this.prisma.productionInvoice.updateMany({
       where: { id: pi.id, cuttingRecheckRequired: true },
       data: {
@@ -2206,6 +2213,53 @@ export class ProductionInvoicesService implements OnModuleInit {
     }
     this.publishRealtime('PRODUCTION_INVOICE', pi.id, 'UPDATED', actorUserId);
     return this.findOne(piId);
+  }
+
+  /** "Đã kiểm" sau đổi xưởng: phương án nháp tính theo tồn xưởng cũ còn đủ ở kho Phôi xưởng mới không (không đủ -> 409). */
+  private async assertDraftStockFitsNewWorkshop(
+    pi: PIWithRefs,
+    displayCode: string,
+  ): Promise<void> {
+    const preSolved = await this.cuttingProposalsService.findPreSolvedForInvoice(pi.id);
+    if (preSolved?.status !== CuttingProposalStatus.DRAFT) return;
+    const reason = await this.cuttingProposalsService.preSolvedStockShortReasonFor(
+      preSolved.id,
+      pi.id,
+    );
+    if (!reason) return;
+    const proposal = await this.prisma.cuttingProposal.findUnique({
+      where: { id: preSolved.id },
+      select: { solverOptions: true },
+    });
+    const oldWorkshopId = this.proposalWorkshopIdOf(proposal?.solverOptions);
+    const oldWorkshop =
+      oldWorkshopId != null
+        ? await this.prisma.workshop.findUnique({ where: { id: oldWorkshopId } })
+        : null;
+    const oldName = oldWorkshop?.name ?? 'xưởng cũ';
+    const newName = pi.items.find((it) => it.workshop)?.workshop?.name ?? 'xưởng mới';
+    // Chỉ khuyên "Trả lệnh về" khi có SKU chờ QLSX và không SKU nào đã gửi Sếp / đã duyệt (trả lệnh về chặn ca đó).
+    const waiting =
+      pi.items.some((it) => it.prodApprovalStatus === ProdApprovalStatus.WAITING_QLSX) &&
+      !pi.items.some(
+        (it) =>
+          it.prodApprovalStatus === ProdApprovalStatus.WAITING_BOSS ||
+          it.prodApprovalStatus === ProdApprovalStatus.APPROVED,
+      );
+    const currentWorkshopId = pi.items.find((it) => it.workshopId != null)?.workshopId ?? null;
+    // Lệnh đã đổi về đúng xưởng đã tính phương án mà vẫn thiếu: tồn xưởng đó đổi, không phải do đổi xưởng.
+    if (oldWorkshopId != null && currentWorkshopId === oldWorkshopId) {
+      const retry = waiting ? 'bấm "Trả lệnh về" ở Lệnh sản xuất' : 'nhờ Giám đốc bấm Từ chối lệnh';
+      throw new ConflictException(
+        `Chưa lưu được "Đã kiểm": tồn kho ${oldName} đã thay đổi từ lúc tính phương án cắt của lệnh ${displayCode} - ${reason}. Cách xử lý: ${retry} để QLSX tính lại phương án với tồn mới.`,
+      );
+    }
+    const how = waiting
+      ? `đổi lệnh về lại ${oldName}, hoặc bấm "Trả lệnh về" ở Lệnh sản xuất để QLSX tính lại theo ${newName}.`
+      : `đổi lệnh về lại ${oldName}, hoặc nhờ Giám đốc bấm Từ chối lệnh để QLSX tính lại phương án theo ${newName}.`;
+    throw new ConflictException(
+      `Chưa lưu được "Đã kiểm": phương án cắt của lệnh ${displayCode} tính theo tồn ${oldName}, sang ${newName} không đủ - ${reason}. Cách xử lý: ${how}`,
+    );
   }
 
   /** Đã xuất sắt cho PI hoặc xuất vật tư cho xưởng (theo production order của các dòng) -> 409. `client` = prisma hoặc tx. */
@@ -2720,7 +2774,7 @@ export class ProductionInvoicesService implements OnModuleInit {
     const sentId = workshopId?.trim() ? parseBigIntId(workshopId) : null;
     if (held !== null && sentId !== null && sentId !== held) {
       throw new BadRequestException(
-        'Không đổi xưởng lúc gửi Sếp - lệnh đã có xưởng theo phương án cắt; cần xưởng khác thì báo Admin tính lại phương án',
+        'Không đổi xưởng lúc gửi Sếp - lệnh đã có xưởng theo phương án cắt; cần xưởng khác thì bấm Đổi xưởng ở lệnh rồi Đã kiểm, hoặc nhờ QLSX tính lại phương án',
       );
     }
     const workshopParam = (held ?? sentId)?.toString();

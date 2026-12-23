@@ -16,6 +16,14 @@ import {
   StockLedgerRefType,
 } from '../../generated/prisma/client';
 import { MATERIAL_GROUP_SYSTEM_KEYS } from '../../common/constants/material-group-system-keys.constant';
+import { CountableUnitsService } from '../../common/countable-units/countable-units.service';
+import { assertWholeQty, fmtVnQty } from '../../common/utils/count-qty.util';
+import {
+  DEFAULT_COUNTABLE_UNITS,
+  isSteelBarMaterial,
+  isWholeQty,
+  materialRoundsUp,
+} from '../../common/utils/countable-unit.util';
 import { lockBusinessKey } from '../../common/utils/advisory-lock.util';
 import {
   assertItemNotCancelled,
@@ -220,7 +228,65 @@ export class IssueSlipsService {
     @Optional() private readonly pallets?: PalletsService,
     // Phụ kiện theo lệnh (12/12/2026) - dòng ACCESSORY. @Optional để test cũ dựng service không có vẫn chạy.
     @Optional() private readonly accessory?: AccessoryIssuesService,
+    // Danh sách đơn vị đếm (22/12/2026) - kiểm số xuất nguyên. @Optional để test cũ dựng service không có vẫn chạy (dùng danh sách mặc định).
+    @Optional() private readonly countableUnits?: CountableUnitsService,
   ) {}
+
+  /**
+   * Số lẻ hàng đếm (22/12/2026): dòng vật tư (trừ sắt, mảnh, giao nhận đoạn / khung) thuộc đơn vị đếm thì số xuất phải nguyên.
+   * Chạy NGOÀI transaction (đơn vị vật tư đọc tĩnh), chỉ truy vấn khi có dòng lẻ. `confirm`: phiếu nháp lập trước quy định
+   * còn số lẻ -> báo huỷ và lập lại (không xuất ra tồn lẻ mới). Không kiểm trong postEntry (dùng chung chuyển kho, đoạn, mảnh).
+   */
+  private async assertWholeIssueQuantities(
+    lines: { kind: string; materialId: bigint | null; qty: number }[],
+    mode: 'create' | 'confirm',
+  ): Promise<void> {
+    const SKIP: string[] = [
+      IssueSlipLineKind.STEEL,
+      IssueSlipLineKind.WEAVING_PIECE,
+      IssueSlipLineKind.SEGMENT_HANDOVER,
+      IssueSlipLineKind.FRAME_HANDOVER,
+    ];
+    const fractional = lines.filter(
+      (l) => l.materialId != null && !SKIP.includes(l.kind) && !isWholeQty(l.qty),
+    );
+    if (fractional.length === 0) return;
+    const list = this.countableUnits ? await this.countableUnits.list() : DEFAULT_COUNTABLE_UNITS;
+    const materials = await this.prisma.material.findMany({
+      where: { id: { in: [...new Set(fractional.map((l) => l.materialId as bigint))] } },
+      select: {
+        id: true,
+        code: true,
+        unit: true,
+        purchaseRoundUp: true,
+        steelSubGroup: true,
+        materialGroup: { select: { systemKey: true } },
+      },
+    });
+    const byId = new Map(materials.map((m) => [m.id.toString(), m]));
+    for (const l of fractional) {
+      const m = byId.get((l.materialId as bigint).toString());
+      if (!m) continue;
+      const countable = materialRoundsUp(
+        {
+          unit: m.unit,
+          purchaseRoundUp: m.purchaseRoundUp,
+          isSteelBar: isSteelBarMaterial({
+            groupSystemKey: m.materialGroup?.systemKey,
+            steelSubGroup: m.steelSubGroup,
+          }),
+        },
+        list,
+      );
+      if (!countable) continue;
+      if (mode === 'confirm') {
+        throw new BadRequestException(
+          `Phiếu lập trước khi áp quy định số nguyên: ${m.code} đang ghi ${fmtVnQty(l.qty)}. Huỷ phiếu và lập lại với số nguyên.`,
+        );
+      }
+      assertWholeQty({ qty: l.qty, countable, label: m.code, unit: m.unit });
+    }
+  }
 
   async create(dto: CreateIssueSlipDto, userId: string, scope: string | null) {
     const header = await this.checkWeavingHeader(dto);
@@ -229,6 +295,10 @@ export class IssueSlipsService {
     if (!recipientName) throw new BadRequestException('Nhập người nhận');
     const checked: CheckedLine[] = [];
     for (const line of dto.lines) checked.push(await this.checkLine(line, scope, header));
+    await this.assertWholeIssueQuantities(
+      checked.map((c) => ({ kind: c.dto.kind, materialId: c.materialId, qty: c.dto.qty })),
+      'create',
+    );
     if (header) this.assertNoDuplicateWeavingLines(checked);
     this.assertNoDuplicateHandoverLines(checked);
     const warehouseIds = new Set(checked.map((c) => c.warehouseId.toString()));
@@ -801,10 +871,37 @@ export class IssueSlipsService {
       materialIds.size > 0
         ? await this.prisma.material.findMany({
             where: { id: { in: [...materialIds] } },
-            select: { id: true, warehouse: { select: { code: true } } },
+            select: {
+              id: true,
+              unit: true,
+              purchaseRoundUp: true,
+              warehouse: { select: { code: true } },
+              steelSubGroup: true,
+              materialGroup: { select: { systemKey: true } },
+            },
           })
         : [];
     const whOf = new Map(materials.map((m) => [m.id.toString(), m.warehouse?.code ?? null]));
+    // Cờ hàng đếm (22/12/2026): FE nhập số nguyên cho dòng này.
+    const countableList = this.countableUnits
+      ? await this.countableUnits.list()
+      : DEFAULT_COUNTABLE_UNITS;
+    const countableOf = new Map(
+      materials.map((m) => [
+        m.id.toString(),
+        materialRoundsUp(
+          {
+            unit: m.unit,
+            purchaseRoundUp: m.purchaseRoundUp,
+            isSteelBar: isSteelBarMaterial({
+              groupSystemKey: m.materialGroup?.systemKey,
+              steelSubGroup: m.steelSubGroup,
+            }),
+          },
+          countableList,
+        ),
+      ]),
+    );
 
     const out = new Map<
       string,
@@ -824,6 +921,7 @@ export class IssueSlipsService {
         coveredQty: number;
         remainingQty: number;
         onHandQty: number;
+        countable: boolean;
       }[]
     >();
     for (const slip of slips) {
@@ -866,6 +964,7 @@ export class IssueSlipsService {
             coveredQty,
             remainingQty: round4(Math.max(0, demandQty - coveredQty)),
             onHandQty: m.onHandQty,
+            countable: countableOf.get(m.materialId) ?? false,
           });
         }
       }
@@ -969,6 +1068,10 @@ export class IssueSlipsService {
         `Phiếu mảnh ${slip.pairedSlip.code} đi cùng chuyến đã huỷ - huỷ phiếu vật tư kèm này`,
       );
     }
+    await this.assertWholeIssueQuantities(
+      slip.lines.map((l) => ({ kind: l.kind, materialId: l.materialId, qty: l.qty.toNumber() })),
+      'confirm',
+    );
     const prepared: PreparedLine[] = [];
     const slipWarehouse = { id: slip.warehouseId, code: slip.warehouse.code };
     // Rà soát 14/11 CK6: chụp xưởng của các lệnh TRƯỚC khi tra kho từng dòng; trong transaction khoá dòng lệnh (chung với đổi

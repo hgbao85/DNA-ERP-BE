@@ -29,6 +29,8 @@ export class MaterialResponseDto {
   @Expose() @ApiPropertyOptional({ nullable: true }) maxCuttingWastePercentage!: number | null;
   @Expose() @ApiPropertyOptional({ nullable: true }) purchaseWastePercentage!: number | null;
   @Expose() @ApiPropertyOptional({ nullable: true }) purchaseRoundUp!: boolean | null;
+  /** Vật tư tính theo đơn vị đếm (22/12/2026) - số mua / nhận / xuất / tồn là số nguyên. Sắt cây luôn false. */
+  @Expose() @ApiProperty() countable!: boolean;
   @Expose() @ApiPropertyOptional({ nullable: true }) imageUrl!: string | null;
   @Expose() @ApiProperty() isActive!: boolean;
   @Expose() @ApiProperty() createdAt!: Date;

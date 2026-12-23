@@ -502,6 +502,10 @@ model SystemConfig {
   /// (1–6 chữ cái). Số LSX có dạng TIỀN TỐ-SỐ (MY-313), xem src/common/utils/lenh-code.util.ts.
   lsxPrefixes String[] @default([])
 
+  /// Đơn vị ĐẾM (cái, tấm, gói...) - 22/12/2026: vật tư có đơn vị trong danh sách thì số mua / nhận / xuất / tồn là số nguyên
+  /// (làm tròn lên). Ô "Làm tròn khi mua" của vật tư ghi đè. So đơn vị: NFC + hoa thường, giữ dấu. Xem src/common/utils/countable-unit.util.ts.
+  countableUnits String[] @default(["Cái", "Con", "Tấm", "Thùng", "Bộ", "Cuộn", "Cây", "Tờ", "Nhãn", "Hộp", "Lon", "Chân", "Đôi", "Can", "Dây", "Bình", "Hũ", "Đoạn", "Gói"])
+
   /// Địa chỉ gốc của ERP dùng để IN TEM QR (2026-10-13, vd "https://erpdna.vercel.app") - QLSX đặt ở màn "Sản lượng xưởng".
   /// NULL = dùng địa chỉ trình duyệt đang mở. Cột theo TỪNG MÔI TRƯỜNG (mỗi DB 1 giá trị): mã QR của máy chỉ có nghĩa trên hệ
   /// thống chứa máy đó, nên máy local để trống - đừng điền địa chỉ thật vào DB local. Đổi sau khi đã dán tem = tem cũ hỏng.

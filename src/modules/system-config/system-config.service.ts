@@ -1,5 +1,14 @@
-import { BadRequestException, Inject, Injectable, Logger, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  Inject,
+  Injectable,
+  Logger,
+  NotFoundException,
+  Optional,
+} from '@nestjs/common';
 import { NetworkAccessService } from '../../common/network/network-access.service';
+import { CountableUnitsService } from '../../common/countable-units/countable-units.service';
+import { normalizeCountableUnits } from '../../common/utils/countable-unit.util';
 import { normalizeLsxPrefixes } from '../../common/utils/lenh-code.util';
 import { isPrivateOrLoopbackIp, normalizeAllowedIps } from '../../common/utils/ip-allowlist.util';
 import { computeContainerLoad } from '../../common/utils/container-load.util';
@@ -29,6 +38,8 @@ export class SystemConfigService {
     @Inject(PRISMA_SERVICE) private readonly prisma: PrismaServiceType,
     private readonly notifications: NotificationsService,
     private readonly network: NetworkAccessService,
+    // @Optional để test tự dựng provider khỏi khai báo; module là @Global nên app thật luôn có.
+    @Optional() private readonly countableUnits?: CountableUnitsService,
   ) {}
 
   /** Ngưỡng hao hụt mặc định hiện tại - KHSX đọc ở màn "Tối ưu cắt sắt" (quyền CUTTING_PROPOSAL:VIEW,
@@ -170,6 +181,7 @@ export class SystemConfigService {
     return new PlanningParamsDto({
       containerVolumeM3: config.containerVolumeM3.toNumber(),
       lsxPrefixes: config.lsxPrefixes, // Phần A – Đợt 2
+      countableUnits: config.countableUnits, // 22/12/2026
       // Phần A – Đợt 3 (YC10)
       capacityContPerDay: config.capacityContPerDay.toNumber(),
       daysPerContPhuocAn: config.daysPerContPhuocAn,
@@ -314,6 +326,9 @@ export class SystemConfigService {
     }
     // Phần A – Đợt 2: tiền tố số LSX - in hoa, bỏ trùng/rỗng.
     if (dto.lsxPrefixes !== undefined) data.lsxPrefixes = normalizeLsxPrefixes(dto.lsxPrefixes);
+    // 22/12/2026: đơn vị đếm - bỏ rỗng, bỏ trùng không phân biệt hoa thường.
+    if (dto.countableUnits !== undefined)
+      data.countableUnits = normalizeCountableUnits(dto.countableUnits);
     if (dto.floorPublicUrl !== undefined)
       data.floorPublicUrl = normalizePublicUrl(dto.floorPublicUrl);
     if (dto.floorAllowedIps !== undefined)
@@ -347,6 +362,7 @@ export class SystemConfigService {
     }
     // Có hiệu lực ngay trên instance này (instance khác chậm nhất 30 giây - xem NetworkAccessService).
     if (dto.floorAllowedIps !== undefined) this.network.invalidate();
+    if (dto.countableUnits !== undefined) this.countableUnits?.invalidate();
 
     return new SystemConfigResponseDto({
       ...updated,

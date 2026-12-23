@@ -157,6 +157,8 @@ export interface CuttingSolveNotificationParams {
   summary?: string;
   /** Lý do chưa dùng được (FAILED). */
   reason?: string;
+  /** Báo kèm thêm các user này (FAILED của lượt tính lại theo xưởng: người bấm tính lại; 23/12/2026). */
+  alsoNotifyIds?: string[];
 }
 
 // KHÔNG gắn `link` cho type cắt sắt dưới đây (sửa 2026-09-25, lần 2 - phát hiện qua câu hỏi
@@ -1024,6 +1026,15 @@ const MILESTONE_BOARD_LINK = {
     { module: 'production', page: 'ke-hoach', params: { view: 'moc' } },
   ],
 };
+
+/** 4 tin gửi "người tính" của một lượt tính cắt (CUTTING_SOLVE_DONE / _FAILED, CUTTING_DRAFT_CANCELLED / _RETURNED): link chính
+ *  là Tối ưu cắt sắt của QLSX. Người tính cũng có thể là KHSX hoặc Admin (bấm "Tính lại theo xưởng" thì thành người tính của lượt
+ *  mới) - 2 vai này không mở được phân hệ Xưởng nên rơi xuống Kế hoạch SX › Tối ưu cắt sắt (22/12/2026, Admin làm thay). */
+const cuttingSolverLink = () => ({
+  module: 'production',
+  page: 'toi-uu-cat-sat',
+  alternatives: [{ module: 'production_plan', page: 'gom-cat', params: { tab: 'results' } }],
+});
 
 const notificationTypeDefinitions = {
   // ─── 7.1 SKU/định mức (Phase 3a, 2026-09-26) ───────────────────────────────────────────────
@@ -2319,7 +2330,7 @@ const notificationTypeDefinitions = {
     // Gói 1 (08/12/2026): QLSX tính, KHSX tạo lệnh - người bấm Tính (QLSX) chỉ cần biết đã xong; KHSX nhận CUTTING_DRAFT_READY.
     message: (p: CuttingSolveNotificationParams) =>
       `${p.summary ?? 'Phương án dùng được'} - đã chuyển KHSX tạo lệnh sản xuất.`,
-    link: () => ({ module: 'production', page: 'toi-uu-cat-sat' }),
+    link: cuttingSolverLink,
     recipients: (p: CuttingSolveNotificationParams) => ({ userIds: [p.requestedById] }),
     notifyActor: true,
   } satisfies NotificationTypeDef<CuttingSolveNotificationParams>,
@@ -2337,7 +2348,8 @@ const notificationTypeDefinitions = {
   } satisfies NotificationTypeDef<CuttingSolveNotificationParams>,
 
   /** Lượt tính xong nhưng CHƯA dùng được (có loại sắt không cắt được / vượt ngưỡng) hoặc solver
-   *  lỗi/hết giờ - người tính (QLSX) phải chỉnh (gộp khác, xin đặc cách, cây riêng) rồi tính lại. */
+   *  lỗi/hết giờ - người tính (QLSX) phải chỉnh (gộp khác, xin đặc cách, cây riêng) rồi tính lại.
+   *  23/12/2026: lượt "tính lại theo xưởng" báo QLSX đã tính phương án gốc, kèm người bấm tính lại (alsoNotifyIds). */
   CUTTING_SOLVE_FAILED: {
     category: 'ALERT',
     severity: 'WARNING',
@@ -2354,13 +2366,15 @@ const notificationTypeDefinitions = {
         ? reason
         : `${reason} - chỉnh tổ hợp/thông số ở "Tối ưu cắt sắt" rồi tính lại.`;
     },
-    link: () => ({ module: 'production', page: 'toi-uu-cat-sat' }),
-    recipients: (p: CuttingSolveNotificationParams) => ({ userIds: [p.requestedById] }),
+    link: cuttingSolverLink,
+    recipients: (p: CuttingSolveNotificationParams) => ({
+      userIds: [p.requestedById, ...(p.alsoNotifyIds ?? [])],
+    }),
     notifyActor: true,
   } satisfies NotificationTypeDef<CuttingSolveNotificationParams>,
 
-  /** Nháp chưa tạo lệnh tự huỷ vì Sales huỷ dòng / đổi số bộ (Tính cắt nháp đợt 5) hoặc KHSX đổi xưởng của SKU (gói 1) - báo đích
-   *  danh người bấm Tính để tính lại nếu cần. */
+  /** Nháp chưa tạo lệnh tự huỷ vì Sales huỷ dòng / đổi số bộ (Tính cắt nháp đợt 5) - báo đích danh người tính phương án gốc
+   *  (QLSX; 23/12/2026) để tính lại nếu cần. */
   CUTTING_DRAFT_CANCELLED: {
     category: 'ALERT',
     severity: 'WARNING',
@@ -2368,20 +2382,22 @@ const notificationTypeDefinitions = {
     title: (p: CuttingSolveNotificationParams) => `Nháp tính cắt đã huỷ: ${p.label}`,
     message: (p: CuttingSolveNotificationParams) =>
       `${p.reason ?? 'Đơn hàng vừa đổi'} - nháp này không dùng được nữa nên đã tự huỷ. Vào "Tối ưu cắt sắt" tính lại nếu còn cần.`,
-    link: () => ({ module: 'production', page: 'toi-uu-cat-sat' }),
+    link: cuttingSolverLink,
     recipients: (p: CuttingSolveNotificationParams) => ({ userIds: [p.requestedById] }),
     notifyActor: true,
   } satisfies NotificationTypeDef<CuttingSolveNotificationParams>,
 
-  /** Gói 1 (Quản lý 08/12/2026, câu 2a): KHSX "Trả lại" phương án QLSX tính kèm lý do - báo QLSX đã tính để tính lại. */
+  /** Gói 1 (Quản lý 08/12/2026, câu 2a): KHSX "Trả lại" phương án QLSX tính kèm lý do - báo QLSX đã tính phương án gốc (kể cả khi
+   *  phương án là lượt tính lại theo xưởng của KHSX; 23/12/2026) để tính lại.
+   *  22/12/2026: Admin làm thay cũng trả lại được - tiêu đề không ghi vai người trả. */
   CUTTING_DRAFT_RETURNED: {
     category: 'ACTION_REQUIRED',
     severity: 'WARNING',
     entityType: 'CUTTING_PROPOSAL',
-    title: (p: CuttingSolveNotificationParams) => `KHSX trả lại phương án cắt: ${p.label}`,
+    title: (p: CuttingSolveNotificationParams) => `Phương án cắt bị trả lại: ${p.label}`,
     message: (p: CuttingSolveNotificationParams) =>
       `Lý do: ${p.reason ?? '(không ghi)'}. Vào "Tối ưu cắt sắt" tính lại cho các SKU này.`,
-    link: () => ({ module: 'production', page: 'toi-uu-cat-sat' }),
+    link: cuttingSolverLink,
     recipients: (p: CuttingSolveNotificationParams) => ({ userIds: [p.requestedById] }),
   } satisfies NotificationTypeDef<CuttingSolveNotificationParams>,
 

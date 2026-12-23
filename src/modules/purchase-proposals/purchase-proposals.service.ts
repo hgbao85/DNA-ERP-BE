@@ -23,6 +23,12 @@ import { Paginated } from '../../common/dto/paginated-response.dto';
 import { AppClsStore } from '../../common/interfaces/cls-store.interface';
 import { BUSINESS_ROLES, DEFAULT_ROLES } from '../../common/constants/roles.constant';
 import { MATERIAL_GROUP_SYSTEM_KEYS } from '../../common/constants/material-group-system-keys.constant';
+import { CountableUnitsService } from '../../common/countable-units/countable-units.service';
+import {
+  DEFAULT_COUNTABLE_UNITS,
+  isSteelBarMaterial,
+  materialRoundsUp,
+} from '../../common/utils/countable-unit.util';
 import { lockBusinessKey } from '../../common/utils/advisory-lock.util';
 import {
   PurchaseDeadlineItem,
@@ -252,7 +258,14 @@ export class PurchaseProposalsService {
     private readonly realtime: RealtimeService,
     // Phú Tài (14/12/2026): nhắc chuyển sắt lệnh xưởng gia công ngoài sau khi hàng về. Optional để test cũ khỏi khai báo.
     @Optional() private readonly workshopMove?: WorkshopMoveService,
+    // Danh sách đơn vị đếm (22/12/2026). @Optional để test cũ khỏi khai báo (dùng danh sách mặc định); module là @Global nên app thật luôn có.
+    @Optional() private readonly countableUnits?: CountableUnitsService,
   ) {}
+
+  /** Lấy 1 lần mỗi request, NGOÀI transaction, rồi truyền xuống toItemResponseDto (hàm đồng bộ). */
+  private async countableList(): Promise<readonly string[]> {
+    return this.countableUnits ? await this.countableUnits.list() : DEFAULT_COUNTABLE_UNITS;
+  }
 
   /** Phát realtime SAU KHI transaction đã commit (xem RealtimeService). */
   private publishProposalChanged(
@@ -469,14 +482,15 @@ export class PurchaseProposalsService {
       where,
       sortOrderBy(query, ['id', 'createdAt'], { createdAt: query.sortOrder }),
     );
-    const dtos = result.data.map((p) => this.toDetailResponseDto(p));
+    const countableList = await this.countableList();
+    const dtos = result.data.map((p) => this.toDetailResponseDto(p, countableList));
     await this.attachLenhCodes(result.data, dtos);
     return { data: dtos, meta: result.meta };
   }
 
   async findOne(id: string): Promise<PurchaseProposalResponseDto> {
     const row = await this.findDetailOrThrow(id);
-    const dto = this.toDetailResponseDto(row);
+    const dto = this.toDetailResponseDto(row, await this.countableList());
     await this.attachLenhCodes([row], [dto]);
     return dto;
   }
@@ -748,7 +762,7 @@ export class PurchaseProposalsService {
       await this.cloudinaryService.deleteByUrl(oldUrl, 'image');
     }
 
-    return this.toItemResponseDto(updated);
+    return this.toItemResponseDto(updated, null, await this.countableList());
   }
 
   /** File phiếu ký còn được đơn đặt hàng, dòng mua hay phiếu nhập nào dùng không (xem updateApprovalFile). */
@@ -852,7 +866,7 @@ export class PurchaseProposalsService {
       actorId: actorUserId,
     });
 
-    return this.toItemResponseDto(updated);
+    return this.toItemResponseDto(updated, null, await this.countableList());
   }
 
   /**
@@ -1227,8 +1241,9 @@ export class PurchaseProposalsService {
   itemResponse(
     saved: PurchaseProposalItemRow,
     deadline: Date | null,
+    countableList: readonly string[] = DEFAULT_COUNTABLE_UNITS,
   ): PurchaseProposalItemResponseDto {
-    return this.toItemResponseDto(saved, deadline);
+    return this.toItemResponseDto(saved, deadline, countableList);
   }
 
   /** Boss/Admin điều phối chung - bỏ qua mọi ràng buộc theo `Material.buyerId` (cả cấp đề xuất lẫn
@@ -1398,11 +1413,16 @@ export class PurchaseProposalsService {
     });
   }
 
-  private toDetailResponseDto(row: PurchaseProposalDetail): PurchaseProposalResponseDto {
+  private toDetailResponseDto(
+    row: PurchaseProposalDetail,
+    countableList: readonly string[],
+  ): PurchaseProposalResponseDto {
     const dto = this.toResponseDto(row);
     const scope = this.deadlineScope(row);
     const lines = row.items.map((item) => this.itemDeadlineOf(item, scope));
-    dto.items = row.items.map((item, i) => this.toItemResponseDto(item, lines[i].deadline));
+    dto.items = row.items.map((item, i) =>
+      this.toItemResponseDto(item, lines[i].deadline, countableList),
+    );
     // Hạn cấp đề xuất = dòng gấp nhất, bỏ dòng chỉ thuộc SKU đã Kết thúc (dây/nệm riêng của nó - test thật vòng 3: kéo hạn đầu
     // đề xuất và đầu "Nhập kho" về hạn cũ của SKU đã xong). Đề xuất tự tính theo PI trước đây luôn "chưa có hạn" (phần D của
     // mục 32.5); đề xuất sắt giữ nguyên giá trị cũ (cùng chuỗi frameDeadlineOf).
@@ -1469,7 +1489,8 @@ export class PurchaseProposalsService {
 
   private toItemResponseDto(
     item: PurchaseProposalItemRow,
-    deadline: Date | null = null,
+    deadline: Date | null,
+    countableList: readonly string[],
   ): PurchaseProposalItemResponseDto {
     return new PurchaseProposalItemResponseDto({
       id: item.id.toString(),
@@ -1486,6 +1507,20 @@ export class PurchaseProposalsService {
         null,
       // Đợt 5d: nhận sắt bắt buộc thêm ảnh phiếu cân xe (bản v8 4.6).
       isSteel: item.material.materialGroup?.systemKey === MATERIAL_GROUP_SYSTEM_KEYS.STEEL_BAR,
+      // Hàng đếm (22/12/2026): nhận hàng bắt số nguyên (hoặc quy đổi). Sắt cây (nhóm sắt / có chiều dài cây) luôn false.
+      countable: materialRoundsUp(
+        {
+          unit: item.material.unit,
+          purchaseRoundUp: item.material.purchaseRoundUp,
+          stockLengthMm: item.stockLengthMm,
+          isSteelBar: isSteelBarMaterial({
+            stockLengthMm: item.stockLengthMm,
+            groupSystemKey: item.material.materialGroup?.systemKey,
+            steelSubGroup: item.material.steelSubGroup,
+          }),
+        },
+        countableList,
+      ),
       sharedPool: item.sharedPool,
       // Kho nhận hàng THẬT của riêng dòng này - ưu tiên item.receiveWarehouseCode (vật tư đóng
       // gói, ghi đè về kho thành phẩm QLSX đã chọn, 2026-09-04), rơi về Material.warehouseId nếu

@@ -5,6 +5,7 @@ import {
   Inject,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import { BUSINESS_ROLES, DEFAULT_ROLES } from '../../common/constants/roles.constant';
 import { NO_ASSIGNED_WAREHOUSE_MESSAGE } from '../../common/guards/warehouse-scope.guard';
@@ -18,6 +19,12 @@ import { Paginated } from '../../common/dto/paginated-response.dto';
 import { PaginationQueryDto } from '../../common/dto/pagination-query.dto';
 import { MATERIAL_CODE_FALLBACK_PREFIX } from '../../common/constants/material-group-code-prefix.constant';
 import { MATERIAL_GROUP_SYSTEM_KEYS } from '../../common/constants/material-group-system-keys.constant';
+import { CountableUnitsService } from '../../common/countable-units/countable-units.service';
+import {
+  DEFAULT_COUNTABLE_UNITS,
+  isSteelBarMaterial,
+  materialRoundsUp,
+} from '../../common/utils/countable-unit.util';
 import { parseBigIntId } from '../../common/utils/parse-bigint-id.util';
 import { paginate } from '../../common/utils/paginate.util';
 import { sortOrderBy } from '../../common/utils/sort-order-by.util';
@@ -60,7 +67,13 @@ export class MaterialsService {
     @Inject(PRISMA_SERVICE) private readonly prisma: PrismaServiceType,
     private readonly cloudinaryService: CloudinaryService,
     private readonly stockLedgerService: StockLedgerService,
+    // Danh sách đơn vị đếm (22/12/2026). @Optional để test dựng service không có vẫn chạy; module là @Global nên app thật luôn có.
+    @Optional() private readonly countableUnits?: CountableUnitsService,
   ) {}
+
+  private async countableList(): Promise<readonly string[]> {
+    return this.countableUnits ? await this.countableUnits.list() : DEFAULT_COUNTABLE_UNITS;
+  }
 
   async create(
     dto: CreateMaterialDto,
@@ -156,7 +169,7 @@ export class MaterialsService {
       throw e;
     }
 
-    return this.toResponseDto(material);
+    return this.toResponseDto(material, await this.countableList());
   }
 
   /**
@@ -331,11 +344,15 @@ export class MaterialsService {
       sortOrderBy(query, ['id', 'code', 'name', 'createdAt', 'updatedAt'], { id: query.sortOrder }),
     );
 
-    return { data: result.data.map((m) => this.toResponseDto(m)), meta: result.meta };
+    const countableList = await this.countableList();
+    return {
+      data: result.data.map((m) => this.toResponseDto(m, countableList)),
+      meta: result.meta,
+    };
   }
 
   async findOne(id: string): Promise<MaterialResponseDto> {
-    return this.toResponseDto(await this.findOneOrThrow(id));
+    return this.toResponseDto(await this.findOneOrThrow(id), await this.countableList());
   }
 
   async update(id: string, dto: UpdateMaterialDto): Promise<MaterialResponseDto> {
@@ -414,7 +431,7 @@ export class MaterialsService {
       await this.cloudinaryService.deleteByUrl(previous.imageUrl);
     }
 
-    return this.toResponseDto(material);
+    return this.toResponseDto(material, await this.countableList());
   }
 
   /**
@@ -688,7 +705,10 @@ export class MaterialsService {
     return material;
   }
 
-  private toResponseDto(material: MaterialWithRelations): MaterialResponseDto {
+  private toResponseDto(
+    material: MaterialWithRelations,
+    countableList: readonly string[],
+  ): MaterialResponseDto {
     return new MaterialResponseDto({
       id: material.id.toString(),
       code: material.code,
@@ -708,6 +728,18 @@ export class MaterialsService {
       maxCuttingWastePercentage: null,
       purchaseWastePercentage: material.purchaseWastePercentage?.toNumber() ?? null,
       purchaseRoundUp: material.purchaseRoundUp ?? null,
+      // Hàng đếm (22/12/2026): FE nhập / hiện số nguyên. Sắt cây luôn false.
+      countable: materialRoundsUp(
+        {
+          unit: material.unit,
+          purchaseRoundUp: material.purchaseRoundUp,
+          isSteelBar: isSteelBarMaterial({
+            groupSystemKey: material.materialGroup?.systemKey,
+            steelSubGroup: material.steelSubGroup,
+          }),
+        },
+        countableList,
+      ),
       imageUrl: material.imageUrl ?? null,
       isActive: material.isActive,
       createdAt: material.createdAt,

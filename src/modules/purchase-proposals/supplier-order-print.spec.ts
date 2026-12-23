@@ -69,8 +69,26 @@ describe('buildPrintRows (bản v8 mục 7.8, 3 cột số theo anh chốt 23/11
       stock: 0,
       normQty: 20,
       proposedQty: 20.3,
-      note: 'Hao hụt 1.5%: +0.3',
+      note: 'Hao hụt 1,5%: +0,3',
     });
+  });
+
+  it('T3 22/12: ghi chú và cột lệnh viết số kiểu Việt (dấu phẩy), ô số lượng vẫn là số', () => {
+    const rows = buildPrintRows([
+      item({
+        orderCode: 'MAU-001',
+        requiredQty: 40,
+        buyQty: 40.66,
+        purchaseQty: 40.6,
+        wastePct: 1.5,
+        roundUpQty: 0.34,
+      }),
+      item({ orderCode: 'E2E-171223', requiredQty: 4.4, buyQty: 4.4, purchaseQty: 4.4 }),
+    ]);
+    expect(rows[0].orders).toBe('MAU-001: 40,6; E2E-171223: 4,4');
+    expect(rows[0].note).toMatch(/^Hao hụt 1,5%: \+0,\d+; Làm tròn lên \+0,34$/);
+    expect(typeof rows[0].proposedQty).toBe('number');
+    expect(typeof rows[0].normQty).toBe('number');
   });
 
   it('2 dòng CÙNG lệnh (dòng đã ký + dòng phần thêm) không cộng trùng định mức', () => {

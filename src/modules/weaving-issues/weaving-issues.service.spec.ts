@@ -1019,6 +1019,7 @@ describe('WeavingIssuesService', () => {
           qtyPerPiece: 3,
           issuedQty: 0,
           onHandQty: 0,
+          countable: false, // 'm' không thuộc danh sách đơn vị đếm
         },
       ]);
       expect(result[0].nail).toEqual([
@@ -1031,6 +1032,7 @@ describe('WeavingIssuesService', () => {
           qtyPerPiece: 4,
           issuedQty: 0,
           onHandQty: 0,
+          countable: true,
         },
       ]);
     });
@@ -1080,6 +1082,7 @@ describe('WeavingIssuesService', () => {
           qtyPerPiece: 8,
           issuedQty: 0,
           onHandQty: 0,
+          countable: true,
         },
       ]);
     });

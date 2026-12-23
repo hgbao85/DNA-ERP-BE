@@ -11,6 +11,7 @@ import {
 } from '../../src/generated/prisma/client';
 import { NotificationsService } from '../../src/modules/notifications/notifications.service';
 import { SegmentStockService } from '../../src/modules/segment-stock/segment-stock.service';
+import { CountableUnitsService } from '../../src/common/countable-units/countable-units.service';
 import { StockLedgerService } from '../../src/modules/stock/stock-ledger.service';
 import { StockQuantService } from '../../src/modules/stock/stock-quant.service';
 import { StockReservationsService } from '../../src/modules/stock/stock-reservations.service';
@@ -83,6 +84,7 @@ describe('StockQuantService.findAll - khả dụng theo ô chiều dài (integra
       ],
       providers: [
         StockLedgerService,
+        CountableUnitsService,
         StockReservationsService,
         StockQuantService,
         { provide: NotificationsService, useValue: { emit: jest.fn(), resolve: jest.fn() } },

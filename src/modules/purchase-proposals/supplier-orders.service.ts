@@ -4,6 +4,7 @@ import {
   ForbiddenException,
   Inject,
   Injectable,
+  Optional,
   NotFoundException,
 } from '@nestjs/common';
 import { ClsService } from 'nestjs-cls';
@@ -31,6 +32,13 @@ import { supplierOrderCode, vnYear } from './supplier-order-code.util';
 import { recomputeProposalStatus } from './purchase-proposal-status.util';
 import { loadLenhDisplayCodes } from '../../common/utils/lenh-code.util';
 import { buildPrintRows, PrintItemInput, renderPrintWorkbook } from './supplier-order-print';
+import { CountableUnitsService } from '../../common/countable-units/countable-units.service';
+import {
+  DEFAULT_COUNTABLE_UNITS,
+  isSteelBarMaterial,
+  materialRoundsUp,
+} from '../../common/utils/countable-unit.util';
+import { groupKeyOf, planOrderRounding, RoundingLine } from './supplier-order-rounding.util';
 import {
   CreateSupplierOrderDto,
   ListSupplierOrdersQueryDto,
@@ -46,7 +54,7 @@ const ORDER_INCLUDE = {
   createdBy: { select: { firstName: true, lastName: true } },
   items: {
     include: {
-      material: true,
+      material: { include: { materialGroup: { select: { systemKey: true } } } },
       proposal: { select: { productionInvoiceId: true } },
     },
     orderBy: { id: 'asc' },
@@ -75,7 +83,13 @@ export class SupplierOrdersService {
     private readonly purchaseProposalsService: PurchaseProposalsService,
     private readonly cls: ClsService<AppClsStore>,
     private readonly realtime: RealtimeService,
+    // @Optional để test tự dựng provider khỏi khai báo; module là @Global nên app thật luôn có.
+    @Optional() private readonly countableUnits?: CountableUnitsService,
   ) {}
+
+  private async countableList(): Promise<readonly string[]> {
+    return this.countableUnits ? await this.countableUnits.list() : DEFAULT_COUNTABLE_UNITS;
+  }
 
   async findAll(
     query: ListSupplierOrdersQueryDto,
@@ -93,7 +107,9 @@ export class SupplierOrdersService {
       take: 200,
     });
     const codes = await this.lenhCodesOf(rows);
-    return rows.map((r) => this.toDto(r, codes));
+    const units = await this.countableList();
+    const audited = await this.roundedAuditsOf(rows);
+    return rows.map((r) => this.toDto(r, codes, units, audited));
   }
 
   /**
@@ -107,7 +123,12 @@ export class SupplierOrdersService {
   ): Promise<SupplierOrderResponseDto> {
     const order = await this.findOrThrow(id);
     if (actor) this.assertOwner(order, actor.userId, actor.roles);
-    return this.toDto(order, await this.lenhCodesOf([order]));
+    return this.toDto(
+      order,
+      await this.lenhCodesOf([order]),
+      await this.countableList(),
+      await this.roundedAuditsOf([order]),
+    );
   }
 
   async create(
@@ -184,7 +205,7 @@ export class SupplierOrdersService {
       itemIds: dto.itemIds,
     });
     this.publish(proposalIds, actorUserId);
-    return this.toDto(result, await this.lenhCodesOf([result]));
+    return this.toDto(result, await this.lenhCodesOf([result]), await this.countableList());
   }
 
   /**
@@ -326,7 +347,10 @@ export class SupplierOrdersService {
         ),
       );
     }
-    await this.prisma.$transaction(async (tx) => {
+    // 22/12/2026: danh sách đơn vị đếm đọc NGOÀI transaction (1 lần), truyền mảng vào trong.
+    const units = await this.countableList();
+    const unsignedIds = new Set([...byProposal.values()].flat().map((x) => x.toString()));
+    const roundings = await this.prisma.$transaction(async (tx) => {
       await this.lockDraft(tx, order.id);
       for (const p of prepared) {
         await this.purchaseProposalsService.applyBossApproveTx(
@@ -337,6 +361,7 @@ export class SupplierOrdersService {
           order.id,
         );
       }
+      const applied = await this.applyRoundingTx(tx, order.id, unsignedIds, units);
       const { count } = await tx.supplierOrder.updateMany({
         where: { id: order.id, status: SupplierOrderStatus.DRAFT },
         data: {
@@ -349,6 +374,18 @@ export class SupplierOrdersService {
       if (count !== 1) {
         throw new ConflictException('Đơn vừa bị thao tác khác đổi trạng thái - tải lại trang');
       }
+      // Ghi audit làm tròn TRONG transaction (22/12/2026, QA): revise() đọc audit này để trả phần chênh về - ghi sau commit thì
+      // một lần Thay phiếu chen vào giữa sẽ không thấy và làm tròn chồng.
+      if (applied.length > 0) {
+        await writeAuditLog(tx as unknown as Pick<PrismaClient, 'auditLog'>, this.cls, {
+          action: AuditAction.UPDATE,
+          tableName: 'SupplierOrder',
+          recordId: order.id.toString(),
+          oldValue: null,
+          newValue: { event: 'supplier-order-rounded', items: applied },
+        });
+      }
+      return applied;
     }, APPROVE_TX_OPTIONS);
     for (const p of prepared) {
       await this.purchaseProposalsService.finishBossApprove(p, actorUserId, approvalFileUrl);
@@ -356,8 +393,160 @@ export class SupplierOrdersService {
     await this.audit(AuditAction.UPDATE, order, null, {
       event: 'supplier-order-approved',
       approvalFileUrl,
+      ...(roundings.length > 0 ? { roundings } : {}),
     });
     return this.findOne(id);
+  }
+
+  /**
+   * Làm tròn lên theo nhóm vật tư khi Giám đốc duyệt đơn (22/12/2026): ghi phần chênh vào orderQty của dòng mang chênh
+   * (dòng chưa ký có id lớn nhất trong nhóm). Chạy SAU applyBossApproveTx, TRƯỚC khi đổi đơn sang APPROVED, cùng transaction;
+   * không lấy thêm khoá (đã giữ khoá đơn + khoá các đề xuất). Đọc lại dòng trong tx, không dùng order.items đọc trước khoá.
+   */
+  private async applyRoundingTx(
+    tx: PrismaTx,
+    orderId: bigint,
+    unsignedIds: Set<string>,
+    units: readonly string[],
+  ): Promise<
+    { itemId: string; materialCode: string; delta: number; before: number; after: number }[]
+  > {
+    const rows = await tx.purchaseProposalItem.findMany({
+      where: { supplierOrderId: orderId },
+      select: {
+        id: true,
+        buyQty: true,
+        orderQty: true,
+        spec: true,
+        stockLengthMm: true,
+        material: {
+          select: {
+            code: true,
+            spec: true,
+            unit: true,
+            purchaseRoundUp: true,
+            steelSubGroup: true,
+            materialGroup: { select: { systemKey: true } },
+          },
+        },
+      },
+    });
+    const effective = new Map<bigint, number>();
+    const lines: RoundingLine[] = rows.map((r) => {
+      const qty = effectiveOrderQty(r.buyQty.toNumber(), r.orderQty?.toNumber());
+      effective.set(r.id, qty);
+      return {
+        itemId: r.id,
+        groupKey: groupKeyOf(r),
+        qty,
+        unsigned: unsignedIds.has(r.id.toString()),
+        roundUp: materialRoundsUp(
+          {
+            unit: r.material.unit,
+            purchaseRoundUp: r.material.purchaseRoundUp,
+            stockLengthMm: r.stockLengthMm,
+            isSteelBar: isSteelBarMaterial({
+              groupSystemKey: r.material.materialGroup?.systemKey,
+              steelSubGroup: r.material.steelSubGroup,
+            }),
+          },
+          units,
+        ),
+      };
+    });
+    const applied: {
+      itemId: string;
+      materialCode: string;
+      delta: number;
+      before: number;
+      after: number;
+    }[] = [];
+    for (const plan of planOrderRounding(lines)) {
+      const before = effective.get(plan.carrierItemId) ?? 0;
+      const after = round4(before + plan.delta);
+      await tx.purchaseProposalItem.update({
+        where: { id: plan.carrierItemId },
+        data: { orderQty: after },
+      });
+      const row = rows.find((r) => r.id === plan.carrierItemId);
+      applied.push({
+        itemId: plan.carrierItemId.toString(),
+        materialCode: row?.material.code ?? '',
+        delta: plan.delta,
+        before,
+        after,
+      });
+    }
+    return applied;
+  }
+
+  /**
+   * Thay phiếu (22/12/2026): trả phần chênh làm tròn của lần duyệt trước về như cũ để lần duyệt sau không làm tròn chồng. Đọc
+   * audit `supplier-order-rounded` gần nhất của đơn; dòng mở lại có orderQty hiện tại = `after` (so theo round4) thì trả về `before`
+   * (before = buyQty thì ghi null). orderQty người mua đã sửa tay (khác `after`) giữ nguyên. Chạy trong transaction của revise,
+   * không lấy thêm khoá. Lưu ý: audit làm tròn ghi SAU commit của approve - revise chen vào đúng khoảnh khắc đó thì chưa thấy audit
+   * (bỏ qua, không lỗi).
+   */
+  private async undoRoundingTx(
+    tx: PrismaTx,
+    order: OrderRow,
+    reopenedIds: bigint[],
+  ): Promise<void> {
+    if (reopenedIds.length === 0) return;
+    const latest = await tx.auditLog.findFirst({
+      where: {
+        tableName: 'SupplierOrder',
+        recordId: order.id.toString(),
+        action: AuditAction.UPDATE,
+        newValue: { path: ['event'], equals: 'supplier-order-rounded' },
+      },
+      orderBy: { createdAt: 'desc' },
+      select: { newValue: true },
+    });
+    const items = (
+      latest?.newValue as { items?: { itemId: string; before: number; after: number }[] }
+    )?.items;
+    if (!Array.isArray(items)) return;
+    const reopened = new Set(reopenedIds.map((x) => x.toString()));
+    for (const a of items) {
+      if (!reopened.has(a.itemId)) continue;
+      const row = order.items.find((it) => it.id.toString() === a.itemId);
+      const current = row?.orderQty?.toNumber();
+      if (!row || current === undefined || round4(current) !== round4(a.after)) continue;
+      await tx.purchaseProposalItem.updateMany({
+        where: { id: row.id, orderQty: row.orderQty },
+        data: { orderQty: round4(a.before) === round4(row.buyQty.toNumber()) ? null : a.before },
+      });
+    }
+  }
+
+  /**
+   * Phần chênh làm tròn hiện trên đơn NHÁP (chưa ghi DB): dòng mang chênh -> phần chênh. Đơn đã duyệt / huỷ: rỗng
+   * (phần chênh đã nằm trong orderQty, đơn ký trước 22/12 giữ nguyên số lẻ).
+   */
+  private roundingDeltasOf(order: OrderRow, units: readonly string[]): Map<bigint, number> {
+    const deltas = new Map<bigint, number>();
+    if (order.status !== SupplierOrderStatus.DRAFT) return deltas;
+    const lines: RoundingLine[] = order.items.map((it) => ({
+      itemId: it.id,
+      groupKey: groupKeyOf(it),
+      qty: effectiveOrderQty(it.buyQty.toNumber(), it.orderQty?.toNumber()),
+      unsigned: PENDING_APPROVAL_STATUSES.includes(it.status),
+      roundUp: materialRoundsUp(
+        {
+          unit: it.material.unit,
+          purchaseRoundUp: it.material.purchaseRoundUp,
+          stockLengthMm: it.stockLengthMm,
+          isSteelBar: isSteelBarMaterial({
+            groupSystemKey: it.material.materialGroup?.systemKey,
+            steelSubGroup: it.material.steelSubGroup,
+          }),
+        },
+        units,
+      ),
+    }));
+    for (const plan of planOrderRounding(lines)) deltas.set(plan.carrierItemId, plan.delta);
+    return deltas;
   }
 
   /**
@@ -431,6 +620,11 @@ export class SupplierOrdersService {
           approvalFileUrl: null,
         },
       });
+      await this.undoRoundingTx(
+        tx,
+        order,
+        stillOpen.map((it) => it.id),
+      );
       for (const pid of proposalIds) {
         await recomputeProposalStatus(tx, pid);
       }
@@ -602,6 +796,7 @@ export class SupplierOrdersService {
       throw new ConflictException('Đơn đã huỷ - không in phiếu');
     }
     const codes = await this.lenhCodesOf([order]);
+    const deltas = this.roundingDeltasOf(order, await this.countableList());
     const inputs: PrintItemInput[] = order.items.map((it) => ({
       materialCode: it.material.code,
       materialName: it.material.name,
@@ -610,7 +805,10 @@ export class SupplierOrdersService {
       unit: it.stockLengthMm != null ? 'cây' : it.material.unit,
       orderCode: this.lenhCodeOf(it, codes) ?? '—',
       buyQty: it.buyQty.toNumber(),
-      purchaseQty: effectiveOrderQty(it.buyQty.toNumber(), it.orderQty?.toNumber()),
+      purchaseQty: round4(
+        effectiveOrderQty(it.buyQty.toNumber(), it.orderQty?.toNumber()) + (deltas.get(it.id) ?? 0),
+      ),
+      roundUpQty: deltas.get(it.id) ?? 0,
       // 23/11/2026: tồn LÚC TÍNH (không đọc tồn lúc in - lúc in đã gồm hàng mua về cho chính dòng này), định mức lúc tính,
       // % hao hụt đã áp (dòng cũ chưa lưu thì lấy % hiện tại của vật tư). Xem buildPrintRows.
       actualStock: it.actualStock.toNumber(),
@@ -850,7 +1048,67 @@ export class SupplierOrdersService {
     return piId != null ? (codes.get(piId.toString()) ?? null) : null;
   }
 
-  private toDto(order: OrderRow, codes: Map<string, string>): SupplierOrderResponseDto {
+  /**
+   * Phần chênh làm tròn ĐÃ ghi của các đơn đã duyệt / huỷ (T2 22/12): audit `supplier-order-rounded` bản mới nhất mỗi đơn,
+   * 1 truy vấn cho cả danh sách. Kết quả: recordId -> (itemId -> { delta, after }).
+   */
+  private async roundedAuditsOf(
+    orders: OrderRow[],
+  ): Promise<Map<string, Map<string, { delta: number; after: number }>>> {
+    const result = new Map<string, Map<string, { delta: number; after: number }>>();
+    const ids = orders
+      .filter((o) => o.status !== SupplierOrderStatus.DRAFT)
+      .map((o) => o.id.toString());
+    if (ids.length === 0) return result;
+    const logs = await this.prisma.auditLog.findMany({
+      where: {
+        tableName: 'SupplierOrder',
+        recordId: { in: ids },
+        action: AuditAction.UPDATE,
+        newValue: { path: ['event'], equals: 'supplier-order-rounded' },
+      },
+      orderBy: { createdAt: 'desc' },
+      select: { recordId: true, newValue: true },
+    });
+    for (const log of logs) {
+      if (result.has(log.recordId)) continue; // bản mới nhất của đơn đã lấy
+      const items = (
+        log.newValue as { items?: { itemId: string; delta: number; after: number }[] } | null
+      )?.items;
+      const perItem = new Map<string, { delta: number; after: number }>();
+      if (Array.isArray(items)) {
+        for (const a of items) perItem.set(String(a.itemId), { delta: a.delta, after: a.after });
+      }
+      result.set(log.recordId, perItem);
+    }
+    return result;
+  }
+
+  private toDto(
+    order: OrderRow,
+    codes: Map<string, string>,
+    units: readonly string[],
+    audited?: Map<string, Map<string, { delta: number; after: number }>>,
+  ): SupplierOrderResponseDto {
+    const deltas = this.roundingDeltasOf(order, units);
+    // Đơn đã duyệt / huỷ: phần chênh đã nằm trong orderQty; chỉ báo lại khi orderQty còn đúng `after` của audit.
+    const auditedItems = audited?.get(order.id.toString());
+    const roundUpOf = (it: OrderRow['items'][number]): number => {
+      if (order.status === SupplierOrderStatus.DRAFT) return deltas.get(it.id) ?? 0;
+      const a = auditedItems?.get(it.id.toString());
+      const current = it.orderQty?.toNumber();
+      if (!a || current === undefined || round4(current) !== round4(a.after)) return 0;
+      return a.delta;
+    };
+    const purchaseQtyOf = (it: OrderRow['items'][number]) =>
+      round4(
+        effectiveOrderQty(it.buyQty.toNumber(), it.orderQty?.toNumber()) + (deltas.get(it.id) ?? 0),
+      );
+    const groupTotals = new Map<string, number>();
+    for (const it of order.items) {
+      const key = groupKeyOf(it);
+      groupTotals.set(key, round4((groupTotals.get(key) ?? 0) + purchaseQtyOf(it)));
+    }
     return new SupplierOrderResponseDto({
       id: order.id.toString(),
       code: supplierOrderCode(order.seq, order.year),
@@ -878,9 +1136,14 @@ export class SupplierOrdersService {
             materialName: it.material.name,
             unit: it.stockLengthMm != null ? 'cây' : it.material.unit,
             buyQty: it.buyQty.toNumber(),
-            purchaseQty: effectiveOrderQty(it.buyQty.toNumber(), it.orderQty?.toNumber()),
+            purchaseQty: purchaseQtyOf(it),
             status: it.status,
             receivedQty: it.receivedQty.toNumber(),
+            spec: it.spec ?? it.material.spec ?? null,
+            stockLengthMm: it.stockLengthMm,
+            roundUpQty: roundUpOf(it),
+            groupKey: groupKeyOf(it),
+            groupPurchaseQty: groupTotals.get(groupKeyOf(it)) ?? 0,
             orderCode: this.lenhCodeOf(it, codes),
             shortClosedQty: it.shortClosedQty?.toNumber() ?? null,
             shortCloseReason: it.shortCloseReason,

@@ -2,28 +2,34 @@ import type {
   DeadlineFieldKey,
   DeadlineValues,
 } from '../../modules/production-invoices/deadline-changes/deadline-changes.types';
+import {
+  FINISHED_MATERIAL_DEADLINE_LABEL,
+  MATERIAL_DEADLINE_LABEL,
+  PROD_ITEM_STAGE_LABEL as STAGE_LABEL,
+} from '../constants/prod-item-stage-label.constant';
 
 /**
  * Phần A – Đợt 9 (YC2): cảnh báo THỨ TỰ MỐC của 1 dòng SKU - cùng thứ tự với phép kiểm `MILESTONE_ORDER` ở data-health.checks.ts
  * (Mua VT khung & đan → Bắt đầu Phôi → Phôi → Hàn → Sơn → Khung → Nhập đan → Chuyền kiểm → Bắt đầu đóng gói → Đóng gói → Hạn giao;
  * "Mua VT còn lại" phải trước Bắt đầu đóng gói). Hàm THUẦN, mốc null thì bỏ qua (so với mốc có trước đó gần nhất).
+ * Nhãn lấy từ bảng chung `PROD_ITEM_STAGE_LABEL` (22/12/2026).
  */
 const CHAIN: { key: DeadlineFieldKey | 'deliveryDeadline'; label: string }[] = [
-  { key: 'materialDeadline', label: 'Mua VT khung & đan' },
-  { key: 'stage.PHOI_START', label: 'Bắt đầu Phôi' },
-  { key: 'stage.FRAME_PHOI', label: 'Phôi' },
-  { key: 'stage.FRAME_HAN', label: 'Hàn' },
+  { key: 'materialDeadline', label: MATERIAL_DEADLINE_LABEL },
+  { key: 'stage.PHOI_START', label: STAGE_LABEL.PHOI_START },
+  { key: 'stage.FRAME_PHOI', label: STAGE_LABEL.FRAME_PHOI },
+  { key: 'stage.FRAME_HAN', label: STAGE_LABEL.FRAME_HAN },
   // Phú Tài (14/12/2026): khung về trước khi Sơn. SKU không làm ở Phú Tài để trống.
-  { key: 'stage.OUTSOURCE_FRAME', label: 'Phú Tài giao khung' },
-  { key: 'stage.FRAME_SON', label: 'Sơn' },
-  { key: 'stage.FRAME', label: 'Khung' },
-  { key: 'stage.WEAVING', label: 'Nhập đan' },
+  { key: 'stage.OUTSOURCE_FRAME', label: STAGE_LABEL.OUTSOURCE_FRAME },
+  { key: 'stage.FRAME_SON', label: STAGE_LABEL.FRAME_SON },
+  { key: 'stage.FRAME', label: STAGE_LABEL.FRAME },
+  { key: 'stage.WEAVING', label: STAGE_LABEL.WEAVING },
   // Hàng gỗ/sofa (11/12/2026): lắp xong mới sang chuyền kiểm. SKU sắt để trống 2 mốc này.
-  { key: 'stage.ASSEMBLY_START', label: 'Bắt đầu lắp ráp' },
-  { key: 'stage.ASSEMBLY_DONE', label: 'Lắp xong' },
-  { key: 'stage.TRANSFER_CHECK', label: 'Chuyền kiểm' },
-  { key: 'stage.PACKAGING_START', label: 'Bắt đầu đóng gói' },
-  { key: 'stage.PACKAGING', label: 'Đóng gói' },
+  { key: 'stage.ASSEMBLY_START', label: STAGE_LABEL.ASSEMBLY_START },
+  { key: 'stage.ASSEMBLY_DONE', label: STAGE_LABEL.ASSEMBLY_DONE },
+  { key: 'stage.TRANSFER_CHECK', label: STAGE_LABEL.TRANSFER_CHECK },
+  { key: 'stage.PACKAGING_START', label: STAGE_LABEL.PACKAGING_START },
+  { key: 'stage.PACKAGING', label: STAGE_LABEL.PACKAGING },
   { key: 'deliveryDeadline', label: 'Hạn giao' },
 ];
 
@@ -63,8 +69,12 @@ export function milestoneOrderWarnings(values: MilestoneOrderValues): string[] {
   const remaining = values.finishedMaterialDeadline ?? null;
   const before = values['stage.PACKAGING_START'] ?? values['stage.PACKAGING'] ?? null;
   if (remaining && before && remaining > before) {
-    const beforeLabel = values['stage.PACKAGING_START'] ? 'Bắt đầu đóng gói' : 'Đóng gói';
-    out.push(`Mua VT còn lại (${dm(remaining)}) muộn hơn ${beforeLabel} (${dm(before)})`);
+    const beforeLabel = values['stage.PACKAGING_START']
+      ? STAGE_LABEL.PACKAGING_START
+      : STAGE_LABEL.PACKAGING;
+    out.push(
+      `${FINISHED_MATERIAL_DEADLINE_LABEL} (${dm(remaining)}) muộn hơn ${beforeLabel} (${dm(before)})`,
+    );
   }
   return out;
 }
