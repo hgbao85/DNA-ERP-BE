@@ -6601,8 +6601,16 @@ describe('CuttingProposalsService', () => {
         currentUnchanged();
         // Rà soát 19/12: 2 câu đọc (đang tính + nháp / lượt lỗi) - lượt lỗi rỗng.
         prisma.cuttingProposal.findMany.mockResolvedValueOnce([
-          { ...proposalRow(), lines: [] },
-          { ...proposalRow({ id: 71n, hasInfeasibleLine: true }), lines: [] },
+          // Giờ cố định: danh sách xếp mới nhất trước, để hai new Date() lệch 1 ms là đảo thứ tự (CI 23/12/2026).
+          { ...proposalRow({ requestedAt: new Date('2026-12-23T02:00:01Z') }), lines: [] },
+          {
+            ...proposalRow({
+              id: 71n,
+              hasInfeasibleLine: true,
+              requestedAt: new Date('2026-12-23T02:00:00Z'),
+            }),
+            lines: [],
+          },
         ]);
         prisma.cuttingProposal.findMany.mockResolvedValueOnce([]);
 
