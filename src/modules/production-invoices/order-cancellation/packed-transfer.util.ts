@@ -18,15 +18,19 @@ export async function sumPackedInTransit(
 }
 
 /**
- * Số bộ trong "đã đóng gói" của 1 dòng SKU là hàng nhận từ SKU đã huỷ (22/12/2026). Hàng này đã qua chuyền kiểm ở lệnh cũ nên không có
- * trong số bộ đã qua KCS chuyền kiểm của lệnh nhận: trần theo KCS phải cộng thêm, không thì lệnh nhận bị chặn đóng các bộ cuối.
+ * Số bộ trong "đã đóng gói" của 1 dòng SKU mà lệnh KHÔNG tự làm: hàng nhận từ SKU đã huỷ (22/12/2026, đã qua chuyền kiểm ở lệnh cũ) và
+ * hàng đóng gói đầu kỳ (23/12/2026 nghiệp vụ chốt, đóng trước khi dùng phần mềm). Hai loại này không có trong số bộ đã qua KCS chuyền
+ * kiểm của lệnh: trần theo KCS phải cộng thêm, không thì lệnh bị chặn đóng các bộ cuối.
  */
-export async function sumPackedFromTransfers(
+export async function sumPackedNotMadeByOrder(
   db: Pick<PrismaTx, 'packagingRecord'>,
   itemId: bigint,
 ): Promise<number> {
   const agg = await db.packagingRecord.aggregate({
-    where: { productionInvoiceItemId: itemId, transferId: { not: null } },
+    where: {
+      productionInvoiceItemId: itemId,
+      OR: [{ transferId: { not: null } }, { isOpening: true }],
+    },
     _sum: { boxesPacked: true },
   });
   return agg._sum.boxesPacked ?? 0;

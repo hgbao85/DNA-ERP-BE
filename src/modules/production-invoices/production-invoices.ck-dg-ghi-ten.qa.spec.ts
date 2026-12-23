@@ -269,19 +269,27 @@ describe('ProductionInvoicesService - CK / ĐG ghi tên (QA 09/12/2026)', () => 
     );
   });
 
-  it('22/12/2026: bộ nhận từ SKU đã huỷ không tính vào trần "đã qua KCS chuyền kiểm" của lệnh nhận', async () => {
+  it('bộ nhận từ SKU đã huỷ + đóng gói đầu kỳ không tính vào trần "đã qua KCS chuyền kiểm" của lệnh', async () => {
     process.env.CK_DG_QR_ENABLED = 'true';
     whSwitch(false);
     m('transferCheckResult.groupBy').mockResolvedValue([
       { pieceId: 30n, _sum: { checkedQty: 5 * bomPiece.qtyPerUnit } },
     ]);
-    // Đã đóng 4, cả 4 là hàng chuyển tới; 5 bộ của lệnh đã qua kiểm -> đóng được đủ 5, không phải 1.
+    // Đã đóng 4, cả 4 là hàng lệnh không tự làm; 5 bộ của lệnh đã qua kiểm -> đóng được đủ 5, không phải 1.
     m('packagingRecord.aggregate').mockResolvedValue({ _sum: { boxesPacked: 4 } });
     await expect(
       service.recordPackaging('7', '20', { boxesPacked: 6 }, 'u', keeper),
     ).rejects.toThrow('còn đóng được 5');
     await service.recordPackaging('7', '20', { boxesPacked: 5 }, 'u', keeper);
     expect(m('packagingRecord.create')).toHaveBeenCalledTimes(1);
+    expect(m('packagingRecord.aggregate')).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          productionInvoiceItemId: 20n,
+          OR: [{ transferId: { not: null } }, { isOpening: true }],
+        },
+      }),
+    );
   });
 
   describe('AC18: "Lần nhập gần đây" (listRecentFgEntries)', () => {
