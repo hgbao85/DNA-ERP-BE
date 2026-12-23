@@ -114,6 +114,15 @@ export function roundUpQty(qty: number): number {
   return Math.ceil(dropCountNoise(qty));
 }
 
+/**
+ * Phần thiếu chỉ là phần lố nhỏ (> 0 và < 0,001) trong khi đã có hàng đáp ứng gần đủ (`covered`): cần 2,0001, có 2 -> coi là ĐỦ,
+ * không mua thêm 1. Chưa có gì (covered < 0,001) thì nhu cầu nhỏ vẫn là nhu cầu thật (0,0009 -> mua 1). Chỉ dùng cho hàng đếm.
+ */
+export function isTinyShortage(shortage: number, covered: number): boolean {
+  const u = Math.round(shortage * 10_000);
+  return u > 0 && u < 10 && Math.round(covered * 10_000) >= 10;
+}
+
 /** Số hiển thị: làm tròn lên khi roundUp, ngược lại giữ nguyên. */
 export function displayQty(qty: number, roundUp: boolean): number {
   return roundUp ? roundUpQty(qty) : qty;

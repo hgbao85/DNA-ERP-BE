@@ -1,10 +1,22 @@
-import { BadRequestException, Inject, Injectable, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  Inject,
+  Injectable,
+  NotFoundException,
+  Optional,
+} from '@nestjs/common';
 import {
   Prisma,
   PurchaseProposalSource,
   PurchaseProposalStatus,
   StockReservationRefType,
 } from '../../generated/prisma/client';
+import { CountableUnitsService } from '../../common/countable-units/countable-units.service';
+import {
+  DEFAULT_COUNTABLE_UNITS,
+  isSteelBarMaterial,
+  materialRoundsUp,
+} from '../../common/utils/countable-unit.util';
 import { lockBusinessKey } from '../../common/utils/advisory-lock.util';
 import { parseBigIntId } from '../../common/utils/parse-bigint-id.util';
 import { warehouseFamilyOf } from '../../common/utils/warehouse-family.util';
@@ -47,6 +59,28 @@ import { PURCHASE_TX_OPTIONS } from './purchase-tx-options';
 
 type MaterialWithWarehouse = Prisma.MaterialGetPayload<{ include: { warehouse: true } }>;
 
+/** Vật tư tính theo đơn vị đếm (cùng luật với đơn đặt hàng, nhận hàng, xuất kho). */
+const isCountableMaterial = (
+  m: {
+    unit: string;
+    purchaseRoundUp: boolean | null;
+    steelSubGroup: string | null;
+    materialGroup?: { systemKey: string | null } | null;
+  },
+  units: readonly string[],
+): boolean =>
+  materialRoundsUp(
+    {
+      unit: m.unit,
+      purchaseRoundUp: m.purchaseRoundUp,
+      isSteelBar: isSteelBarMaterial({
+        groupSystemKey: m.materialGroup?.systemKey,
+        steelSubGroup: m.steelSubGroup,
+      }),
+    },
+    units,
+  );
+
 /**
  * Tính nhu cầu mua "vật tư tiêu hao phẳng" cho 1 PI - gộp cả 3 nguồn định mức không có khái
  * niệm cắt: PieceMaterialItem (Dây/Đinh/Tán rút/Nút nhựa, theo TỪNG PIECE), ConsumableBom (Sơn,
@@ -66,7 +100,13 @@ export class ConsumableMaterialPurchaseService {
     @Inject(PRISMA_SERVICE) private readonly prisma: PrismaServiceType,
     private readonly stockReservationsService: StockReservationsService,
     private readonly notifications: NotificationsService,
+    @Optional() private readonly countableUnits?: CountableUnitsService,
   ) {}
+
+  /** Danh sách đơn vị đếm (đọc 1 lần, NGOÀI transaction). */
+  private async countableList(): Promise<readonly string[]> {
+    return (await this.countableUnits?.list()) ?? DEFAULT_COUNTABLE_UNITS;
+  }
 
   async computeAndUpsertProposals(
     productionInvoiceId: string,
@@ -108,8 +148,9 @@ export class ConsumableMaterialPurchaseService {
     const materialIds = [...requiredByMaterial.keys()].map((id) => BigInt(id));
     const materialRows = await this.prisma.material.findMany({
       where: { id: { in: materialIds } },
-      include: { warehouse: true },
+      include: { warehouse: true, materialGroup: { select: { systemKey: true } } },
     });
+    const units = await this.countableList();
     const materialById = new Map(materialRows.map((m) => [m.id.toString(), m]));
     for (const materialIdStr of requiredByMaterial.keys()) {
       const material = materialById.get(materialIdStr);
@@ -236,6 +277,7 @@ export class ConsumableMaterialPurchaseService {
             wastePct,
             purchaseRoundUp: material.purchaseRoundUp,
             defaultRoundUp: false,
+            countable: isCountableMaterial(material, units),
           });
           computed.push({
             materialId,
@@ -321,7 +363,10 @@ export class ConsumableMaterialPurchaseService {
             if (reuse) group = [reuse];
           }
           for (const it of group) claimedItemIds.add(it.id);
-          const plan = planPurchaseRecompute(group.map(toRecomputeItem), c.buyQty, opts);
+          const plan = planPurchaseRecompute(group.map(toRecomputeItem), c.buyQty, {
+            ...opts,
+            countable: isCountableMaterial(materialById.get(c.materialIdStr)!, units),
+          });
           await applySignedLowering(tx, plan.signedLower);
           if (plan.update) {
             const updateItemId = plan.update.itemId;
@@ -492,8 +537,9 @@ export class ConsumableMaterialPurchaseService {
     const materialIds = [...requiredByMaterial.keys()].map((id) => BigInt(id));
     const materialRows = await this.prisma.material.findMany({
       where: { id: { in: materialIds } },
-      include: { warehouse: true },
+      include: { warehouse: true, materialGroup: { select: { systemKey: true } } },
     });
+    const units = await this.countableList();
     const materialById = new Map(materialRows.map((m) => [m.id.toString(), m]));
     for (const materialIdStr of requiredByMaterial.keys()) {
       const material = materialById.get(materialIdStr);
@@ -552,6 +598,7 @@ export class ConsumableMaterialPurchaseService {
     for (const e of entries) {
       const state = states.get(previewCellKey(e.cell))!;
       const material = materialById.get(e.materialId.toString())!;
+      const countable = isCountableMaterial(material, units);
       const { consumeQty, buyQty } = nonSteelBuyQty({
         required: e.required,
         available: state.available,
@@ -560,6 +607,7 @@ export class ConsumableMaterialPurchaseService {
         wastePct: material.purchaseWastePercentage?.toNumber() ?? 0,
         purchaseRoundUp: material.purchaseRoundUp,
         defaultRoundUp: false,
+        countable,
       });
       ctx.hold(e.cell.warehouseId, e.materialId, e.specKey, consumeQty);
       out.lines.push({
@@ -569,7 +617,7 @@ export class ConsumableMaterialPurchaseService {
         warehouseId: e.cell.warehouseId,
         needQty: e.required,
         availableQty: nonSteelUsableQty(state),
-        buyQty: previewNewBuyQty(ctx, e.materialId, e.specKey, buyQty),
+        buyQty: previewNewBuyQty(ctx, e.materialId, e.specKey, buyQty, { countable }),
         orderIds: [...(orderIdsByMaterial.get(e.materialId.toString()) ?? [])],
         note: null,
       });
