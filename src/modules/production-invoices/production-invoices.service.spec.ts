@@ -5530,6 +5530,8 @@ describe('ProductionInvoicesService', () => {
         const result = await service.getPackaging('7', '20');
 
         expect(result).toMatchObject({ totalQty: 10, packedQty: 4, remainingQty: 6 });
+        // Không bật chặn theo chuyền kiểm: đóng được hết phần còn lại của lệnh.
+        expect(result).toMatchObject({ availableQty: 6, setsPassed: null, inTransitQty: 0 });
       });
 
       it('packedQty = 0 khi chưa đóng gói lần nào (không crash)', async () => {
