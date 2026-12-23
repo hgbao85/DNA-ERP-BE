@@ -12,7 +12,7 @@ import {
 import { ClsService } from 'nestjs-cls';
 import { WOVEN_TRANSFER_RECEIVED } from '../woven-stock/woven-stock.service';
 import {
-  sumPackedFromTransfers,
+  sumPackedNotMadeByOrder,
   sumPackedInTransit,
 } from './order-cancellation/packed-transfer.util';
 import {
@@ -4633,12 +4633,12 @@ export class ProductionInvoicesService implements OnModuleInit {
       }
       if (capBySets) {
         const sets = await loadSetsPassed(tx, productionOrder.bomRevisionId, item.id);
-        // Hàng nhận từ SKU đã huỷ đã qua chuyền kiểm ở lệnh cũ - chỉ so phần lệnh này tự đóng.
-        const received = await sumPackedFromTransfers(tx, item.id);
-        if (soFar - received + params.boxesPacked > sets) {
+        // Hàng nhận từ SKU đã huỷ và hàng đóng gói đầu kỳ không qua chuyền kiểm của lệnh này - chỉ so phần lệnh tự đóng.
+        const notMade = await sumPackedNotMadeByOrder(tx, item.id);
+        if (soFar - notMade + params.boxesPacked > sets) {
           throw new BadRequestException(
-            `Chỉ ${sets}/${productionOrder.quantity} bộ đã qua KCS chuyền kiểm (đã đóng ${soFar}${received > 0 ? `, trong đó ${received} bộ nhận từ SKU đã huỷ` : ''}, còn đóng được ` +
-              `${packingAvailable({ orderQty: productionOrder.quantity, setsPassed: sets, packedQty: soFar, receivedQty: received, inTransitQty: inTransit })}) - ` +
+            `Chỉ ${sets}/${productionOrder.quantity} bộ đã qua KCS chuyền kiểm (đã đóng ${soFar}${notMade > 0 ? `, trong đó ${notMade} bộ đầu kỳ hoặc nhận từ SKU đã huỷ` : ''}, còn đóng được ` +
+              `${packingAvailable({ orderQty: productionOrder.quantity, setsPassed: sets, packedQty: soFar, notMadeQty: notMade, inTransitQty: inTransit })}) - ` +
               `không đóng ${params.boxesPacked} bộ vượt số đã qua chuyền kiểm`,
           );
         }

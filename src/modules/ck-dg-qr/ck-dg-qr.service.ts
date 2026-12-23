@@ -39,7 +39,7 @@ import {
   isFinishedGoodsKeeper,
 } from '../production-invoices/fg-keeper.util';
 import {
-  sumPackedFromTransfers,
+  sumPackedNotMadeByOrder,
   sumPackedInTransit,
 } from '../production-invoices/order-cancellation/packed-transfer.util';
 import { ProductionInvoicesService } from '../production-invoices/production-invoices.service';
@@ -783,9 +783,9 @@ export class CkDgQrService {
       select: { quantity: true, bomRevisionId: true },
     });
     if (!order) return null;
-    const [sets, receivedQty, inTransitQty, packed] = await Promise.all([
+    const [sets, notMadeQty, inTransitQty, packed] = await Promise.all([
       loadSetsPassed(this.prisma, order.bomRevisionId, itemId),
-      sumPackedFromTransfers(this.prisma, itemId),
+      sumPackedNotMadeByOrder(this.prisma, itemId),
       sumPackedInTransit(this.prisma, itemId),
       this.prisma.packagingRecord.aggregate({
         where: { productionInvoiceItemId: itemId },
@@ -801,7 +801,7 @@ export class CkDgQrService {
         orderQty: order.quantity,
         setsPassed: sets,
         packedQty,
-        receivedQty,
+        notMadeQty,
         inTransitQty,
       }),
     };
