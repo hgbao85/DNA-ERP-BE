@@ -35,6 +35,7 @@ import { buildPrintRows, PrintItemInput, renderPrintWorkbook } from './supplier-
 import { CountableUnitsService } from '../../common/countable-units/countable-units.service';
 import {
   DEFAULT_COUNTABLE_UNITS,
+  dropCountNoise,
   isSteelBarMaterial,
   materialRoundsUp,
 } from '../../common/utils/countable-unit.util';
@@ -54,7 +55,12 @@ const ORDER_INCLUDE = {
   createdBy: { select: { firstName: true, lastName: true } },
   items: {
     include: {
-      material: { include: { materialGroup: { select: { systemKey: true } } } },
+      material: {
+        include: {
+          materialGroup: { select: { systemKey: true } },
+          warehouse: { select: { code: true } },
+        },
+      },
       proposal: { select: { productionInvoiceId: true } },
     },
     orderBy: { id: 'asc' },
@@ -62,6 +68,26 @@ const ORDER_INCLUDE = {
 } satisfies Prisma.SupplierOrderInclude;
 
 type OrderRow = Prisma.SupplierOrderGetPayload<{ include: typeof ORDER_INCLUDE }>;
+
+/** Kho nhận thật của dòng (đúng luật resolveReceiveWarehouse): kho chụp lúc tính đề xuất, không có thì kho của vật tư. */
+const receiveWarehouseOf = (it: {
+  receiveWarehouseCode: string | null;
+  material: { warehouse?: { code: string } | null };
+}): string | null => it.receiveWarehouseCode ?? it.material.warehouse?.code ?? null;
+
+/**
+ * Số của dòng khi gom nhóm làm tròn: dòng đã xong (PURCHASED, gồm cả đã Đóng phần thiếu) tính theo số ĐÃ NHẬN vì phần thiếu
+ * không bao giờ về; dòng còn lại tính theo số đặt.
+ */
+const groupQtyOf = (it: {
+  status: PurchaseProposalStatus;
+  buyQty: Prisma.Decimal;
+  orderQty: Prisma.Decimal | null;
+  receivedQty: Prisma.Decimal;
+}): number =>
+  it.status === PurchaseProposalStatus.PURCHASED
+    ? it.receivedQty.toNumber()
+    : effectiveOrderQty(it.buyQty.toNumber(), it.orderQty?.toNumber());
 
 /**
  * Đơn đặt hàng NCC (2026-11-04, bản v8 mục 4.10, 4.13, V3-4): người mua gom các dòng chờ duyệt
@@ -419,6 +445,9 @@ export class SupplierOrdersService {
         orderQty: true,
         spec: true,
         stockLengthMm: true,
+        status: true,
+        receivedQty: true,
+        receiveWarehouseCode: true,
         material: {
           select: {
             code: true,
@@ -427,18 +456,18 @@ export class SupplierOrdersService {
             purchaseRoundUp: true,
             steelSubGroup: true,
             materialGroup: { select: { systemKey: true } },
+            warehouse: { select: { code: true } },
           },
         },
       },
     });
     const effective = new Map<bigint, number>();
     const lines: RoundingLine[] = rows.map((r) => {
-      const qty = effectiveOrderQty(r.buyQty.toNumber(), r.orderQty?.toNumber());
-      effective.set(r.id, qty);
+      effective.set(r.id, effectiveOrderQty(r.buyQty.toNumber(), r.orderQty?.toNumber()));
       return {
         itemId: r.id,
-        groupKey: groupKeyOf(r),
-        qty,
+        groupKey: groupKeyOf({ ...r, warehouseCode: receiveWarehouseOf(r) }),
+        qty: groupQtyOf(r),
         unsigned: unsignedIds.has(r.id.toString()),
         roundUp: materialRoundsUp(
           {
@@ -484,8 +513,8 @@ export class SupplierOrdersService {
    * Thay phiếu (22/12/2026): trả phần chênh làm tròn của lần duyệt trước về như cũ để lần duyệt sau không làm tròn chồng. Đọc
    * audit `supplier-order-rounded` gần nhất của đơn; dòng mở lại có orderQty hiện tại = `after` (so theo round4) thì trả về `before`
    * (before = buyQty thì ghi null). orderQty người mua đã sửa tay (khác `after`) giữ nguyên. Chạy trong transaction của revise,
-   * không lấy thêm khoá. Lưu ý: audit làm tròn ghi SAU commit của approve - revise chen vào đúng khoảnh khắc đó thì chưa thấy audit
-   * (bỏ qua, không lỗi).
+   * không lấy thêm khoá. Lưu ý: audit làm tròn nay ghi TRONG transaction của approve (vòng 2, 23/12/2026), nên revise luôn thấy audit
+   * của lần duyệt đã commit.
    */
   private async undoRoundingTx(
     tx: PrismaTx,
@@ -520,6 +549,27 @@ export class SupplierOrdersService {
     }
   }
 
+  /** Từng dòng của đơn có thuộc vật tư làm tròn khi mua (hàng đếm) không. */
+  private roundUpFlagsOf(order: OrderRow, units: readonly string[]): Map<bigint, boolean> {
+    return new Map(
+      order.items.map((it) => [
+        it.id,
+        materialRoundsUp(
+          {
+            unit: it.material.unit,
+            purchaseRoundUp: it.material.purchaseRoundUp,
+            stockLengthMm: it.stockLengthMm,
+            isSteelBar: isSteelBarMaterial({
+              groupSystemKey: it.material.materialGroup?.systemKey,
+              steelSubGroup: it.material.steelSubGroup,
+            }),
+          },
+          units,
+        ),
+      ]),
+    );
+  }
+
   /**
    * Phần chênh làm tròn hiện trên đơn NHÁP (chưa ghi DB): dòng mang chênh -> phần chênh. Đơn đã duyệt / huỷ: rỗng
    * (phần chênh đã nằm trong orderQty, đơn ký trước 22/12 giữ nguyên số lẻ).
@@ -529,8 +579,8 @@ export class SupplierOrdersService {
     if (order.status !== SupplierOrderStatus.DRAFT) return deltas;
     const lines: RoundingLine[] = order.items.map((it) => ({
       itemId: it.id,
-      groupKey: groupKeyOf(it),
-      qty: effectiveOrderQty(it.buyQty.toNumber(), it.orderQty?.toNumber()),
+      groupKey: groupKeyOf({ ...it, warehouseCode: receiveWarehouseOf(it) }),
+      qty: groupQtyOf(it),
       unsigned: PENDING_APPROVAL_STATUSES.includes(it.status),
       roundUp: materialRoundsUp(
         {
@@ -796,7 +846,9 @@ export class SupplierOrdersService {
       throw new ConflictException('Đơn đã huỷ - không in phiếu');
     }
     const codes = await this.lenhCodesOf([order]);
-    const deltas = this.roundingDeltasOf(order, await this.countableList());
+    const units = await this.countableList();
+    const deltas = this.roundingDeltasOf(order, units);
+    const roundUpFlags = this.roundUpFlagsOf(order, units);
     const inputs: PrintItemInput[] = order.items.map((it) => ({
       materialCode: it.material.code,
       materialName: it.material.name,
@@ -805,10 +857,16 @@ export class SupplierOrdersService {
       unit: it.stockLengthMm != null ? 'cây' : it.material.unit,
       orderCode: this.lenhCodeOf(it, codes) ?? '—',
       buyQty: it.buyQty.toNumber(),
+      // Đơn nháp (Thay phiếu): dòng đã xong ghi số đã nhận, không ghi phần thiếu sẽ không về.
       purchaseQty: round4(
-        effectiveOrderQty(it.buyQty.toNumber(), it.orderQty?.toNumber()) + (deltas.get(it.id) ?? 0),
+        (order.status === SupplierOrderStatus.DRAFT &&
+        it.status === PurchaseProposalStatus.PURCHASED
+          ? it.receivedQty.toNumber()
+          : effectiveOrderQty(it.buyQty.toNumber(), it.orderQty?.toNumber())) +
+          (deltas.get(it.id) ?? 0),
       ),
       roundUpQty: deltas.get(it.id) ?? 0,
+      roundUp: roundUpFlags.get(it.id) ?? false,
       // 23/11/2026: tồn LÚC TÍNH (không đọc tồn lúc in - lúc in đã gồm hàng mua về cho chính dòng này), định mức lúc tính,
       // % hao hụt đã áp (dòng cũ chưa lưu thì lấy % hiện tại của vật tư). Xem buildPrintRows.
       actualStock: it.actualStock.toNumber(),
@@ -1104,11 +1162,25 @@ export class SupplierOrdersService {
       round4(
         effectiveOrderQty(it.buyQty.toNumber(), it.orderQty?.toNumber()) + (deltas.get(it.id) ?? 0),
       );
+    const roundUpFlags = this.roundUpFlagsOf(order, units);
+    const keyOf = (it: OrderRow['items'][number]) =>
+      groupKeyOf({ ...it, warehouseCode: receiveWarehouseOf(it) });
     const groupTotals = new Map<string, number>();
+    const groupRoundUp = new Map<string, boolean>();
     for (const it of order.items) {
-      const key = groupKeyOf(it);
-      groupTotals.set(key, round4((groupTotals.get(key) ?? 0) + purchaseQtyOf(it)));
+      const key = keyOf(it);
+      // Vòng 2 (23/12): theo số ĐÃ NHẬN chỉ khi đơn còn NHÁP (đang lập để làm tròn); đơn đã duyệt / huỷ tổng theo "Số mua".
+      const base =
+        order.status === SupplierOrderStatus.DRAFT
+          ? groupQtyOf(it)
+          : effectiveOrderQty(it.buyQty.toNumber(), it.orderQty?.toNumber());
+      groupTotals.set(key, round4((groupTotals.get(key) ?? 0) + base + (deltas.get(it.id) ?? 0)));
+      groupRoundUp.set(key, (groupRoundUp.get(key) ?? true) && (roundUpFlags.get(it.id) ?? false));
     }
+    const groupTotalOf = (key: string): number => {
+      const total = groupTotals.get(key) ?? 0;
+      return groupRoundUp.get(key) ? dropCountNoise(total) : total;
+    };
     return new SupplierOrderResponseDto({
       id: order.id.toString(),
       code: supplierOrderCode(order.seq, order.year),
@@ -1142,8 +1214,9 @@ export class SupplierOrdersService {
             spec: it.spec ?? it.material.spec ?? null,
             stockLengthMm: it.stockLengthMm,
             roundUpQty: roundUpOf(it),
-            groupKey: groupKeyOf(it),
-            groupPurchaseQty: groupTotals.get(groupKeyOf(it)) ?? 0,
+            warehouseCode: receiveWarehouseOf(it),
+            groupKey: keyOf(it),
+            groupPurchaseQty: groupTotalOf(keyOf(it)),
             orderCode: this.lenhCodeOf(it, codes),
             shortClosedQty: it.shortClosedQty?.toNumber() ?? null,
             shortCloseReason: it.shortCloseReason,

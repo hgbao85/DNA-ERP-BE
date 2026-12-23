@@ -106,6 +106,8 @@ export class SupplierOrderItemDto {
   @Expose() @ApiProperty() groupKey!: string;
   /// Tổng purchaseQty của cả nhóm (đã tròn lên với vật tư đếm, nguyên văn với vật tư khác).
   @Expose() @ApiProperty() groupPurchaseQty!: number;
+  /// Kho nhận thật của dòng (kho chụp lúc tính đề xuất, không có thì kho của vật tư); null = không rõ.
+  @Expose() @ApiPropertyOptional({ nullable: true }) warehouseCode!: string | null;
   /// Mã lệnh sản xuất của dòng (mã PI; số LSX khi người A làm xong Đợt 2).
   @Expose() @ApiPropertyOptional({ nullable: true }) orderCode!: string | null;
   /// "Đóng phần thiếu" (7.13): số đặt − đã nhận lúc đóng, lý do, lúc đóng. null = chưa đóng.

@@ -21,7 +21,7 @@ import {
   isSteelBarMaterial,
   materialRoundsUp,
 } from '../../common/utils/countable-unit.util';
-import { fmtVnQty, issueCap } from '../../common/utils/count-qty.util';
+import { fmtVnQty, issueCap, issueCapFromTotal } from '../../common/utils/count-qty.util';
 import { auditEvent } from '../../common/utils/audit-event.util';
 import { AppClsStore } from '../../common/interfaces/cls-store.interface';
 import { Paginated } from '../../common/dto/paginated-response.dto';
@@ -198,7 +198,9 @@ export class MaterialYieldRecipeIssuesService {
     const remaining =
       Math.round((p.plannedQty - (issued._sum.issuedQty?.toNumber() ?? 0)) * 10_000) / 10_000;
     // Hàng đếm (22/12/2026): xuất tới ceil(phần còn lại); trần này dùng cho cả lập phiếu XK (assertSlipQuotasInTx).
-    return p.countable ? issueCap(remaining, true) : remaining;
+    return p.countable
+      ? issueCapFromTotal(p.plannedQty, issued._sum.issuedQty?.toNumber() ?? 0, true)
+      : remaining;
   }
 
   /** Ghi 1 lần xuất TRONG transaction của người gọi. */
@@ -225,7 +227,7 @@ export class MaterialYieldRecipeIssuesService {
         const issuedSoFar = issued._sum.issuedQty?.toNumber() ?? 0;
         const remaining = Math.round((p.plannedQty - issuedSoFar) * 10_000) / 10_000;
         const countable = p.countable ?? false;
-        const cap = countable ? issueCap(remaining, true) : remaining;
+        const cap = countable ? issueCapFromTotal(p.plannedQty, issuedSoFar, true) : remaining;
         if (dto.issuedQty > cap) {
           throw new BadRequestException(
             `Số lượng xuất (${fmtVnQty(dto.issuedQty)}) vượt quá số lượng còn có thể xuất cho vật tư ${inputMaterial.name} ` +

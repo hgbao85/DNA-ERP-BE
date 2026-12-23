@@ -19,7 +19,7 @@ import {
   isSteelBarMaterial,
   materialRoundsUp,
 } from '../../common/utils/countable-unit.util';
-import { fmtVnQty, issueCap } from '../../common/utils/count-qty.util';
+import { fmtVnQty, issueCap, issueCapFromTotal } from '../../common/utils/count-qty.util';
 import { draftSlipKey, loadDraftSlipQty } from '../../common/utils/issue-slip-draft.util';
 import { MATERIAL_GROUP_SYSTEM_KEYS } from '../../common/constants/material-group-system-keys.constant';
 import { lockBusinessKey } from '../../common/utils/advisory-lock.util';
@@ -232,7 +232,7 @@ export class AccessoryIssuesService {
     const plannedQty = await this.plannedQtyOrThrow(tx, p.order, p.materialBigId);
     const issuedSoFar = round4(await this.sumIssued(tx, p.order.id, p.materialBigId));
     // Hàng đếm (22/12/2026): xuất tới ceil(phần còn lại); trần này dùng cho cả lập phiếu XK (assertSlipQuotasInTx).
-    return issueCap(round4(plannedQty - issuedSoFar), p.countable ?? false);
+    return issueCapFromTotal(plannedQty, issuedSoFar, p.countable ?? false);
   }
 
   /** Ghi 1 lần xuất TRONG transaction của người gọi (xác nhận phiếu XK): khoá, định mức, tồn khả dụng, YC11, bút toán. */
@@ -264,7 +264,7 @@ export class AccessoryIssuesService {
     const issuedSoFar = round4(await this.sumIssued(tx, order.id, materialBigId));
     const remaining = round4(plannedQty - issuedSoFar);
     const countable = p.countable ?? false;
-    const cap = issueCap(remaining, countable);
+    const cap = issueCapFromTotal(plannedQty, issuedSoFar, countable);
     if (issuedQty > cap) {
       throw new BadRequestException(
         `Số lượng xuất (${fmtVnQty(issuedQty)}) vượt quá số còn có thể xuất cho vật tư ${await this.materialLabel(tx, materialBigId)} ` +
@@ -523,10 +523,12 @@ export class AccessoryIssuesService {
             requiredQty: line.plannedQty,
             issuedQty,
             // Rà soát 18/12/2026: trừ cả phần đang trên phiếu chờ ký.
-            remainingToIssue: issueCap(
-              round4(line.plannedQty - issuedQty - pendingSlipQty),
-              countable,
-            ),
+            remainingToIssue: countable
+              ? Math.max(
+                  0,
+                  round4(issueCapFromTotal(line.plannedQty, issuedQty, true) - pendingSlipQty),
+                )
+              : issueCap(round4(line.plannedQty - issuedQty - pendingSlipQty), false),
             pendingSlipQty,
             countable,
             availableQty:

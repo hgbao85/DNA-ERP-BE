@@ -306,4 +306,23 @@ describe('MaterialIssuesService - số lẻ hàng đếm (P3)', () => {
       expect((await service.getIssuePlan('1'))[0].remainingToIssue).toBe(0.14);
     });
   });
+
+  describe('Rà soát 23/12 vòng 2 - V2: định mức 2,0001 Cái đã xuất 2 thì hết, không treo "còn 1"', () => {
+    beforeEach(() => {
+      bomQtyPerUnit = 0.20001; // x 10 = 2,0001
+      issuedSoFar = 2;
+    });
+
+    it('V2: kế hoạch xuất -> remainingToIssue 0', async () => {
+      prisma.materialIssue.findMany.mockResolvedValue([
+        { stage: MfgStage.HAN, materialId: 30n, issuedQty: { toNumber: () => 2 } },
+      ]);
+      expect((await service.getIssuePlan('1'))[0].remainingToIssue).toBe(0);
+    });
+
+    it('V2: lập phiếu xuất thêm 1 bị chặn (vượt quá)', async () => {
+      await expect(create(1)).rejects.toThrow(/vượt quá/);
+      expect(prisma.materialIssue.create).not.toHaveBeenCalled();
+    });
+  });
 });

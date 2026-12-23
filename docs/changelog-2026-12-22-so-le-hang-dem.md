@@ -86,6 +86,29 @@ Nguyên nhân: số cần mua cộng hao rồi để nguyên số lẻ, số l�
   bù. Cách làm tạm: phần dư của lệnh trước để dưới xưởng dùng cho lệnh sau, dòng còn lẻ của lệnh sau là lệch sổ, chỉ báo mua khi
   xưởng hết hàng thật (ghi ở hướng dẫn Kho › Phiếu xuất). Xem lại nếu kho / xưởng phản ánh.
 
+## Sửa sau góp ý của IT phía kho (23/12, chạy thử trên DB test)
+
+IT phía kho đồng ý 3 hướng kỹ thuật (ghi phần chênh vào "Số mua" lúc Giám đốc duyệt, làm tròn riêng từng đơn, lô có quy đổi chỉ
+cảnh báo) và báo 4 lỗi. Đã sửa, test viết trước và đỏ đúng lý do trên code cũ:
+
+- **Một vật tư về 2 kho trong cùng đơn:** trước làm tròn chung cả đơn (81,4 + 2.395,4 → 81,4 + 2.395,6) nên kho nào nhận số nguyên
+  cũng bị báo nhận vượt. Nay làm tròn riêng từng kho nhận (kho nhận của dòng, không có thì kho mặc định của vật tư): 82 + 2.396.
+  Mua dư tối đa (số kho − 1) đơn vị cho mỗi vật tư trong 1 đơn. Màn Đơn đặt hàng ghi tên kho ở dòng "Tổng <vật tư> (<kho>)" khi vật
+  tư có từ 2 kho; phiếu in vẫn gom 1 dòng theo vật tư (2.478, "Làm tròn lên +1,2"). Item DTO thêm `warehouseCode`, `groupKey` nối kho.
+- **Đóng phần thiếu rồi Thay phiếu:** dòng đã xong (PURCHASED) nay tính theo số đã nhận khi lập / duyệt lại đơn nháp (dòng 1,4 nhận 1
+  rồi đóng + dòng 1,6 → 1 + 1,6 = 2,6 → dòng còn lại thành 2). Đơn đã duyệt vẫn hiện tổng theo "Số mua".
+- **Ô quy đổi bằng 1:** "lô có quy đổi" nay là có nhập ô số theo đơn vị nhà cung cấp VÀ cả 2 ô khác 1. Một trong 2 ô bằng 1 thì tổng lẻ
+  của hàng đếm bị chặn như không quy đổi (BE 400, FE báo đỏ, khoá nút).
+- **Tổng lẻ do cắt 4 số lẻ (3 × 0,6667 = 2,0001 → mua 3):** bỏ phần lố dưới 0,001 trên một số nguyên dương trước khi làm tròn lên
+  (2,0001 → 2; nhu cầu nhỏ 0,0009 vẫn → 1). Áp cùng một hàm cho làm tròn mua, số hiển thị và trần xuất; trần xuất nay = làm tròn TỔNG
+  định mức rồi trừ phần đã xuất (định mức 2,0001 xuất 2 → không còn "còn 1"). Khi nhận, dòng chỉ còn lố dưới 0,001 của chính nó tự
+  đóng, trạng thái đề xuất tính lại trong cùng transaction, tin "đủ hàng" gửi sau commit đúng 1 lần.
+- Kiểm: QA review độc lập 2 vòng (vòng 1 đạt có điều kiện, 2 lỗi Vừa đã sửa ở vòng 2; vòng 2 đạt có điều kiện, không còn Cao / Vừa);
+  test tích hợp số lẻ + rà soát 23/12 + tồn khả dụng + giữ chỗ + kiểm kê 5 file 53/53 đạt; FE vitest liên quan 37 file / 556 test đạt.
+- Còn biết (Thấp, chưa sửa): phần "chừa cho SKU anh em" và câu lỗi vượt trần ở ca nhiễu dưới 0,001; khoá quy cách rỗng vs quy cách
+  vật tư giữa làm tròn và nhận hàng; "(cả vật tư còn thiếu N)" chưa tách theo kho; tin "đủ hàng" có thể gửi 2 lần khi 2 dòng cùng
+  đề xuất xong cùng lượt nhận (có từ trước).
+
 ## Ghi chú deploy
 
 - Có 1 migration (`20261222200000_don_vi_dem`, chỉ thêm cột có mặc định). Chạy trước khi đưa BE mới lên. Không biến môi trường mới.
@@ -96,6 +119,9 @@ Nguyên nhân: số cần mua cộng hao rồi để nguyên số lẻ, số l�
     (thủ kho không có màn Quản lý kho; chỉ Admin chỉnh được tồn). Phần lẻ không xuất được cho tới khi chỉnh.
   - Đơn nháp đã in phiếu xin ký TRƯỚC deploy: in lại phiếu (số trên phiếu mới là số đã làm tròn).
   - Đơn đã ký trước deploy có tổng lẻ (vd 2,5 cái): lần nhận cuối nhận số nguyên kèm lý do nhận vượt, hoặc "Đóng phần thiếu".
+- Bản sửa 23/12 (góp ý IT phía kho): không migration. Đơn đã duyệt theo cách cũ có vật tư về 2 kho (phần chênh dồn về 1 kho) vẫn lẻ ở
+  từng kho: kho nhận vượt có lý do hoặc "Đóng phần thiếu", hoặc Thay phiếu rồi duyệt lại (tính theo cách mới). Đơn nháp đã in phiếu xin
+  ký trước bản sửa thì in lại (số tổng có thể đổi, vd 2.477 → 2.478).
 
 ## Chưa làm (việc riêng)
 

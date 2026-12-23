@@ -38,6 +38,7 @@ import {
   RejectPurchaseReceiptDto,
 } from './dto/purchase-receipt.dto';
 import { effectiveOrderQty } from './purchase-order-qty.util';
+import { recomputeProposalStatus } from './purchase-proposal-status.util';
 import {
   PurchaseProposalsService,
   ReceiveLine,
@@ -143,8 +144,13 @@ export class PurchaseReceiptsService {
     if (!Array.isArray(lines)) return lines;
     const first = lines[0];
     const total = round4(dto.unitRateQty * supplierUnitQty);
-    // 22/12/2026: hàng đếm (cái, tấm, gói...) - số nhận phải nguyên. Không có Ô2 (quy đổi) thì CHẶN (đặt TRƯỚC kiểm phiếu giao để
-    // lỗi lẻ hiện trước); có Ô2 (dto.supplierUnitQty != null) thì chỉ cảnh báo, không tự làm tròn (số nhận phải bằng phiếu giao).
+    // 22/12/2026: hàng đếm (cái, tấm, gói...) - số nhận phải nguyên. Không có quy đổi THẬT thì CHẶN (đặt TRƯỚC kiểm phiếu giao để
+    // lỗi lẻ hiện trước); có quy đổi thật thì chỉ cảnh báo, không tự làm tròn (số nhận phải bằng phiếu giao).
+    // 23/12: quy đổi thật = có Ô2 VÀ cả Ô1 lẫn Ô2 (theo round4) khác 1 - nhân với 1 thì tổng chính là số thủ kho gõ, vẫn chặn lẻ.
+    const realConversion =
+      dto.supplierUnitQty != null &&
+      round4(dto.supplierUnitQty) !== 1 &&
+      round4(dto.unitRateQty) !== 1;
     const warnings: string[] = [];
     const material = first.item.material;
     const countable = materialRoundsUp(
@@ -160,7 +166,7 @@ export class PurchaseReceiptsService {
       await this.countableList(),
     );
     if (countable && !isWholeQty(total)) {
-      if (dto.supplierUnitQty == null) {
+      if (!realConversion) {
         assertWholeQty({
           qty: total,
           countable,
@@ -287,6 +293,11 @@ export class PurchaseReceiptsService {
             );
           }
 
+          // 23/12: sau khi nhận mà phần còn lại của nhóm chỉ còn phần lố < 0,001 (vd 3 lệnh 0,6667 nhận 2) thì không bao giờ
+          // đủ được nữa -> đóng nốt các dòng còn chờ, kể cả dòng được chia 0.
+          const leftover = Math.round((remainingTotal - total) * 10_000);
+          const closeTail = countable && total >= 1 && leftover > 0 && leftover < 10;
+
           const receipt = await tx.purchaseReceipt.create({
             data: {
               code: slipCode,
@@ -336,7 +347,35 @@ export class PurchaseReceiptsService {
             });
             done.push({ line, qty: a.qty, saved });
           }
+          if (closeTail) {
+            // Vòng 2 (23/12): chỉ đóng dòng mà phần còn lại CỦA CHÍNH DÒNG sau khi chia (đặt − đã nhận − vừa chia) còn
+            // > 0 và < 0,001; dòng còn thiếu thật (vd thủ kho chỉnh tay chia 0) giữ nguyên chờ nhận.
+            const allocByItem = new Map(finalAlloc.map((a) => [a.itemId, a.qty]));
+            const tailIds = lines
+              .filter((l) => {
+                const received = freshById.get(l.item.id.toString())!.receivedQty.toNumber();
+                const ordered = effectiveOrderQty(
+                  l.item.buyQty.toNumber(),
+                  l.item.orderQty?.toNumber() ?? null,
+                );
+                const rest = round4(
+                  ordered - received - (allocByItem.get(l.item.id.toString()) ?? 0),
+                );
+                return rest < 0.001;
+              })
+              .map((l) => l.item.id);
+            if (tailIds.length > 0) {
+              await tx.purchaseProposalItem.updateMany({
+                where: { id: { in: tailIds }, status: PurchaseProposalStatus.PURCHASING },
+                data: { status: PurchaseProposalStatus.PURCHASED, purchasedAt: new Date() },
+              });
+            }
+            // Tính lại trạng thái đề xuất NGAY trong transaction (cùng khoá purchase-proposal-mutate ở trên), để rollup
+            // không kẹt PURCHASING nếu việc sau commit lỗi.
+            for (const proposalId of proposalIds) await recomputeProposalStatus(tx, proposalId);
+          }
           return {
+            closeTail,
             receiptId: receipt.id,
             overQty,
             applied: done,
@@ -362,11 +401,12 @@ export class PurchaseReceiptsService {
       if (won) return won;
       throw new IdempotencyKeyInUseException();
     }
-    const { receiptId, overQty, applied, auto, finalAllocation, adjusted } = outcome;
+    const { receiptId, overQty, applied, auto, finalAllocation, adjusted, closeTail } = outcome;
 
     for (const a of applied) {
       await this.proposals.afterItemReceipt(a.line, a.qty, a.saved, userId);
     }
+    if (closeTail) await this.afterTailClosed(lines, applied, userId);
     // Rà soát 14/11 MH4: lần giao này nhận được -> "Kho từ chối nhận" của lần giao trước (cùng đề xuất) hết giá trị.
     for (const proposalId of new Set(lines.map((l) => l.proposal.id))) {
       await this.proposals.resolveReceiptRejected(proposalId);
@@ -389,6 +429,34 @@ export class PurchaseReceiptsService {
       allocationAdjusted: adjusted,
       warnings,
     };
+  }
+
+  /**
+   * Sau khi đóng dòng kẹt phần lố nhỏ (receive): báo "đủ hàng" cho đề xuất chưa được báo qua afterItemReceipt (đúng 1 lần).
+   * Trạng thái đề xuất đã được tính lại TRONG transaction (receive), ở đây chỉ gửi tin sau commit; lỗi gửi tin chỉ ghi log.
+   */
+  private async afterTailClosed(
+    lines: ReceiveLine[],
+    applied: { line: ReceiveLine; saved: { status: PurchaseProposalStatus } }[],
+    userId: string,
+  ): Promise<void> {
+    const alreadyNotified = new Set<string>();
+    for (const a of applied) {
+      if (a.saved.status === PurchaseProposalStatus.PURCHASED) {
+        alreadyNotified.add(a.line.proposal.id.toString());
+      }
+    }
+    for (const proposalId of new Set(lines.map((l) => l.proposal.id))) {
+      try {
+        if (!alreadyNotified.has(proposalId.toString())) {
+          await this.proposals.notifyIfFullyPurchased(proposalId, userId);
+        }
+      } catch (error) {
+        this.logger.error(
+          `Không gửi được tin đủ hàng của đề xuất ${proposalId} sau khi đóng dòng kẹt phần lố nhỏ: ${(error as Error).message}`,
+        );
+      }
+    }
   }
 
   async reject(

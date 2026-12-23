@@ -21,7 +21,7 @@ import {
   isSteelBarMaterial,
   materialRoundsUp,
 } from '../../common/utils/countable-unit.util';
-import { fmtVnQty, issueCap } from '../../common/utils/count-qty.util';
+import { fmtVnQty, issueCap, issueCapFromTotal } from '../../common/utils/count-qty.util';
 import { draftSlipKey, loadDraftSlipQty } from '../../common/utils/issue-slip-draft.util';
 import { lockBusinessKey } from '../../common/utils/advisory-lock.util';
 import {
@@ -51,8 +51,15 @@ import { PackagingIssueResponseDto } from './dto/packaging-issue-response.dto';
 const round4 = (n: number): number => Math.round(n * 1e4) / 1e4 + 0;
 
 /** Số còn lập phiếu trong kế hoạch: hàng đếm làm tròn lên PHẦN CÒN LẠI (base = trần − đã xuất) TRƯỚC, rồi mới trừ phiếu chờ ký (23/12/2026); số âm (vượt thật) giữ nguyên để không giấu bất thường. */
-const planRemaining = (base: number, pending: number, countable: boolean): number =>
-  countable && base > 0 ? round4(issueCap(base, true) - pending) : round4(base - pending);
+const planRemaining = (
+  required: number,
+  issued: number,
+  pending: number,
+  countable: boolean,
+): number =>
+  countable && round4(required - issued) > 0
+    ? round4(issueCapFromTotal(required, issued, true) - pending)
+    : round4(required - issued - pending);
 
 const PACKAGING_ISSUE_INCLUDE = {
   productionOrder: {
@@ -324,8 +331,9 @@ export class PackagingIssuesService {
     );
     const checkedCappedQty = round4(item.qtyPerUnit.toNumber() * checkedUnits);
     // Hàng đếm (22/12/2026): lấy min(định mức, Chuyền kiểm) - đã xuất rồi ceil MỘT lần.
-    return issueCap(
-      round4(Math.min(plannedQty, checkedCappedQty) - issuedSoFar),
+    return issueCapFromTotal(
+      Math.min(plannedQty, checkedCappedQty),
+      issuedSoFar,
       p.countable ?? false,
     );
   }
@@ -360,7 +368,7 @@ export class PackagingIssuesService {
       const issuedSoFar = round4(await this.sumIssued(tx, order.id, materialBigId));
       const remaining = round4(plannedQty - issuedSoFar);
       const countable = p.countable ?? false;
-      const cap = issueCap(remaining, countable);
+      const cap = issueCapFromTotal(plannedQty, issuedSoFar, countable);
       if (dto.issuedQty > cap) {
         throw new BadRequestException(
           `Số lượng xuất (${fmtVnQty(dto.issuedQty)}) vượt quá số lượng còn có thể xuất cho vật tư ${dto.materialId} ` +
@@ -385,7 +393,7 @@ export class PackagingIssuesService {
         order.productionInvoiceItemId,
       );
       const checkedCappedQty = round4(item.qtyPerUnit.toNumber() * checkedUnits);
-      const remainingByCheck = issueCap(round4(checkedCappedQty - issuedSoFar), countable);
+      const remainingByCheck = issueCapFromTotal(checkedCappedQty, issuedSoFar, countable);
       if (dto.issuedQty > remainingByCheck) {
         throw new ConflictException(
           `Chỉ ${checkedUnits}/${order.quantity} sản phẩm đã qua Chuyền kiểm (đã xuất ${issuedSoFar}, ` +
@@ -612,7 +620,8 @@ export class PackagingIssuesService {
             // Rà soát 18/12/2026: trừ cả phần đang trên phiếu chờ ký (còn LẬP phiếu được bao nhiêu).
             // Hàng đếm (22/12/2026): min rồi ceil MỘT lần.
             remainingToIssue: planRemaining(
-              round4(Math.min(requiredQty, checkedCappedQty) - issuedQty),
+              Math.min(requiredQty, checkedCappedQty),
+              issuedQty,
               pendingSlipQty,
               countable,
             ),

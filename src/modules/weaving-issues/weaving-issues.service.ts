@@ -15,7 +15,7 @@ import {
   isSteelBarMaterial,
   materialRoundsUp,
 } from '../../common/utils/countable-unit.util';
-import { fmtVnQty, issueCap } from '../../common/utils/count-qty.util';
+import { fmtVnQty, issueCap, issueCapFromTotal } from '../../common/utils/count-qty.util';
 import { auditEvent } from '../../common/utils/audit-event.util';
 import { AppClsStore } from '../../common/interfaces/cls-store.interface';
 import {
@@ -628,7 +628,9 @@ export class WeavingIssuesService {
     const remaining = round4(p.plannedQty - issuedQty - draftQty);
     // Hàng đếm (22/12/2026): cấp kèm tới ceil(phần còn lại).
     const countable = p.countable ?? false;
-    const cap = countable ? issueCap(remaining, true) : remaining;
+    const cap = countable
+      ? issueCapFromTotal(p.plannedQty, round4(issuedQty + draftQty), true)
+      : remaining;
     if (p.qty > cap) {
       throw new BadRequestException(
         `Vật tư ${p.materialCode}: cấp kèm ${fmtVnQty(p.qty)} vượt định mức còn lại ${fmtVnQty(Math.max(0, cap))}` +

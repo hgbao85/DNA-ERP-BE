@@ -4,6 +4,8 @@
  * File thuần (không Prisma / Nest) - dùng chung cho hiển thị đơn nháp, phiếu in và lúc Giám đốc duyệt đơn.
  */
 
+import { roundUpQty } from '../../common/utils/countable-unit.util';
+
 const round4 = (n: number) => Math.round(n * 10_000) / 10_000;
 
 /**
@@ -14,10 +16,13 @@ export function groupKeyOf(item: {
   spec: string | null;
   stockLengthMm: number | null;
   material: { code: string; spec: string | null };
+  /** Kho nhận thật (23/12): có thì nối thêm vào khoá - mỗi kho nhận riêng nên làm tròn riêng; không truyền (phiếu in) thì giữ khoá cũ. */
+  warehouseCode?: string | null;
 }): string {
   // Quy cách rỗng / toàn khoảng trắng coi như không có ('' ≡ null): rơi về quy cách vật tư, không có nữa thì ''.
   const spec = item.spec?.trim() || item.material.spec?.trim() || '';
-  return `${item.material.code}|${spec}|${item.stockLengthMm ?? ''}`;
+  const base = `${item.material.code}|${spec}|${item.stockLengthMm ?? ''}`;
+  return item.warehouseCode ? `${base}|${item.warehouseCode}` : base;
 }
 
 export interface RoundingLine {
@@ -53,7 +58,7 @@ export function planOrderRounding(lines: RoundingLine[]): RoundingPlan[] {
   for (const [groupKey, group] of groups) {
     if (!group.every((l) => l.roundUp)) continue;
     const total = round4(group.reduce((s, l) => s + l.qty, 0));
-    const roundedTotal = Math.ceil(total);
+    const roundedTotal = roundUpQty(total);
     const delta = round4(roundedTotal - total);
     if (delta <= 0) continue;
     let carrier: bigint | null = null;

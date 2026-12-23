@@ -1,5 +1,6 @@
 import { join } from 'path';
 import ExcelJS from 'exceljs';
+import { dropCountNoise } from '../../common/utils/countable-unit.util';
 import { fmtVnQty } from '../../common/utils/count-qty.util';
 import { groupKeyOf } from './supplier-order-rounding.util';
 
@@ -43,6 +44,8 @@ export interface PrintItemInput {
   wastePct: number;
   /** Phần làm tròn lên đã cộng vào purchaseQty của dòng này (đơn nháp); tuỳ chọn, mặc định 0. */
   roundUpQty?: number;
+  /** Vật tư làm tròn khi mua (hàng đếm): tổng nhóm bỏ phần lố < 0,001 (vd 3 lệnh 0,6667 = 2, không phải 2,0001). */
+  roundUp?: boolean;
 }
 
 /**
@@ -137,7 +140,8 @@ export function buildPrintRows(items: PrintItemInput[]): PrintRow[] {
     }
     const normQty = round4([...requiredByOrder.values()].reduce((s, n) => s + n, 0));
     const wasteQty = round4([...wasteByOrder.values()].reduce((s, n) => s + n, 0));
-    const proposedQty = round4(group.reduce((s, it) => s + it.purchaseQty, 0));
+    const proposedSum = round4(group.reduce((s, it) => s + it.purchaseQty, 0));
+    const proposedQty = group.every((it) => it.roundUp) ? dropCountNoise(proposedSum) : proposedSum;
     const name = [
       first.materialName,
       first.spec,

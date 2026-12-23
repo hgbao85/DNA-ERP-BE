@@ -176,11 +176,12 @@ describe('PurchaseReceiptsService.receive - số lẻ hàng đếm (P3 nhận)',
     );
   });
 
-  it('P3-AC3: gõ Ô2 = 1 với Ô1 lẻ vẫn là có quy đổi -> chỉ cảnh báo, không chặn', async () => {
+  // 23/12 (rà soát lỗi 3): đổi kỳ vọng - Ô2 = 1 nhân không đổi gì nên KHÔNG phải quy đổi thật, hàng đếm lẻ bị chặn.
+  it('P3-AC3: gõ Ô2 = 1 với Ô1 lẻ không phải quy đổi thật -> chặn 400 như không quy đổi', async () => {
     setup(line('Hộp'));
-    const res = await receive({ unitRateQty: 4.5, supplierUnitQty: 1, deliveredQty: 1 });
-    expect(res.receivedQty).toBe(4.5);
-    expect((res as unknown as { warnings: string[] }).warnings).toHaveLength(1);
+    await expect(
+      receive({ unitRateQty: 4.5, supplierUnitQty: 1, deliveredQty: 1 }),
+    ).rejects.toThrow(/số nhận phải là số nguyên/);
   });
 
   it('ca biên: có quy đổi mà tổng nguyên (Ô1 2,5 x Ô2 4 = 10) -> qua, không cảnh báo', async () => {

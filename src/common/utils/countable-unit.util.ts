@@ -99,9 +99,19 @@ export function materialRoundsUp(
   return shouldRoundUp(m.purchaseRoundUp, m.unit, list);
 }
 
-/** Làm tròn lên số nguyên (round4 trước để 3,00000001 không thành 4). */
+/**
+ * Bỏ phần lố nhỏ (< 0,001) trên một số nguyên dương: 3 lệnh 0,6667 cộng ra 2,0001 coi là 2. Tính bằng phần vạn nguyên
+ * (không trừ số thực: 2,001 - 2 ra 0,00099999 sẽ sai). Nhu cầu < 1 (vd 0,0009) giữ nguyên để làm tròn lên thành 1.
+ */
+export function dropCountNoise(qty: number): number {
+  const u = Math.round(qty * 10_000);
+  const n = Math.floor(u / 10_000);
+  return n >= 1 && u - n * 10_000 < 10 ? n : u / 10_000;
+}
+
+/** Làm tròn lên số nguyên (round4 trước, bỏ phần lố < 0,001: 3,00000001 không thành 4, 2,0001 không thành 3). */
 export function roundUpQty(qty: number): number {
-  return Math.ceil(round4(qty));
+  return Math.ceil(dropCountNoise(qty));
 }
 
 /** Số hiển thị: làm tròn lên khi roundUp, ngược lại giữ nguyên. */

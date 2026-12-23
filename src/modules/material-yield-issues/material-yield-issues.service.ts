@@ -25,7 +25,7 @@ import {
   isSteelBarMaterial,
   materialRoundsUp,
 } from '../../common/utils/countable-unit.util';
-import { fmtVnQty, issueCap } from '../../common/utils/count-qty.util';
+import { fmtVnQty, issueCap, issueCapFromTotal } from '../../common/utils/count-qty.util';
 import { draftSlipKey, loadDraftSlipQty } from '../../common/utils/issue-slip-draft.util';
 import { Paginated } from '../../common/dto/paginated-response.dto';
 import { PaginationQueryDto } from '../../common/dto/pagination-query.dto';
@@ -82,8 +82,15 @@ const PRODUCTION_WAREHOUSE_CODE = 'PRODUCTION';
 const round4 = (n: number): number => Math.round(n * 1e4) / 1e4 + 0;
 
 /** Số còn lập phiếu trong kế hoạch: hàng đếm làm tròn lên PHẦN CÒN LẠI (base = định mức − đã xuất) TRƯỚC, rồi mới trừ phiếu chờ ký (23/12/2026); số âm (vượt thật) giữ nguyên để không giấu bất thường. Cùng cách với material-issues / packaging-issues. */
-const planRemaining = (base: number, pending: number, countable: boolean): number =>
-  countable && base > 0 ? round4(issueCap(base, true) - pending) : round4(base - pending);
+const planRemaining = (
+  required: number,
+  issued: number,
+  pending: number,
+  countable: boolean,
+): number =>
+  countable && round4(required - issued) > 0
+    ? round4(issueCapFromTotal(required, issued, true) - pending)
+    : round4(required - issued - pending);
 
 /**
  * Xuất kho nguyên liệu thô Vật tư thành phẩm (Sắt La → Pat, Thanh nhôm → chân nhôm) cho Phôi -
@@ -281,7 +288,7 @@ export class MaterialYieldIssuesService {
     );
     const issuedSoFar = await this.sumIssued(tx, p.order.id, p.materialBigId);
     // Hàng đếm (22/12/2026): xuất tới ceil(phần còn lại); trần này dùng cho cả lập phiếu XK (assertSlipQuotasInTx).
-    return issueCap(requiredQty - issuedSoFar, p.countable ?? false);
+    return issueCapFromTotal(requiredQty, issuedSoFar, p.countable ?? false);
   }
 
   /** Ghi 1 lần xuất TRONG transaction của người gọi. */
@@ -316,7 +323,7 @@ export class MaterialYieldIssuesService {
       const issuedSoFar = await this.sumIssued(tx, order.id, materialBigId);
       const remaining = requiredQty - issuedSoFar;
       const countable = p.countable ?? false;
-      const cap = issueCap(remaining, countable);
+      const cap = issueCapFromTotal(requiredQty, issuedSoFar, countable);
       if (dto.issuedQty > cap) {
         throw new BadRequestException(
           `Số lượng xuất (${fmtVnQty(dto.issuedQty)}) vượt quá số lượng còn có thể xuất cho vật tư ${material.name} ` +
@@ -612,7 +619,7 @@ export class MaterialYieldIssuesService {
         issuedQty,
         // Rà soát 18/12/2026: trừ cả phần đang trên phiếu chờ ký.
         // Hàng đếm: làm tròn lên phần còn lại TRƯỚC, rồi mới trừ phiếu chờ ký (23/12/2026).
-        remainingToIssue: planRemaining(round4(v.required - issuedQty), pendingSlipQty, countable),
+        remainingToIssue: planRemaining(v.required, issuedQty, pendingSlipQty, countable),
         pendingSlipQty,
         countable,
       });

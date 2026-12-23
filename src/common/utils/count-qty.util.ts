@@ -15,6 +15,19 @@ export function issueCap(remaining: number, countable: boolean): number {
   return countable ? roundUpQty(remaining) : remaining;
 }
 
+/**
+ * Trần xuất tính từ TỔNG định mức và số đã xuất (vòng 2, 23/12/2026). Hàng đếm: làm tròn TỔNG định mức lên rồi trừ phần
+ * đã xuất (định mức 2,0001, đã xuất 2 -> 0, không treo "còn 1"), kẹp >= 0. Đã xuất lẻ (dữ liệu cũ) thì giữ cách cũ
+ * ceil(định mức - đã xuất) để không cho xuất lố quá định mức. Hàng không đếm: round4(định mức - đã xuất) như cũ.
+ */
+export function issueCapFromTotal(required: number, issued: number, countable: boolean): number {
+  const diff = Math.round((required - issued) * 10000) / 10000;
+  if (!countable) return diff > 0 ? diff : 0;
+  if (!isWholeQty(issued)) return issueCap(diff, true);
+  const rest = roundUpQty(required) - Math.round(issued);
+  return rest > 0 ? rest : 0;
+}
+
 export interface AssertWholeQtyArgs {
   qty: number;
   /** Vật tư này có tính theo đơn vị đếm không (materialRoundsUp). false thì không kiểm. */
