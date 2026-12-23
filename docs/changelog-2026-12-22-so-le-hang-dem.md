@@ -109,6 +109,14 @@ cảnh báo) và báo 4 lỗi. Đã sửa, test viết trước và đỏ đúng
   vật tư giữa làm tròn và nhận hàng; "(cả vật tư còn thiếu N)" chưa tách theo kho; tin "đủ hàng" có thể gửi 2 lần khi 2 dòng cùng
   đề xuất xong cùng lượt nhận (có từ trước).
 
+## Tính lại số mua bỏ phần lố dưới 0,001 (23/12, IT phía kho sửa)
+
+- Lỗi: hàng đếm cần 2,0001, đã có / đã nhận 2, lượt tính lại số mua đẻ thêm dòng mua 0,0001; duyệt đơn làm tròn thành mua thừa 1.
+- Sửa: hàng đếm (hoặc vật tư bật "Làm tròn khi mua") đã có hàng mà chỉ còn thiếu dưới 0,001 thì coi là đủ (`isTinyShortage`), kể cả khi
+  hàng đã ký đang chờ về. Dòng 0,0001 cũ chưa ký tự đóng ở lần tính lại. Xem trước ở màn duyệt lệnh dùng chung công thức.
+- Vật tư bật "Làm tròn khi mua": cần 2,0001 mua 2 (trước đây 3). Chưa có gì mà cần 0,0009 vẫn mua 1. Hàng cân đo (kg, m) không đổi.
+- Không migration. Test: `non-steel-tiny-shortage.spec.ts`, `so-le-tinh-lai-mua.integration.spec.ts`.
+
 ## Ghi chú deploy
 
 - Có 1 migration (`20261222200000_don_vi_dem`, chỉ thêm cột có mặc định). Chạy trước khi đưa BE mới lên. Không biến môi trường mới.

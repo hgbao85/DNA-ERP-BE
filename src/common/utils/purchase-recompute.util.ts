@@ -8,6 +8,7 @@ import {
   resolvePurchaseMaterialNotices,
 } from '../../modules/purchase-proposals/purchase-proposal-notify.util';
 import { effectiveOrderQty } from '../../modules/purchase-proposals/purchase-order-qty.util';
+import { isTinyShortage } from './countable-unit.util';
 
 const logger = new Logger('PurchaseRecompute');
 
@@ -177,8 +178,11 @@ export function isUnsignedStatus(status: PurchaseProposalStatus): boolean {
 export function planPurchaseRecompute(
   allItems: PurchaseRecomputeItem[],
   newBuyQty: number,
-  /** Luồng huỷ lệnh theo SKU: hạ buyQty dòng đã ký xuống nhu cầu mới (xem `planSignedLowering`). Mặc định không. */
-  opts: { lowerSignedOnDrop?: boolean } = {},
+  /**
+   * lowerSignedOnDrop: luồng huỷ lệnh theo SKU - hạ buyQty dòng đã ký xuống nhu cầu mới (xem `planSignedLowering`), mặc định không.
+   * countable (23/12/2026): hàng đếm - hàng đã ký chờ về đủ, chỉ hụt phần lố < 0,001 thì không tách thêm dòng mua.
+   */
+  opts: { lowerSignedOnDrop?: boolean; countable?: boolean } = {},
 ): PurchaseRecomputePlan {
   // Lỗi C: dòng mua tồn chung (sharedPool) không thuộc lệnh nào - lượt tính theo lệnh coi như không có chúng.
   const items = allItems.filter((i) => !i.sharedPool);
@@ -210,7 +214,9 @@ export function planPurchaseRecompute(
     (s, i) => s + Math.max(0, effectiveOrderQty(i.buyQty, i.orderQty) - i.receivedQty),
     0,
   );
-  const need = signed.length > 0 ? Math.max(0, newBuyQty - pendingSigned) : newBuyQty;
+  const rest = signed.length > 0 ? Math.max(0, newBuyQty - pendingSigned) : newBuyQty;
+  const need =
+    opts.countable === true && isTinyShortage(rest, pendingSigned) && signed.length > 0 ? 0 : rest;
 
   // "Nhu cầu giảm" so với số CẦN MUA lúc ký (buyQty), KHÔNG so với số thực mua (orderQty người mua làm tròn lên): cần 406, mua
   // tròn 450, tính lại vẫn cần 406 thì không phải nhu cầu giảm - so với 450 sẽ báo sai ở mọi lần tính lại. Số báo cho người mua

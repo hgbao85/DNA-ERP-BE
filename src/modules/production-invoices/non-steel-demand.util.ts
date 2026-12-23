@@ -19,6 +19,7 @@ import {
   toRecomputeItem,
 } from '../../common/utils/purchase-recompute.util';
 import { purchaseBuyQtyWithWaste } from '../../common/utils/purchase-waste.util';
+import { isTinyShortage, roundUpQty } from '../../common/utils/countable-unit.util';
 import type { PrismaServiceType } from '../../prisma/prisma.service';
 import { loadBomOptionExclusions } from '../bom-revisions/bom-option.util';
 import {
@@ -102,6 +103,8 @@ export function missingWarehousePreviewMessage(
  *   buyQty = nhu cầu × (1 + % hao mua) − (tồn khả dụng + phần lệnh đã xuất + hàng đang chuyển từ xưởng cũ)
  * rồi làm tròn lên theo `Material.purchaseRoundUp`: `defaultRoundUp = false` (vật tư tiêu hao: chỉ true mới ceil) hoặc
  * `true` (vật tư thành phẩm: chỉ false mới giữ thập phân).
+ * 23/12/2026: hàng đếm (`countable`) hoặc vật tư làm tròn lên mà chỉ còn thiếu phần lố < 0,001 (cần 2,0001, đã có 2) thì coi là đủ,
+ * không đẻ dòng mua 0,0001 (duyệt đơn sẽ làm tròn thành mua thừa 1). Hàng cân đo giữ nguyên số.
  */
 export function nonSteelBuyQty(args: {
   required: number;
@@ -111,20 +114,22 @@ export function nonSteelBuyQty(args: {
   wastePct: number;
   purchaseRoundUp: boolean | null | undefined;
   defaultRoundUp: boolean;
+  /** Vật tư tính theo đơn vị đếm (materialRoundsUp) mà số mua của từng lệnh vẫn giữ lẻ - chỉ dùng để bỏ phần thiếu < 0,001. */
+  countable?: boolean;
 }): { consumeQty: number; buyQty: number } {
   const consumeQty = Math.min(
     Math.max(0, args.required - args.ownConsumedQty - args.inTransitQty),
     args.available,
   );
-  const buyQtyRaw = purchaseBuyQtyWithWaste(
-    args.required,
-    args.available + args.ownConsumedQty + args.inTransitQty,
-    args.wastePct,
-  );
+  const covered = args.available + args.ownConsumedQty + args.inTransitQty;
+  const buyQtyRaw = purchaseBuyQtyWithWaste(args.required, covered, args.wastePct);
   const roundUp = args.defaultRoundUp
     ? args.purchaseRoundUp !== false
     : args.purchaseRoundUp === true;
-  return { consumeQty, buyQty: roundUp ? Math.ceil(buyQtyRaw) : buyQtyRaw };
+  if ((roundUp || args.countable === true) && isTinyShortage(buyQtyRaw, covered)) {
+    return { consumeQty, buyQty: 0 };
+  }
+  return { consumeQty, buyQty: roundUp ? roundUpQty(buyQtyRaw) : buyQtyRaw };
 }
 
 /** "Có thể dùng" hiển thị = phần trừ vào nhu cầu trong công thức trên. */
@@ -669,6 +674,7 @@ export function previewNewBuyQty(
   materialId: bigint,
   spec: string | undefined,
   newBuyQty: number,
+  opts: { countable?: boolean } = {},
 ): number {
   const group = sortItemsById(
     ctx.existingItems.filter(
@@ -676,7 +682,7 @@ export function previewNewBuyQty(
         it.materialId === materialId && (spec === undefined || (it.spec?.trim() ?? '') === spec),
     ),
   );
-  const plan = planPurchaseRecompute(group.map(toRecomputeItem), newBuyQty);
+  const plan = planPurchaseRecompute(group.map(toRecomputeItem), newBuyQty, opts);
   if (plan.update) return plan.update.buyQty;
   if (plan.create) return plan.create.buyQty;
   return 0;
