@@ -58,17 +58,18 @@ export function setsPassed(
 }
 
 /**
- * D2: số bộ còn đóng được = min(đã qua KCS chuyền kiểm, số lượng lệnh) − đã đóng. Không âm. 22/12/2026: bộ nhận từ SKU đã huỷ
- * (receivedQty, nằm trong packedQty) không cần qua chuyền kiểm của lệnh này; bộ đang chuyển tới (inTransitQty) giữ chỗ số lượng lệnh.
+ * D2: số bộ còn đóng được = min(đã qua KCS chuyền kiểm, số lượng lệnh) − đã đóng. Không âm. Bộ lệnh không tự
+ * làm (notMadeQty, nằm trong packedQty: nhận từ SKU đã huỷ 22/12/2026, đóng gói đầu kỳ 23/12/2026) không cần qua chuyền kiểm của lệnh
+ * này; bộ đang chuyển tới (inTransitQty) giữ chỗ số lượng lệnh.
  */
 export function packingAvailable(input: {
   orderQty: number;
   setsPassed: number;
   packedQty: number;
-  receivedQty?: number;
+  notMadeQty?: number;
   inTransitQty?: number;
 }): number {
-  const bySets = input.setsPassed + (input.receivedQty ?? 0);
+  const bySets = input.setsPassed + (input.notMadeQty ?? 0);
   const byOrder = input.orderQty - (input.inTransitQty ?? 0);
   return Math.max(0, Math.min(bySets, byOrder) - input.packedQty);
 }

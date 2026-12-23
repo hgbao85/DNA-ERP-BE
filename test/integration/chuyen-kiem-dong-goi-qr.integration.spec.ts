@@ -568,6 +568,43 @@ describe('Chuyền kiểm + Đóng gói QR (integration, real Postgres)', () => 
     );
   });
 
+  it('(d2) 23/12/2026: hàng đóng gói đầu kỳ không tính vào trần KCS chuyền kiểm - đóng được đủ bộ cuối', async () => {
+    const world = await newLenh(5, { a: 5, b: 10 });
+    await h.prisma.packagingRecord.create({
+      data: {
+        productionInvoiceItemId: world.itemIds[0],
+        boxesPacked: 2,
+        note: 'Đóng gói đầu kỳ - test',
+        packedById: keeper,
+        isOpening: true,
+      },
+    });
+    // Mới 1 bộ của lệnh qua chuyền kiểm: đóng được đúng 1, bộ thứ 2 vẫn chặn.
+    await grade((await reportCk(world, pieceA, 1)).batch.id, 1);
+    await grade((await reportCk(world, pieceB, 2)).batch.id, 2);
+    expect(await ck.packingDetail(world.itemIds[0])).toMatchObject({
+      totalQty: 5,
+      packedQty: 2,
+      setsPassed: 1,
+      availableQty: 1,
+    });
+    // Màn thủ kho đọc cùng số với trần lúc ghi, không phải số còn lại của lệnh.
+    expect(await pis.getPackaging(world.piId.toString(), itemOf(world))).toMatchObject({
+      remainingQty: 3,
+      availableQty: 1,
+      setsPassed: 1,
+      inTransitQty: 0,
+    });
+    expect(msg(await err(pack(world, 2)))).toMatch(/trong đó 2 bộ đầu kỳ.*còn đóng được 1/);
+    await pack(world, 1);
+    // Đủ 3 bộ lệnh tự làm đã qua kiểm: đóng nốt 2 bộ cuối, không vượt số lượng lệnh.
+    await grade((await reportCk(world, pieceA, 2)).batch.id, 2);
+    await grade((await reportCk(world, pieceB, 4)).batch.id, 4);
+    await pack(world, 2);
+    expect(await sumPacked(world)).toBe(5);
+    expect(msg(await err(pack(world, 1)))).toMatch(/vượt quá số còn có thể đóng/);
+  });
+
   it('(f) tranh chấp: 2 lần báo chuyền kiểm / đóng gói cùng lúc không vượt trần', async () => {
     const world = await newLenh(4, { a: 4, b: 8 });
     const ckKey = `transfer-check:${world.itemIds[0]}:${pieceA}`;
