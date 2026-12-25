@@ -2296,35 +2296,13 @@ describe('ProductionBatchesService', () => {
     });
   });
 
-  describe('getReadyPoolQty', () => {
-    it('trả Map rỗng khi truyền mảng pieceIds rỗng - không query gì', async () => {
-      const result = await service.getReadyPoolQty([]);
+  // Cách tính trên dữ liệu thật: test/integration/mua-theo-cay-nhan-le.integration.spec.ts.
+  describe('getPieceSupply', () => {
+    it('không có mảnh nào thì trả rỗng, không query', async () => {
+      const result = await service.getPieceSupply(1n, []);
 
-      expect(result.size).toBe(0);
+      expect([result.usable.size, result.taken.size, result.made.size]).toEqual([0, 0, 0]);
       expect(prisma.productionBatch.findMany).not.toHaveBeenCalled();
-    });
-
-    it('gộp Σ reportedQty (QC_DONE, stage=PHOI) TOÀN HỆ THỐNG - không lọc theo productionOrderId, trừ đi phần đã chuyển kho', async () => {
-      prisma.productionBatch.findMany.mockResolvedValue([
-        { pieceId: 40n, reportedQty: 20 }, // đơn hàng A
-        { pieceId: 40n, reportedQty: 15 }, // đơn hàng B khác - vẫn cộng chung 1 pool
-      ]);
-      prisma.warehouseTransferPieceItem.findMany.mockResolvedValue([
-        { pieceId: 40n, quantity: 10 },
-      ]);
-
-      const result = await service.getReadyPoolQty([40n]);
-
-      expect(result.get('40')).toBe(25); // (20 + 15) - 10
-    });
-
-    it('không âm - qty đã chuyển vượt qty QC_DONE thì kẹp về 0', async () => {
-      prisma.productionBatch.findMany.mockResolvedValue([{ pieceId: 40n, reportedQty: 5 }]);
-      prisma.warehouseTransferPieceItem.findMany.mockResolvedValue([{ pieceId: 40n, quantity: 8 }]);
-
-      const result = await service.getReadyPoolQty([40n]);
-
-      expect(result.get('40')).toBe(0);
     });
   });
 

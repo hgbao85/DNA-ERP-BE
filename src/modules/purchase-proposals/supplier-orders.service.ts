@@ -27,7 +27,9 @@ import {
   PreparedBossApprove,
   PurchaseProposalsService,
 } from './purchase-proposals.service';
+import { ProductionInvoicesService } from '../production-invoices/production-invoices.service';
 import { effectiveOrderQty } from './purchase-order-qty.util';
+import { PURCHASE_TX_OPTIONS } from '../production-invoices/purchase-tx-options';
 import { supplierOrderCode, vnYear } from './supplier-order-code.util';
 import { recomputeProposalStatus } from './purchase-proposal-status.util';
 import { loadLenhDisplayCodes } from '../../common/utils/lenh-code.util';
@@ -111,6 +113,7 @@ export class SupplierOrdersService {
     private readonly realtime: RealtimeService,
     // @Optional để test tự dựng provider khỏi khai báo; module là @Global nên app thật luôn có.
     @Optional() private readonly countableUnits?: CountableUnitsService,
+    @Optional() private readonly productionInvoices?: ProductionInvoicesService,
   ) {}
 
   private async countableList(): Promise<readonly string[]> {
@@ -221,7 +224,7 @@ export class SupplierOrdersService {
         );
       }
       return order.id;
-    });
+    }, PURCHASE_TX_OPTIONS);
 
     const result = await this.findOrThrow(orderId.toString());
     await this.audit(AuditAction.CREATE, result, null, {
@@ -262,6 +265,7 @@ export class SupplierOrdersService {
     // thấy còn 2 dòng nên không lần nào huỷ đơn, để lại đơn nháp rỗng. Nay đếm lại sau khoá đơn (lockDraft FOR UPDATE
     // xếp hàng 2 lần gỡ), và chỉ gỡ khi dòng vẫn còn trong đơn.
     const emptied = await this.prisma.$transaction(async (tx) => {
+      await this.lockProposals(tx, [item.proposalId]);
       await this.lockDraft(tx, order.id);
       const { count } = await tx.purchaseProposalItem.updateMany({
         where: { id: bigItemId, supplierOrderId: order.id },
@@ -282,7 +286,7 @@ export class SupplierOrdersService {
         });
       }
       return left === 0;
-    });
+    }, PURCHASE_TX_OPTIONS);
     await this.audit(AuditAction.UPDATE, order, null, {
       event: 'supplier-order-item-removed',
       itemId,
@@ -313,6 +317,10 @@ export class SupplierOrdersService {
       );
     }
     await this.prisma.$transaction(async (tx) => {
+      await this.lockProposals(
+        tx,
+        order.items.map((it) => it.proposalId),
+      );
       await this.lockDraft(tx, order.id);
       await tx.purchaseProposalItem.updateMany({
         where: { supplierOrderId: order.id },
@@ -326,7 +334,7 @@ export class SupplierOrdersService {
           cancelReason: reason,
         },
       });
-    });
+    }, PURCHASE_TX_OPTIONS);
     await this.audit(AuditAction.UPDATE, order, null, {
       event: 'supplier-order-cancelled',
       reason,
@@ -377,6 +385,7 @@ export class SupplierOrdersService {
     const units = await this.countableList();
     const unsignedIds = new Set([...byProposal.values()].flat().map((x) => x.toString()));
     const roundings = await this.prisma.$transaction(async (tx) => {
+      await this.lockProposals(tx, [...byProposal.keys()]);
       await this.lockDraft(tx, order.id);
       for (const p of prepared) {
         await this.purchaseProposalsService.applyBossApproveTx(
@@ -679,7 +688,7 @@ export class SupplierOrdersService {
         await recomputeProposalStatus(tx, pid);
       }
       return stillOpen.map((it) => it.id.toString());
-    });
+    }, PURCHASE_TX_OPTIONS);
     await this.audit(AuditAction.UPDATE, order, null, {
       event: 'supplier-order-revised',
       revision: order.revision + 1,
@@ -711,6 +720,8 @@ export class SupplierOrdersService {
    * nào - người mua đặt NCC khác bằng đơn mới (số đơn mới theo NCC mới, phiếu ký mới chỉ gồm phần thiếu). Phần "mua dư" chưa về
    * thì bỏ. Đơn gộp: hàng về đã chia lệnh sớm trước (YC8), nên phần thiếu tự rơi vào các lệnh xếp sau. Dòng mới vẫn hiện ở "Vật
    * tư cần về" (đếm dòng NEW) tới khi về đủ; lượt tính lại đề xuất tự nhận dòng NEW này là dòng đang mở của vật tư.
+   * 24/12/2026: đóng xong thì tính lại ngay các vật tư vừa đóng của từng lệnh (recomputeAfterShortClose), số mua lại theo tồn và nhu cầu hiện tại.
+   * Dòng sắt cây (có chiều dài) không nằm trong lượt này: nhu cầu sắt chỉ tính khi duyệt phương án cắt.
    */
   async closeShortage(
     id: string,
@@ -738,7 +749,7 @@ export class SupplierOrdersService {
     const trimmed = reason.trim();
     const now = new Date();
 
-    const result = await this.prisma.$transaction(async (tx) => {
+    await this.prisma.$transaction(async (tx) => {
       // Cùng khoá với nhận hàng (applyItemReceipt) - Kho nhận xen giữa thì đọc lại số đã nhận mới nhất.
       for (const pid of proposalIds) {
         await lockBusinessKey(tx, `purchase-proposal-mutate:${pid}`);
@@ -815,14 +826,24 @@ export class SupplierOrdersService {
       for (const pid of proposalIds) {
         await recomputeProposalStatus(tx, pid);
       }
-      return closed;
-    });
+      // Nhật ký ghi TRONG transaction: ghi sau commit mà lỗi thì dòng đã đóng nhưng bước tính lại bên dưới bị bỏ, không ai được báo.
+      await this.audit(
+        AuditAction.UPDATE,
+        order,
+        null,
+        { event: 'supplier-order-short-closed', reason: trimmed, items: closed },
+        tx,
+      );
+    }, PURCHASE_TX_OPTIONS);
 
-    await this.audit(AuditAction.UPDATE, order, null, {
-      event: 'supplier-order-short-closed',
-      reason: trimmed,
-      items: result,
-    });
+    // Trả kết quả sau khi tính lại xong để người mua không kịp đặt theo số cũ.
+    await this.productionInvoices?.recomputeAfterShortClose(
+      picked
+        .filter((it) => it.stockLengthMm == null)
+        .flatMap(({ materialId, proposal: { productionInvoiceId } }) =>
+          productionInvoiceId == null ? [] : [{ productionInvoiceId, materialId }],
+        ),
+    );
     // Đề xuất đủ hàng nhờ đóng phần thiếu (không sinh dòng mới) thì cũng báo "đủ hàng" như khi nhận hàng (13/11/2026).
     for (const pid of proposalIds) {
       await this.purchaseProposalsService.notifyIfFullyPurchased(pid, actorUserId);
@@ -1021,6 +1042,15 @@ export class SupplierOrdersService {
     return row?.seq ?? null;
   }
 
+  /**
+   * Khoá đề xuất TRƯỚC khoá đơn (24/12/2026): lượt tính lại dòng mua giữ khoá đề xuất rồi mới khoá đơn nháp để huỷ đơn rỗng - khoá
+   * ngược thứ tự thì duyệt đơn cùng lúc "Đóng phần thiếu" bị khoá chéo (lỗi 500). Theo id tăng dần để 2 đơn không khoá chéo nhau.
+   */
+  private async lockProposals(tx: PrismaTx, proposalIds: readonly bigint[]): Promise<void> {
+    const sorted = [...new Set(proposalIds)].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+    for (const pid of sorted) await lockBusinessKey(tx, `purchase-proposal-mutate:${pid}`);
+  }
+
   // Khoá + tái kiểm DRAFT trong transaction - đơn có thể vừa được duyệt/huỷ ở tab khác.
   private async lockDraft(tx: PrismaTx, orderId: bigint): Promise<void> {
     const [row] = await tx.$queryRaw<{ status: SupplierOrderStatus }[]>`
@@ -1067,9 +1097,9 @@ export class SupplierOrdersService {
     order: OrderRow,
     oldValue: unknown,
     newValue: unknown,
+    db: PrismaServiceType | PrismaTx = this.prisma,
   ): Promise<void> {
-    const auditLogClient = this.prisma as unknown as Pick<PrismaClient, 'auditLog'>;
-    await writeAuditLog(auditLogClient, this.cls, {
+    await writeAuditLog(db as unknown as Pick<PrismaClient, 'auditLog'>, this.cls, {
       action,
       tableName: 'SupplierOrder',
       recordId: order.id.toString(),

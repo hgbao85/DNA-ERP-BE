@@ -20,7 +20,15 @@ describe('ProductionInvoicesService.retryProductionOrder - mua ngoài sắt', ()
   let prisma: {
     productionInvoice: { findUnique: jest.Mock };
     productionInvoiceItem: { findUnique: jest.Mock };
-    productionOrder: { findUnique: jest.Mock; findFirst: jest.Mock; findMany: jest.Mock };
+    productionOrder: {
+      findUnique: jest.Mock;
+      findFirst: jest.Mock;
+      findMany: jest.Mock;
+      count: jest.Mock;
+    };
+    purchaseProposal: { findFirst: jest.Mock };
+    purchaseProposalItem: { count: jest.Mock };
+    $executeRaw: jest.Mock;
     $transaction: jest.Mock;
   };
   let productionOrdersService: {
@@ -37,8 +45,11 @@ describe('ProductionInvoicesService.retryProductionOrder - mua ngoài sắt', ()
   };
   let pieceSvc: { computeAndUpsertProposals: jest.Mock };
   let consumableSvc: { computeAndUpsertProposals: jest.Mock };
-  let recipeSvc: { computeAndUpsertProposals: jest.Mock };
-  let notificationsService: { emit: jest.Mock; resolve: jest.Mock };
+  let recipeSvc: {
+    computeAndUpsertProposals: jest.Mock;
+    recomputeSharedPoolForCancelledInvoice: jest.Mock;
+  };
+  let notificationsService: { emit: jest.Mock; resolve: jest.Mock; resolveByDedupeKey: jest.Mock };
 
   const mfgProduct = { id: 2n, factoryCode: 'SKU-01', name: 'Ghe A' };
   const pi = (status = 'PLANNING') => ({
@@ -95,7 +106,8 @@ describe('ProductionInvoicesService.retryProductionOrder - mua ngoài sắt', ()
   const expectAllStepsCalled = () => {
     expect(pieceSvc.computeAndUpsertProposals).toHaveBeenCalledWith('7');
     expect(consumableSvc.computeAndUpsertProposals).toHaveBeenCalledWith('7');
-    expect(recipeSvc.computeAndUpsertProposals).toHaveBeenCalledWith('7');
+    // Luồng công thức cần biết đây là lượt có thể phải hạ (nguyên liệu hết nhu cầu).
+    expect(recipeSvc.computeAndUpsertProposals).toHaveBeenCalledWith('7', { dropUnneeded: true });
   };
 
   const expectNoStepsCalled = () => {
@@ -112,7 +124,12 @@ describe('ProductionInvoicesService.retryProductionOrder - mua ngoài sắt', ()
         findUnique: jest.fn(),
         findFirst: jest.fn().mockResolvedValue({ id: 9n }),
         findMany: jest.fn().mockResolvedValue([]),
+        count: jest.fn().mockResolvedValue(1),
       },
+      // Bước hạ dòng vật tư không còn dùng (dropUnneededNonSteelLines, có spec riêng): không có đề xuất mở thì dừng ngay.
+      purchaseProposal: { findFirst: jest.fn().mockResolvedValue(null) },
+      purchaseProposalItem: { count: jest.fn().mockResolvedValue(0) },
+      $executeRaw: jest.fn().mockResolvedValue(0),
       $transaction: jest.fn((cb: (tx: unknown) => unknown) => Promise.resolve(cb(prisma))),
     };
     productionOrdersService = {
@@ -131,10 +148,14 @@ describe('ProductionInvoicesService.retryProductionOrder - mua ngoài sắt', ()
     };
     pieceSvc = { computeAndUpsertProposals: jest.fn().mockResolvedValue([]) };
     consumableSvc = { computeAndUpsertProposals: jest.fn().mockResolvedValue([]) };
-    recipeSvc = { computeAndUpsertProposals: jest.fn().mockResolvedValue([]) };
+    recipeSvc = {
+      computeAndUpsertProposals: jest.fn().mockResolvedValue([]),
+      recomputeSharedPoolForCancelledInvoice: jest.fn().mockResolvedValue(undefined),
+    };
     notificationsService = {
       emit: jest.fn().mockResolvedValue(undefined),
       resolve: jest.fn().mockResolvedValue(undefined),
+      resolveByDedupeKey: jest.fn().mockResolvedValue(undefined),
     };
     const cls = { isActive: jest.fn().mockReturnValue(false), get: jest.fn(), getId: jest.fn() };
     const realtimeStub = { publishEntityChanged: jest.fn(), publishNotificationCreated: jest.fn() };
@@ -178,6 +199,8 @@ describe('ProductionInvoicesService.retryProductionOrder - mua ngoài sắt', ()
       const result = await service.retryProductionOrder('7', '20', 'admin-1');
 
       expectAllStepsCalled();
+      // Có chạy bước hạ dòng của vật tư lệnh không còn dùng, như lượt gốc (25/12/2026).
+      expect(prisma.purchaseProposal.findFirst).toHaveBeenCalled();
       expect(notificationsService.resolve).toHaveBeenCalledWith({
         entityType: 'PRODUCTION_INVOICE_ITEM',
         entityId: '20',
@@ -312,6 +335,50 @@ describe('ProductionInvoicesService.retryProductionOrder - mua ngoài sắt', ()
     });
   });
 
+  describe('mọi SKU đã Kết thúc (25/12/2026)', () => {
+    beforeEach(() => {
+      setup({ preSolved: null });
+      prisma.productionOrder.count.mockResolvedValue(0);
+    });
+
+    it('409, không tính mua của lệnh; hạ phần mua chung của xưởng rồi đóng tin lỗi của đúng lệnh này', async () => {
+      await expect(service.retryProductionOrder('7', '20', 'admin-1')).rejects.toThrow(
+        'mọi SKU đã Kết thúc',
+      );
+      expectNoStepsCalled();
+      expect(recipeSvc.recomputeSharedPoolForCancelledInvoice).toHaveBeenCalledWith(7n);
+      expect(notificationsService.resolveByDedupeKey).toHaveBeenCalledWith(
+        'NON_STEEL_PURCHASE_FAILED',
+        'NON_STEEL_PURCHASE_FAILED:7',
+      );
+      // Tin "mua gộp tồn chung chưa xong" (khoá riêng của xưởng) không đóng theo.
+      expect(notificationsService.resolve).not.toHaveBeenCalled();
+    });
+
+    it('lệnh còn dòng mua chưa ký: 409 nói rõ còn mấy dòng để Mua hàng kiểm lại', async () => {
+      prisma.purchaseProposalItem.count.mockResolvedValue(2);
+      await expect(service.retryProductionOrder('7', '20', 'admin-1')).rejects.toThrow(
+        /mọi SKU đã Kết thúc.*Còn 2 dòng mua chưa ký/,
+      );
+      const [[{ where }]] = prisma.purchaseProposalItem.count.mock.calls as [[{ where: object }]];
+      expect(where).toEqual({
+        proposal: { productionInvoiceId: 7n },
+        sharedPool: false,
+        buyQty: { gt: 0 },
+        status: { notIn: ['PURCHASING', 'PURCHASED'] },
+      });
+    });
+
+    it('hạ phần mua chung lỗi: giữ tin lỗi, 409 chỉ chỗ bấm lại', async () => {
+      recipeSvc.recomputeSharedPoolForCancelledInvoice.mockRejectedValue(new Error('boom-raw'));
+      const err = await service.retryProductionOrder('7', '20', 'admin-1').catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(ConflictException);
+      expect((err as Error).message).toContain('Tính mua tồn chung');
+      expect((err as Error).message).not.toContain('boom-raw');
+      expect(notificationsService.resolveByDedupeKey).not.toHaveBeenCalled();
+    });
+  });
+
   describe('AC5 (PI đã huỷ)', () => {
     it.each([
       ['APPROVED', { id: 1000n, status: 'APPROVED' }],
@@ -331,5 +398,174 @@ describe('ProductionInvoicesService.retryProductionOrder - mua ngoài sắt', ()
         expect(notificationsService.resolve).not.toHaveBeenCalled();
       },
     );
+  });
+
+  describe('recomputeAfterShortClose - sau "Đóng phần thiếu"', () => {
+    const count = jest.fn();
+    const closed = (...pis: bigint[]) =>
+      pis.map((productionInvoiceId) => ({ productionInvoiceId, materialId: 500n }));
+    const dec = (n: number) => ({ toNumber: () => n });
+    const buying = jest.fn();
+    const stock = jest.fn();
+    const held = jest.fn();
+    /** Vật tư có % hao mua. */
+    const padded = jest.fn();
+    /** Lệnh còn dòng mua chưa ký của vật tư 500. */
+    const stillBuying = (...pis: bigint[]) =>
+      buying.mockResolvedValue(
+        pis.map((productionInvoiceId) => ({ materialId: 500n, proposal: { productionInvoiceId } })),
+      );
+    beforeEach(() => {
+      count.mockReset().mockResolvedValue(1);
+      buying.mockReset().mockResolvedValue([]);
+      padded.mockReset().mockResolvedValue([]);
+      stock
+        .mockReset()
+        .mockResolvedValue([{ materialId: 500n, warehouseId: 1n, _sum: { qty: dec(50) } }]);
+      held.mockReset().mockResolvedValue([
+        {
+          materialId: 500n,
+          warehouseId: 1n,
+          _sum: { quantity: dec(30), consumedQty: dec(10) },
+        },
+      ]);
+      Object.assign(prisma.productionOrder, { count });
+      Object.assign(prisma, {
+        purchaseProposalItem: { findMany: buying },
+        material: { findMany: padded },
+        stockQuant: { groupBy: stock },
+        stockReservation: { groupBy: held },
+      });
+      // Bước hạ dòng vật tư không còn dùng (dropUnneededNonSteelLines) có spec riêng.
+      prisma.$transaction.mockResolvedValue([]);
+      prisma.productionInvoice.findUnique.mockResolvedValue(pi());
+    });
+
+    it('mỗi lệnh tính 1 lần theo thứ tự id, chỉ các vật tư vừa đóng của lệnh đó, không hạ dòng đã ký', async () => {
+      await service.recomputeAfterShortClose([
+        ...closed(9n, 7n, 9n),
+        { productionInvoiceId: 9n, materialId: 501n },
+      ]);
+      for (const svc of [pieceSvc, consumableSvc, recipeSvc]) {
+        expect(svc.computeAndUpsertProposals.mock.calls).toEqual([
+          ['7', { shortClosedMaterialIds: [500n] }],
+          ['9', { shortClosedMaterialIds: [500n, 501n] }],
+        ]);
+      }
+      // Chỉ tính vài vật tư nên không đủ căn cứ đóng tin "tạo dòng mua lỗi" của cả lệnh.
+      expect(notificationsService.resolve).not.toHaveBeenCalled();
+    });
+
+    const calledPis = () =>
+      pieceSvc.computeAndUpsertProposals.mock.calls.map(([id]: string[]) => id);
+
+    it('đơn gộp: lệnh trước còn phải mua mà vật tư đó còn hàng chưa ai giữ thì tính lại lần 2, trừ lệnh cuối', async () => {
+      stillBuying(7n, 9n, 10n);
+      await service.recomputeAfterShortClose(closed(7n, 8n, 9n, 10n));
+      expect(calledPis()).toEqual(['7', '8', '9', '10', '7', '9']);
+    });
+
+    it('lượt 2: lệnh trước đã lấy hết hàng tự do thì các lệnh sau không tính lại nữa', async () => {
+      stillBuying(7n, 8n, 9n);
+      stock
+        .mockResolvedValueOnce([{ materialId: 500n, warehouseId: 1n, _sum: { qty: dec(50) } }])
+        .mockResolvedValue([{ materialId: 500n, warehouseId: 1n, _sum: { qty: dec(20) } }]);
+      await service.recomputeAfterShortClose(closed(7n, 8n, 9n, 10n));
+      expect(calledPis()).toEqual(['7', '8', '9', '10', '7']);
+    });
+
+    it('vật tư có % hao: mọi lệnh tính lại, cả lệnh cuối (phần hao không giữ chỗ, lệnh khác có thể đã lấy mất)', async () => {
+      padded.mockResolvedValue([{ id: 500n }]);
+      stock.mockResolvedValue([]);
+      await service.recomputeAfterShortClose(closed(7n, 8n, 9n));
+      expect(calledPis()).toEqual(['7', '8', '9', '7', '8', '9']);
+    });
+
+    it('đơn gộp mà kho không còn hàng tự do, hoặc đóng 1 lệnh: chỉ tính 1 lượt', async () => {
+      stillBuying(7n);
+      held.mockResolvedValue([
+        {
+          materialId: 500n,
+          warehouseId: 1n,
+          _sum: { quantity: dec(60), consumedQty: dec(10) },
+        },
+      ]);
+      await service.recomputeAfterShortClose(closed(7n, 9n));
+      expect(calledPis()).toEqual(['7', '9']);
+      held.mockResolvedValue([]);
+      await service.recomputeAfterShortClose(closed(7n));
+      expect(calledPis()).toEqual(['7', '9', '7']);
+    });
+
+    it('lệnh đã huỷ / mọi SKU đã Kết thúc: chỉ tính lại phần tồn chung của vật tư vừa đóng, lệnh khác vẫn tính', async () => {
+      count.mockResolvedValueOnce(0);
+      await service.recomputeAfterShortClose(closed(7n, 9n));
+      expect(pieceSvc.computeAndUpsertProposals.mock.calls.map(([id]: string[]) => id)).toEqual([
+        '9',
+      ]);
+      expect(recipeSvc.recomputeSharedPoolForCancelledInvoice.mock.calls).toEqual([[7n, [500n]]]);
+    });
+
+    it('lệnh đã huỷ / Kết thúc, tính lại tồn chung lỗi: báo Admin', async () => {
+      count.mockResolvedValue(0);
+      recipeSvc.recomputeSharedPoolForCancelledInvoice.mockRejectedValue(new Error('db'));
+      await service.recomputeAfterShortClose(closed(7n));
+      expect(notificationsService.emit).toHaveBeenCalledWith(
+        'NON_STEEL_PURCHASE_FAILED',
+        expect.objectContaining({
+          dedupeKey: 'NON_STEEL_PURCHASE_FAILED:shared-pool',
+          params: expect.objectContaining({ sharedPoolOnly: true }) as unknown,
+        }),
+      );
+    });
+
+    it('lỗi không làm hỏng việc đóng: báo Admin, vẫn tính lệnh sau', async () => {
+      consumableSvc.computeAndUpsertProposals.mockImplementation((id: string) =>
+        id === '7' ? Promise.reject(new Error('db')) : Promise.resolve([]),
+      );
+      await expect(service.recomputeAfterShortClose(closed(7n))).resolves.toBeUndefined();
+      expect(notificationsService.emit).toHaveBeenCalledTimes(1);
+      notificationsService.emit.mockClear();
+      await expect(service.recomputeAfterShortClose(closed(7n, 8n))).resolves.toBeUndefined();
+      expect(calledPis()).toEqual(['7', '7', '8', '7']);
+      expect(notificationsService.emit).toHaveBeenCalledTimes(1);
+      expect(notificationsService.emit).toHaveBeenCalledWith(
+        'NON_STEEL_PURCHASE_FAILED',
+        expect.objectContaining({ dedupeKey: 'NON_STEEL_PURCHASE_FAILED:7' }),
+      );
+    });
+
+    it('đơn gộp, 1 lệnh lỗi thoáng qua ở lượt 1 (kể cả lệnh cuối): lượt 2 chạy lại đúng lệnh đó, thành công thì không báo Admin', async () => {
+      consumableSvc.computeAndUpsertProposals
+        .mockResolvedValueOnce([])
+        .mockRejectedValueOnce(new Error('db'));
+      await service.recomputeAfterShortClose(closed(7n, 9n));
+      expect(calledPis()).toEqual(['7', '9', '9']);
+      expect(notificationsService.emit).not.toHaveBeenCalled();
+    });
+
+    it('đơn gộp, lệnh sau lỗi rồi chạy lại mới nhả hàng: lệnh trước xét SAU lượt chạy lại đó', async () => {
+      stillBuying(7n);
+      consumableSvc.computeAndUpsertProposals
+        .mockResolvedValueOnce([])
+        .mockRejectedValueOnce(new Error('db'));
+      await service.recomputeAfterShortClose(closed(7n, 9n));
+      expect(calledPis()).toEqual(['7', '9', '9', '7']);
+    });
+
+    it('không tìm được lệnh nào cần lượt 2 (lỗi đọc): tính lại hết, không bỏ qua', async () => {
+      buying.mockRejectedValue(new Error('db'));
+      await service.recomputeAfterShortClose(closed(7n, 9n));
+      expect(calledPis()).toEqual(['7', '9', '7', '9']);
+    });
+
+    it('lỗi ngay ở bước xem lệnh còn chạy không: vẫn báo Admin', async () => {
+      count.mockRejectedValue(new Error('db'));
+      await service.recomputeAfterShortClose(closed(7n));
+      expect(notificationsService.emit).toHaveBeenCalledWith(
+        'NON_STEEL_PURCHASE_FAILED',
+        expect.objectContaining({ dedupeKey: 'NON_STEEL_PURCHASE_FAILED:7' }),
+      );
+    });
   });
 });

@@ -406,3 +406,28 @@ describe('NOTIFICATION_TYPES - chữ (rà 04/12)', () => {
     );
   });
 });
+
+describe('NON_STEEL_PURCHASE_FAILED - nút làm bù', () => {
+  const def = NOTIFICATION_TYPES.NON_STEEL_PURCHASE_FAILED;
+  const params = { piCode: 'MY-001', count: 1, errorMessage: 'lỗi thử' };
+
+  it('dòng mua của lệnh: bấm "Tạo lại" ở Lệnh sản xuất', () => {
+    expect(def.message(params)).toContain('Vào Lệnh sản xuất, bấm "Tạo lại"');
+    expect(def.link?.(params)).toEqual({
+      module: 'admin',
+      page: 'business-data',
+      params: { tab: 'production-invoices' },
+    });
+  });
+
+  it('mua gộp tồn chung: bấm "Tính mua tồn chung" ở Định mức vật tư thành phẩm, không nhắc "Tạo lại"', () => {
+    const shared = { ...params, sharedPoolOnly: true };
+    expect(def.message(shared)).toContain('Định mức vật tư thành phẩm, bấm "Tính mua tồn chung"');
+    expect(def.message(shared)).not.toContain('Tạo lại');
+    expect(def.link?.(shared)).toEqual({
+      module: 'admin',
+      page: 'master-data',
+      params: { tab: 'material-yield-recipes' },
+    });
+  });
+});

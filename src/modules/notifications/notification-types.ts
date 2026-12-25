@@ -236,9 +236,14 @@ export interface PiNotificationParams {
   count: number;
   reason?: string;
   errorMessage?: string;
+  /** Lượt mua gộp tồn chung lỗi: làm bù bằng nút "Tính mua tồn chung", không phải "Tạo lại". */
+  sharedPoolOnly?: boolean;
   /** 05/12/2026 (E05): mã PI thật khi `piCode` đã là số LSX (lệnh bị xoá trước khi emit nên withLenhCode không tra được). */
   piRawCode?: string;
 }
+
+/** Mua gộp tồn chung là của cả xưởng: 1 tin chung, nút "Tính mua tồn chung" chạy xong thì đóng. */
+export const SHARED_POOL_PURCHASE_FAILED_KEY = 'NON_STEEL_PURCHASE_FAILED:shared-pool';
 
 const piLabel = (p: PiNotificationParams) => `${p.piCode}: ${p.count} SKU`;
 
@@ -1307,20 +1312,26 @@ const notificationTypeDefinitions = {
 
   /** Bước tự tạo dòng mua NGOÀI SẮT sau khi Giám đốc duyệt bị lỗi ở 1-3 khối (pat / vật tư tiêu hao / chân nhôm) - đề xuất
    *  số 2 của IT (13/11/2026). Trước đây chỉ ghi log máy chủ, IT phải chạy SQL tim-lenh-thieu-dong-mua-ngoai-sat.sql mới
-   *  biết. CHỈ báo Admin (người bấm được "Tạo lại dòng mua ngoài sắt" ở Admin > Module nghiệp vụ > Lệnh sản xuất). WARNING
+   *  biết. CHỈ báo Admin (người bấm được "Tạo lại dòng mua ngoài sắt" ở Admin > Module nghiệp vụ > Lệnh sản xuất; `sharedPoolOnly` thì
+   *  "Tính mua tồn chung" ở Admin > Danh mục hệ thống). WARNING
    *  (không CRITICAL) để không tự thêm Sếp - sự cố kỹ thuật, Admin tự khắc phục được. 1 thông báo/PI (dedupe), tự đóng khi
    *  lần tính lại sau chạy đủ 3 khối. `count` = số khối lỗi, `errorMessage` = tên các khối. */
   NON_STEEL_PURCHASE_FAILED: {
     category: 'ALERT',
     severity: 'WARNING',
     entityType: 'PRODUCTION_INVOICE',
-    title: (p: PiNotificationParams) => `${p.piCode}: thiếu dòng mua ngoài sắt`,
+    title: (p: PiNotificationParams) =>
+      p.sharedPoolOnly
+        ? `${p.piCode}: mua gộp tồn chung tính chưa xong`
+        : `${p.piCode}: thiếu dòng mua ngoài sắt`,
     message: (p: PiNotificationParams) =>
-      `Tự tạo dòng mua chưa xong ở: ${p.errorMessage ?? 'không rõ'}. Vào Lệnh sản xuất, bấm "Tạo lại" ở dòng lệnh này.`,
-    link: () => ({
+      p.sharedPoolOnly
+        ? `Số mua chốt, pat của xưởng có thể còn thừa do bước "${p.errorMessage ?? 'không rõ'}" bị lỗi. Vào Danh mục hệ thống > Định mức vật tư thành phẩm, bấm "Tính mua tồn chung".`
+        : `Tự tạo dòng mua chưa xong ở: ${p.errorMessage ?? 'không rõ'}. Vào Lệnh sản xuất, bấm "Tạo lại" ở dòng lệnh này.`,
+    link: (p: PiNotificationParams) => ({
       module: 'admin',
-      page: 'business-data',
-      params: { tab: 'production-invoices' },
+      page: p.sharedPoolOnly ? 'master-data' : 'business-data',
+      params: { tab: p.sharedPoolOnly ? 'material-yield-recipes' : 'production-invoices' },
     }),
     recipients: () => ({ roles: [DEFAULT_ROLES.ADMIN] }),
   } satisfies NotificationTypeDef<PiNotificationParams>,

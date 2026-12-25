@@ -263,6 +263,15 @@ describe('planSignedLowering / lowerSignedOnDrop', () => {
     ]);
   });
 
+  it('số mua cũ nhỏ hơn số cần lúc ký (95 < 102): ghi lại số thực đặt 102, không tụt về 95', () => {
+    expect(planSignedLowering([item(1, S.PURCHASING, 102, 95, 0)], 101.5)).toEqual([
+      { itemId: 1n, buyQty: 101.5, orderQty: 102 },
+    ]);
+    expect(planSignedLowering([item(1, S.PURCHASING, 102, 95, 98)], 60)).toEqual([
+      { itemId: 1n, buyQty: 98, orderQty: 102 },
+    ]);
+  });
+
   it('nhiều dòng đã ký: hạ dòng mới ký trước, không xuống dưới số đã nhận', () => {
     const rows = [item(1, S.PURCHASING, 60, null, 50), item(2, S.PURCHASING, 40, null, 10)];
     // cần cũ 100, cần mới 55 -> muốn bớt 45: dòng 2 bớt 30 (xuống bằng đã nhận 10), dòng 1 bớt 10 (xuống bằng đã nhận 50); 5 còn lại không bớt được
@@ -291,12 +300,16 @@ describe('emitPurchaseRecomputeNotifications - đóng "nhu cầu giảm" cũ', (
     const prisma = {
       productionInvoice: { findUnique: jest.fn().mockResolvedValue({ code: 'PI-1' }) },
       material: {
-        findUnique: jest.fn().mockResolvedValue({ code: 'VT', unit: 'cai', buyerId: null }),
+        findUnique: jest
+          .fn()
+          .mockResolvedValue({ code: 'VT', name: 'Nệm', unit: 'cai', buyerId: null }),
       },
       // Thông báo "nhu cầu giảm" đang mở của lệnh 7: vật tư 5.
       notification: {
         findMany: jest.fn().mockResolvedValue([{ dedupeKey: 'PURCHASE_DEMAND_DROPPED:7:5' }]),
       },
+      // Dòng chưa ký còn phải mua của lệnh.
+      purchaseProposalItem: { findMany: jest.fn().mockResolvedValue([]) },
     };
     return { notifications, prisma };
   };
@@ -317,8 +330,12 @@ describe('emitPurchaseRecomputeNotifications - đóng "nhu cầu giảm" cũ', (
     expect(m.prisma.notification.findMany).toHaveBeenCalledTimes(1);
     expect(m.prisma.notification.findMany).toHaveBeenCalledWith({
       where: {
-        type: 'PURCHASE_DEMAND_DROPPED',
-        dedupeKey: { startsWith: 'PURCHASE_DEMAND_DROPPED:7:' },
+        OR: [
+          {
+            type: 'PURCHASE_DEMAND_DROPPED',
+            dedupeKey: { startsWith: 'PURCHASE_DEMAND_DROPPED:7:' },
+          },
+        ],
         recipients: { some: { resolvedAt: null } },
       },
       select: { dedupeKey: true },
@@ -329,6 +346,60 @@ describe('emitPurchaseRecomputeNotifications - đóng "nhu cầu giảm" cũ', (
       'PURCHASE_DEMAND_DROPPED',
       'PURCHASE_DEMAND_DROPPED:7:5',
     );
+  });
+
+  it('cùng vật tư, quy cách này còn đủ mà quy cách kia giảm: không đóng tin "nhu cầu giảm" rồi báo lại', async () => {
+    const m = mk();
+    await run(m, [
+      { materialId: 5n, spec: 'B' },
+      { materialId: 5n, spec: 'A', demandDropped: { neededQty: 0, signedQty: 60 } },
+    ]);
+    expect(m.notifications.resolveByDedupeKey).not.toHaveBeenCalled();
+    expect(m.notifications.emit).toHaveBeenCalledTimes(1);
+  });
+
+  it('2 quy cách cùng giảm dưới số đã ký: gộp 1 tin nêu cả 2, tin sau không đè tin trước', async () => {
+    const m = mk();
+    await run(m, [
+      { materialId: 5n, spec: 'B', demandDropped: { neededQty: 40, signedQty: 100 } },
+      { materialId: 6n, demandDropped: { neededQty: 1, signedQty: 9 } },
+      { materialId: 5n, spec: 'A', demandDropped: { neededQty: 0, signedQty: 60 } },
+    ]);
+    const sent = (
+      m.notifications.emit.mock.calls as [string, { params: Record<string, unknown> }][]
+    ).map(([, { params: p }]) => [p.materialName, p.neededQty, p.signedQty]);
+    expect(sent).toEqual([
+      ['Nệm (quy cách B: cần 40, đã ký 100; quy cách A: cần 0, đã ký 60)', 40, 160],
+      ['Nệm', 1, 9],
+    ]);
+  });
+
+  it('không còn phải mua (needQty 0) -> đóng tin "nhập lại số mua"; còn phải mua thì để nguyên', async () => {
+    const m = mk();
+    m.prisma.notification.findMany.mockResolvedValue([
+      { dedupeKey: 'PURCHASE_ORDER_QTY_RESET:7:5' },
+      { dedupeKey: 'PURCHASE_ORDER_QTY_RESET:7:6' },
+    ]);
+    await run(m, [
+      { materialId: 5n, needQty: 0 },
+      { materialId: 6n, needQty: 20 },
+    ]);
+    expect(m.prisma.notification.findMany).toHaveBeenCalledTimes(1);
+    expect(m.notifications.resolveByDedupeKey.mock.calls).toEqual([
+      ['PURCHASE_ORDER_QTY_RESET', 'PURCHASE_ORDER_QTY_RESET:7:5'],
+    ]);
+  });
+
+  it('needQty 0 nhưng vật tư còn dòng khác chưa ký (quy cách nệm khác, tồn chung), hoặc đọc dòng lỗi: giữ tin "nhập lại số mua"', async () => {
+    const m = mk();
+    m.prisma.notification.findMany.mockResolvedValue([
+      { dedupeKey: 'PURCHASE_ORDER_QTY_RESET:7:5' },
+    ]);
+    const lines = m.prisma.purchaseProposalItem.findMany;
+    lines.mockResolvedValueOnce([{ materialId: 5n }]).mockRejectedValueOnce(new Error('db'));
+    for (let i = 0; i < 2; i++) await run(m, [{ materialId: 5n, needQty: 0 }]);
+    expect(lines).toHaveBeenCalledTimes(2);
+    expect(m.notifications.resolveByDedupeKey).not.toHaveBeenCalled();
   });
 
   it('lệnh không có "nhu cầu giảm" nào đang mở -> không gọi đóng', async () => {

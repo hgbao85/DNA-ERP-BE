@@ -8,14 +8,17 @@ import {
   previewCellKey,
   previewNewBuyQty,
   accumulateConsumableRequired,
+  addBarNeed,
   accumulatePieceBarsNeeded,
   groupPieceRequiredByRevision,
   missingWarehousePreviewMessage,
+  neededWithOwnOutput,
   nonSteelBuyQty,
   nonSteelUsableQty,
-  recipeOwnInputQty,
+  recipeInputNeeds,
   recipeOwnRequiredOutput,
   virtualSharedPoolRemainingByOutput,
+  wastePctToBuy,
 } from './non-steel-demand.util';
 
 const dec = (n: number) => ({ toNumber: () => n });
@@ -151,6 +154,12 @@ describe('accumulateConsumableRequired', () => {
   });
 });
 
+const pieces = (s: Partial<Record<'usable' | 'taken' | 'made', [string, number][]>>) => ({
+  usable: new Map(s.usable),
+  taken: new Map(s.taken),
+  made: new Map(s.made),
+});
+
 describe('vật tư thành phẩm theo mảnh', () => {
   const bomPieces = [{ bomRevisionId: 1n, pieceId: 10n, qtyPerUnit: 2 }];
   const yields = new Map([['1:10', [{ materialId: 500n, qtyPerPiece: 3, piecesPerBar: 10 }]]]);
@@ -159,15 +168,124 @@ describe('vật tư thành phẩm theo mảnh', () => {
     const groups = groupPieceRequiredByRevision([order(1n, 1n, 5)], bomPieces);
     expect(groups).toHaveLength(1);
     expect(groups[0].required).toBe(10);
-    const bars = accumulatePieceBarsNeeded(groups, yields, new Map([['10', 4]]));
+    const bars = accumulatePieceBarsNeeded(groups, yields, pieces({ usable: [['10', 4]] }));
     // còn thiếu 6 mảnh x 3 miếng / 10 miếng mỗi cây = 1,8 -> 2 cây
-    expect(bars.get('500')!.bars).toBe(2);
+    expect(bars.get('500')).toMatchObject({ bars: 2, lifetimeBars: 2, onHandPieces: 4 });
     expect([...bars.get('500')!.orderIds]).toEqual(['1']);
   });
 
   it('mảnh chưa khai định mức nguyên liệu thì bỏ qua', () => {
     const groups = groupPieceRequiredByRevision([order(1n, 1n, 5)], bomPieces);
-    expect(accumulatePieceBarsNeeded(groups, new Map(), new Map()).size).toBe(0);
+    expect(accumulatePieceBarsNeeded(groups, new Map(), pieces({})).size).toBe(0);
+  });
+});
+
+describe('lệnh đã làm một phần: số cây cần', () => {
+  /** Còn phải mua, chưa kể tồn. */
+  const buy = (goods: { missing: number; made: number; perBar: number }[], issued: number) => {
+    const need = { bars: 0, lifetimeBars: 0 };
+    for (const g of goods) addBarNeed(need, g);
+    return Math.max(0, neededWithOwnOutput(need, issued) - issued);
+  };
+
+  it.each([
+    // còn phải làm, đã làm ra, cây đã xuất -> còn phải mua (1 cây ra 1)
+    [100, 0, 0, 100],
+    [100, 0, 60, 40],
+    [70, 30, 60, 40],
+    [40, 60, 60, 40],
+    [40, 60, 40, 40],
+    [20, 80, 100, 0],
+    [0, 100, 60, 0],
+    // làm ra 60 mà cây chưa ghi xuất
+    [40, 60, 0, 40],
+  ])('còn thiếu %i, đã làm %i, đã xuất %i cây: mua %i', (missing, made, issued, expected) => {
+    expect(buy([{ missing, made, perBar: 1 }], issued)).toBe(expected);
+  });
+
+  it('% hao chỉ cộng khi còn hàng phải làm', () => {
+    expect(wastePctToBuy({ bars: 0, lifetimeBars: 100 }, 1)).toBe(0);
+    expect(wastePctToBuy({ bars: 1, lifetimeBars: 100 }, 1)).toBe(1);
+  });
+
+  it('cây cắt dở cho nốt phần còn lại: cần 100, 1 cây ra 10, xuất 10 cây, mới làm 95 -> không mua', () => {
+    expect(buy([{ missing: 5, made: 95, perBar: 10 }], 10)).toBe(0);
+  });
+
+  it('2 loại hàng chung vật tư: hàng làm xong rồi không phủ hàng chưa làm', () => {
+    // A cần 50 đã xong bằng 50 cây; B cần 50 chưa làm.
+    const goods = [
+      { missing: 0, made: 50, perBar: 1 },
+      { missing: 50, made: 0, perBar: 1 },
+    ];
+    expect(buy(goods, 50)).toBe(50);
+    expect(buy(goods, 70)).toBe(30);
+  });
+
+  it('sai số số thực không đẻ thêm cây', () => {
+    const need = { bars: 0, lifetimeBars: 0 };
+    addBarNeed(need, { missing: 0.1 * 3, made: 0, perBar: 0.3 });
+    expect(need).toEqual({ bars: 1, lifetimeBars: 1 });
+  });
+
+  it('quét ngẫu nhiên: mua xong thì vừa đủ cây làm nốt', () => {
+    let seed = 7;
+    const rnd = (n: number) => (seed = (seed * 48271) % 2147483647) % n;
+    for (let i = 0; i < 5000; i++) {
+      const goods = Array.from({ length: 1 + rnd(3) }, () => {
+        const perBar = 1 + rnd(12);
+        const planned = 1 + rnd(200);
+        const made = rnd(planned + 1);
+        return { perBar, made, missing: planned - made };
+      });
+      // Cây đã cắt cho từng loại hàng, cộng cây đã xuất mà chưa cắt.
+      const used = goods.reduce((sum, g) => sum + Math.ceil(g.made / g.perBar), 0);
+      const uncut = rnd(20);
+      const stillToCut = goods.reduce(
+        (sum, g) => sum + Math.ceil((g.missing + g.made) / g.perBar) - Math.ceil(g.made / g.perBar),
+        0,
+      );
+      expect(buy(goods, used + uncut)).toBe(Math.max(0, stillToCut - uncut));
+    }
+  });
+
+  describe('theo mảnh', () => {
+    const yields = new Map(
+      ['1:10', '2:10', '3:11'].map((key) => [
+        key,
+        [{ materialId: 500n, qtyPerPiece: 1, piecesPerBar: 1 }],
+      ]),
+    );
+    const bomPieces = [1n, 2n].map((bomRevisionId) => ({
+      bomRevisionId,
+      pieceId: 10n,
+      qtyPerUnit: 1,
+    }));
+    const groups = (...qty: number[]) =>
+      groupPieceRequiredByRevision(
+        qty.map((q, i) => order(BigInt(i + 1), BigInt(i + 1), q)),
+        bomPieces,
+      );
+
+    it('mảnh đã rời kho chỉ trừ đúng bản định mức của nó; mảnh trong kho chia lần lượt, không đếm 2 lần', () => {
+      const acc = accumulatePieceBarsNeeded(
+        groups(100, 100),
+        yields,
+        pieces({ usable: [['10', 70]], taken: [['1:10', 60]] }),
+      ).get('500')!;
+      // Bản 1 thiếu 40, lấy 40 trong kho; bản 2 lấy 30 còn lại, thiếu 70.
+      expect(acc).toMatchObject({ bars: 70, requiredPieces: 200, onHandPieces: 130 });
+    });
+
+    it('mảnh của SKU đã huỷ: cây của nó tính là đã dùng, không phủ SKU còn lại', () => {
+      const acc = accumulatePieceBarsNeeded(
+        groups(50),
+        yields,
+        pieces({ made: [['3:11', 30]] }),
+      ).get('500')!;
+      expect(acc).toMatchObject({ bars: 50, lifetimeBars: 80 });
+      expect(neededWithOwnOutput(acc, 30) - 30).toBe(50);
+    });
   });
 });
 
@@ -185,7 +303,24 @@ describe('công thức theo lệnh và tồn chung', () => {
       bomPieces,
     );
     expect(r.get('700')).toBe(2 * 4 * 5);
-    expect(recipeOwnInputQty(40, 12)).toBe(4);
+  });
+
+  it('recipeInputNeeds: gộp mọi công thức chung vật tư vào, kể cả công thức lệnh không còn cần', () => {
+    const recipe = (outputMaterialId: bigint, piecesPerBar: number) => ({
+      outputMaterialId,
+      inputMaterialId: 800n,
+      piecesPerBar,
+    });
+    const needs = recipeInputNeeds(
+      new Map([['700', 100]]),
+      [recipe(700n, 10), recipe(701n, 1)],
+      new Map([
+        ['700', { usable: 20, taken: 15, made: 20 }],
+        ['701', { usable: 0, taken: 0, made: 5 }],
+      ]),
+    );
+    // 700: thiếu 65 -> 7 cây, đã dùng 2 cây; 701 (SKU huỷ): đã dùng 5 cây.
+    expect(needs.get('800')).toEqual({ bars: 7, lifetimeBars: 14 });
   });
 
   it('virtualSharedPoolRemainingByOutput: lệnh ảo chưa báo mảnh nào -> nhu cầu = kế hoạch', () => {
@@ -264,7 +399,6 @@ describe('loadPreviewCells + PreviewContext (giữ chỗ ảo giữa các nguồ
       productionInvoiceId: 7n,
       cells: [cell],
       sumAllSpecs: true,
-      floorOnHand: true,
     };
     const first = await loadPreviewCells(deps as never, ctx, args);
     expect(first.get(previewCellKey(cell))!.available).toBe(100);
@@ -302,7 +436,6 @@ describe('loadPreviewCells + PreviewContext (giữ chỗ ảo giữa các nguồ
       productionInvoiceId: 7n,
       cells: [cell],
       sumAllSpecs: true,
-      floorOnHand: true,
     };
     const a = await loadPreviewCells(deps as never, ctx, args);
     const b = await loadPreviewCells(deps as never, ctx, args);

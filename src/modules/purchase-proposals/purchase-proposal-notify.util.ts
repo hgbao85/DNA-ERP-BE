@@ -101,7 +101,14 @@ export async function notifyPurchaseProposalCreated(
 export async function notifyPurchaseDemandDropped(
   prisma: PrismaServiceType,
   notifications: NotificationsService,
-  input: { productionInvoiceId: bigint; materialId: bigint; neededQty: number; signedQty: number },
+  input: {
+    productionInvoiceId: bigint;
+    materialId: bigint;
+    /** Quy cách riêng của dòng (nệm): số trong tin chỉ của quy cách này. */
+    spec?: string | null;
+    neededQty: number;
+    signedQty: number;
+  },
   actorUserId?: string | null,
 ): Promise<void> {
   if (input.neededQty >= input.signedQty) return;
@@ -130,7 +137,7 @@ export async function notifyPurchaseDemandDropped(
       params: {
         piCode: pi.code,
         materialCode: material.code,
-        materialName: material.name,
+        materialName: input.spec ? `${material.name} (quy cách ${input.spec})` : material.name,
         unit: material.unit ?? undefined,
         unitLabel,
         neededQty: input.neededQty,

@@ -97,7 +97,13 @@ describe('ProductionInvoicesService', () => {
     purchaseProposalItem: { count: jest.Mock };
     productionInvoiceItemStage: { upsert: jest.Mock; findFirst: jest.Mock };
     mfgProduct: { findUnique: jest.Mock };
-    productionOrder: { findUnique: jest.Mock; findFirst: jest.Mock; findMany: jest.Mock };
+    productionOrder: {
+      findUnique: jest.Mock;
+      findFirst: jest.Mock;
+      findMany: jest.Mock;
+      count: jest.Mock;
+    };
+    purchaseProposal: { findFirst: jest.Mock };
     bomPiece: { findMany: jest.Mock; findUnique: jest.Mock; findFirst: jest.Mock };
     assemblyRecord: { aggregate: jest.Mock; groupBy: jest.Mock };
     piece: { findUnique: jest.Mock };
@@ -268,7 +274,10 @@ describe('ProductionInvoicesService', () => {
         // Mặc định rỗng - describe('listTransferCheckPiecesBatch')/describe('getPackagingBatch')
         // bên dưới tự override.
         findMany: jest.fn().mockResolvedValue([]),
+        count: jest.fn().mockResolvedValue(1),
       },
+      // Không có đề xuất mua mở: bước hạ dòng vật tư không còn dùng dừng ngay.
+      purchaseProposal: { findFirst: jest.fn().mockResolvedValue(null) },
       bomPiece: {
         findMany: jest.fn(),
         findUnique: jest.fn(),
@@ -3180,6 +3189,7 @@ describe('ProductionInvoicesService', () => {
       expect(consumableMaterialPurchaseService.computeAndUpsertProposals).toHaveBeenCalledWith('7');
       expect(materialYieldRecipePurchaseService.computeAndUpsertProposals).toHaveBeenCalledWith(
         '7',
+        { dropUnneeded: true },
       );
       expect(cuttingProposalsService.approve).not.toHaveBeenCalled();
       expect(productionOrdersService.createFromApproval).not.toHaveBeenCalled();
@@ -3224,6 +3234,7 @@ describe('ProductionInvoicesService', () => {
       expect(consumableMaterialPurchaseService.computeAndUpsertProposals).toHaveBeenCalledWith('7');
       expect(materialYieldRecipePurchaseService.computeAndUpsertProposals).toHaveBeenCalledWith(
         '7',
+        { dropUnneeded: true },
       );
     });
   });

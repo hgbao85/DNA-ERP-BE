@@ -1,3 +1,4 @@
+import { PURCHASE_TX_OPTIONS } from '../production-invoices/purchase-tx-options';
 import {
   BadRequestException,
   ConflictException,
@@ -11,6 +12,7 @@ import { CountableUnitsService } from '../../common/countable-units/countable-un
 import { DEFAULT_COUNTABLE_UNITS } from '../../common/utils/countable-unit.util';
 import { PrismaServiceType } from '../../prisma/prisma.service';
 import { RealtimeService } from '../../realtime/realtime.service';
+import { ProductionInvoicesService } from '../production-invoices/production-invoices.service';
 import { PurchaseProposalsService } from './purchase-proposals.service';
 import { SupplierOrdersService } from './supplier-orders.service';
 import { vnYear } from './supplier-order-code.util';
@@ -95,7 +97,10 @@ describe('SupplierOrdersService (bản v8 mục 4.10 - đơn đặt hàng NCC)',
     ...overrides,
   });
 
+  const recomputeAfterShortClose = jest.fn();
+
   beforeEach(() => {
+    recomputeAfterShortClose.mockReset().mockResolvedValue(undefined);
     prisma = {
       supplier: { findUnique: jest.fn().mockResolvedValue(supplier), findMany: jest.fn() },
       purchaseProposalItem: {
@@ -165,6 +170,7 @@ describe('SupplierOrdersService (bản v8 mục 4.10 - đơn đặt hàng NCC)',
         list: jest.fn().mockResolvedValue([...DEFAULT_COUNTABLE_UNITS]),
         invalidate: jest.fn(),
       } as unknown as CountableUnitsService,
+      { recomputeAfterShortClose } as unknown as ProductionInvoicesService,
     );
   });
 
@@ -370,6 +376,22 @@ describe('SupplierOrdersService (bản v8 mục 4.10 - đơn đặt hàng NCC)',
     });
   });
 
+  // Người khác đang đóng phần thiếu / tính lại cùng đề xuất giữ khoá tới 30 giây: chờ mặc định 5 giây thì báo lỗi oan (25/12/2026).
+  describe('chờ khoá đề xuất đủ lâu', () => {
+    it.each([
+      [
+        'lập đơn',
+        () => service.create({ supplierId: '7', itemIds: ['400'] }, 'buyer-1', ['ADMIN']),
+      ],
+      ['gỡ dòng', () => service.removeItem('90', '400', 'buyer-1', ['ADMIN'])],
+      ['huỷ đơn', () => service.cancel('90', 'x', 'buyer-1', ['ADMIN'])],
+    ])('%s', async (_name, run) => {
+      await run();
+      expect(prisma.$transaction).toHaveBeenCalledTimes(1);
+      expect(prisma.$transaction).toHaveBeenCalledWith(expect.any(Function), PURCHASE_TX_OPTIONS);
+    });
+  });
+
   describe('removeItem / cancel', () => {
     it('gỡ dòng cuối cùng thì đơn tự huỷ, số đơn giữ nguyên', async () => {
       await service.removeItem('90', '400', 'buyer-1', ['PURCHASER']);
@@ -485,6 +507,7 @@ describe('SupplierOrdersService (bản v8 mục 4.10 - đơn đặt hàng NCC)',
       ]);
 
       await service.revise('90', 'Bỏ bớt 1 dòng', 'buyer-1', ['PURCHASER']);
+      expect(prisma.$transaction).toHaveBeenCalledWith(expect.any(Function), PURCHASE_TX_OPTIONS);
 
       // MH5 14/11: đóng "chờ nhận kho" / mở lại "cần mua" cho đề xuất của đơn.
       // 04/12/2026: kèm các dòng vừa về chờ duyệt (lệnh, vật tư) để đóng "nhu cầu giảm so với số đã ký".
@@ -605,6 +628,8 @@ describe('SupplierOrdersService (bản v8 mục 4.10 - đơn đặt hàng NCC)',
       await service.closeShortage('90', ['400', '401'], '  NCC hết hàng  ', 'buyer-1', [
         'PURCHASER',
       ]);
+      // DB ở xa: đóng 50 dòng quá 5 giây mặc định của Prisma thì cả lượt bị từ chối.
+      expect(prisma.$transaction).toHaveBeenCalledWith(expect.any(Function), PURCHASE_TX_OPTIONS);
 
       expect(prisma.purchaseProposalItem.update).toHaveBeenCalledWith({
         where: { id: 400n },
@@ -658,6 +683,59 @@ describe('SupplierOrdersService (bản v8 mục 4.10 - đơn đặt hàng NCC)',
       expect(prisma.purchaseProposalItem.create).not.toHaveBeenCalled();
       // 13/11/2026: đề xuất đủ hàng nhờ đóng phần thiếu cũng phải báo "đủ hàng" (kiểm sau commit theo từng đề xuất).
       expect(proposals.notifyIfFullyPurchased).toHaveBeenCalledWith(300n, 'buyer-1');
+    });
+
+    it('đóng xong tính lại các lệnh có dòng vừa đóng (trừ sắt cây), rồi mới báo "đủ hàng"', async () => {
+      const line = (id: bigint, piId: bigint | null, stockLengthMm: number | null) =>
+        pendingItem({
+          id,
+          supplierOrderId: 90n,
+          status: PurchaseProposalStatus.PURCHASING,
+          stockLengthMm,
+          proposal: { productionInvoiceId: piId },
+        });
+      prisma.supplierOrder.findUnique.mockResolvedValue(
+        order({
+          status: SupplierOrderStatus.APPROVED,
+          items: [line(400n, 50n, null), line(401n, 51n, 6000), line(402n, null, null)],
+        }),
+      );
+      const rows = [400, 401, 402].map(() => ({ buy: 100, order: null, received: 60 }));
+      lockedRows(rows);
+      prisma.purchaseProposalItem.findMany.mockResolvedValue([
+        { status: PurchaseProposalStatus.NEW },
+      ]);
+      await service.closeShortage('90', ['400', '401', '402'], 'NCC hết hàng', 'buyer-1', [
+        'PURCHASER',
+      ]);
+      expect(recomputeAfterShortClose.mock.calls).toEqual([
+        [[{ productionInvoiceId: 50n, materialId: expect.any(BigInt) as bigint }]],
+      ]);
+      const [recomputed] = recomputeAfterShortClose.mock.invocationCallOrder;
+      expect(recomputed).toBeGreaterThan(
+        Math.max(...prisma.purchaseProposal.update.mock.invocationCallOrder),
+      );
+      expect(recomputed).toBeLessThan(proposals.notifyIfFullyPurchased.mock.invocationCallOrder[0]);
+    });
+
+    it('ghi nhật ký cùng lượt đóng: lỗi thì cả lượt không đóng, không có chuyện đã đóng mà sót bước tính lại', async () => {
+      const txAudit = jest.fn();
+      prisma.$transaction.mockImplementation((cb: (tx: unknown) => unknown) =>
+        cb({ ...prisma, auditLog: { create: txAudit } }),
+      );
+      const close = () => {
+        prisma.supplierOrder.findUnique.mockResolvedValue(approvedOrder());
+        lockedRows([{ buy: 100, order: 110, received: 60 }]);
+        return service.closeShortage('90', ['400'], 'NCC hết hàng', 'buyer-1', ['PURCHASER']);
+      };
+      txAudit.mockRejectedValueOnce(new Error('mất kết nối'));
+      await expect(close()).rejects.toThrow('mất kết nối');
+      expect(recomputeAfterShortClose).not.toHaveBeenCalled();
+
+      await close();
+      expect(txAudit).toHaveBeenCalledTimes(2);
+      expect(prisma.auditLog.create).not.toHaveBeenCalled();
+      expect(recomputeAfterShortClose).toHaveBeenCalledTimes(1);
     });
 
     it('chỉ đóng được đơn đã có phiếu ký, dòng của chính đơn, dòng còn chờ nhận; người mua khác không đóng hộ', async () => {

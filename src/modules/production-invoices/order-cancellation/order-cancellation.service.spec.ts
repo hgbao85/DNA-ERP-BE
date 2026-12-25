@@ -1,6 +1,7 @@
 /* eslint-disable @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-unsafe-member-access, @typescript-eslint/no-unsafe-call, @typescript-eslint/no-explicit-any, @typescript-eslint/no-unsafe-argument, @typescript-eslint/no-unsafe-return -- mock prisma dạng jest.fn, gọi hàm private */
 import { OrderCancellationService, orderCancelPiLockKey } from './order-cancellation.service';
 import { buildCutImpactRows } from './order-cancellation.util';
+import { PURCHASE_TX_OPTIONS } from '../purchase-tx-options';
 
 /**
  * 2 lỗi Cao của huỷ lệnh đợt 1 (review IT 23/11, còn ở main 02016a3):
@@ -138,8 +139,9 @@ describe('OrderCancellationService - 2 lỗi Cao đợt 1', () => {
         ]);
       prisma.$transaction = jest.fn((fn: (tx: unknown) => unknown) =>
         fn({
+          $executeRaw: jest.fn(),
           purchaseProposalItem: { findMany, update },
-          purchaseProposal: { update: jest.fn() },
+          purchaseProposal: { findMany: jest.fn().mockResolvedValue([]), update: jest.fn() },
         }),
       );
       await svc.closePurchaseLinesOfCancelledInvoice(89n);
@@ -150,6 +152,38 @@ describe('OrderCancellationService - 2 lỗi Cao đợt 1', () => {
       });
       expect(update).toHaveBeenCalledTimes(1);
       expect(update.mock.calls[0][0].where).toEqual({ id: 3n });
+    });
+
+    it('khoá đợt mua của lệnh, rồi từng đề xuất theo id tăng, xong mới đọc dòng', async () => {
+      const { svc, prisma } = make();
+      const steps: string[] = [];
+      prisma.$transaction = jest.fn((fn: (tx: unknown) => unknown) =>
+        fn({
+          $executeRaw: jest.fn((_s: TemplateStringsArray, key: string) => {
+            steps.push(key);
+            return Promise.resolve(1);
+          }),
+          purchaseProposal: {
+            findMany: jest.fn().mockResolvedValue([{ id: 9n }, { id: 10n }]),
+            update: jest.fn(),
+          },
+          purchaseProposalItem: {
+            findMany: jest.fn(() => {
+              steps.push('đọc dòng');
+              return Promise.resolve([]);
+            }),
+          },
+        }),
+      );
+      await svc.closePurchaseLinesOfCancelledInvoice(89n);
+      expect(steps).toEqual([
+        'purchase-proposal-merge:89',
+        'purchase-proposal-mutate:9',
+        'purchase-proposal-mutate:10',
+        'đọc dòng',
+      ]);
+      // Phải chờ khoá của lượt duyệt đơn / tính lại nên 5 giây mặc định không đủ.
+      expect(prisma.$transaction).toHaveBeenCalledWith(expect.any(Function), PURCHASE_TX_OPTIONS);
     });
 
     it('huỷ cả lệnh -> chạy lại mua gộp tồn chung cho xưởng sau khi đóng dòng mua', async () => {
@@ -181,9 +215,10 @@ describe('OrderCancellationService - 2 lỗi Cao đợt 1', () => {
       expect(notifications.emit).toHaveBeenCalledWith(
         'NON_STEEL_PURCHASE_FAILED',
         expect.objectContaining({
-          dedupeKey: 'NON_STEEL_PURCHASE_FAILED:89',
+          dedupeKey: 'NON_STEEL_PURCHASE_FAILED:shared-pool',
           params: expect.objectContaining({
             piCode: 'PI-9',
+            sharedPoolOnly: true,
             errorMessage: 'mua gộp tồn chung chốt/pat: lỗi hệ thống - xem log',
           }),
         }),

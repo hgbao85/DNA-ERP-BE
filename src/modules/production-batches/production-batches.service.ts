@@ -9,6 +9,7 @@ import {
   Optional,
 } from '@nestjs/common';
 import {
+  CancelledGoodsKind,
   FloorReportKind,
   MfgRole,
   MfgStage,
@@ -17,6 +18,7 @@ import {
   ProcessStep,
   ProductionBatchStatus,
   ProductionOrder,
+  ProductionOrderFloorStage,
   SegmentOverageKind,
   StockLedgerRefType,
   WarehouseKind,
@@ -51,7 +53,8 @@ import {
   isOrderCancelledById,
 } from '../../common/utils/floor-gate.util';
 import { parseBigIntId } from '../../common/utils/parse-bigint-id.util';
-import { NOT_CANCELLED_ORDER } from '../../common/utils/cancelled-order.util';
+import { isCancelledOrder, NOT_CANCELLED_ORDER } from '../../common/utils/cancelled-order.util';
+import { OtherHolder, usableGoodsQty } from '../../common/utils/own-goods-supply.util';
 import { paginate } from '../../common/utils/paginate.util';
 import { PRISMA_SERVICE, PrismaServiceType, PrismaTx } from '../../prisma/prisma.service';
 import { MaterialYieldIssuesService } from '../material-yield-issues/material-yield-issues.service';
@@ -2498,53 +2501,189 @@ export class ProductionBatchesService {
   }
 
   /**
-   * Tổng "sẵn sàng nhưng chưa chuyển kho" của các piece báo ở PHOI (needsHan=false "vật tư thành
-   * phẩm" truyền thống, HOẶC needsHan=true có PieceMaterialYield vd "pat" - đã cắt xong ở PHOI,
-   * dù còn phải qua Hàn riêng), quét TOÀN BỘ ProductionBatch(stage=PHOI, status=QC_DONE) - KHÔNG lọc theo productionOrderId
-   * hay PI, khác hẳn công thức readyQty trong WarehouseTransfersService.getPieceTransferPlan()
-   * (cái đó cố ý CHỈ tính theo đúng 1 đơn hàng, để biết "được chuyển bao nhiêu cho đơn NÀY").
-   * Dùng cho PieceMaterialYieldPurchaseService tính nhu cầu mua nguyên liệu: chân "dư" từ đơn
-   * hàng/PI khác vẫn được coi là tồn dùng chung (quyết định nghiệp vụ 2026-08-22 - không ghi
-   * StockLedger thật lúc KCS duyệt, chỉ tính pool ảo tại thời điểm kiểm tồn).
+   * Mảnh đạt ở Phôi nhìn từ lệnh `piId`, cho PieceMaterialYieldPurchaseService tính số cây / tấm còn phải mua (mảnh không ghi
+   * StockLedger lúc KCS duyệt nên tính từ đợt sản xuất). Quyết định nghiệp vụ 2026-08-22: chân "dư" của đơn hàng / PI khác là tồn dùng
+   * chung - phần lệnh khác còn cần thì không tính (24/12/2026, xem usableGoodsQty).
+   * Khoá `taken` / `made` = "bản định mức:mảnh"; `made` gồm cả SKU đã huỷ nên có thể có bản ngoài `pieceIds`.
    */
-  async getReadyPoolQty(pieceIds: bigint[], tx?: PrismaTx): Promise<Map<string, number>> {
-    const db = tx ?? this.prisma;
-    if (pieceIds.length === 0) return new Map();
+  async getPieceSupply(
+    piId: bigint,
+    pieceIds: bigint[],
+  ): Promise<{
+    usable: Map<string, number>;
+    taken: Map<string, number>;
+    made: Map<string, number>;
+  }> {
+    const usable = new Map<string, number>();
+    const taken = new Map<string, number>();
+    const made = new Map<string, number>();
+    if (pieceIds.length === 0) return { usable, taken, made };
 
-    const [batches, transferredItems] = await Promise.all([
-      db.productionBatch.findMany({
-        where: {
-          pieceId: { in: pieceIds },
-          status: ProductionBatchStatus.QC_DONE,
-          stage: MfgStage.PHOI,
-        },
-        select: { pieceId: true, reportedQty: true },
+    const inScope = {
+      OR: [
+        { pieceId: { in: pieceIds } },
+        { productionOrder: { productionInvoiceItem: { productionInvoiceId: piId } } },
+      ],
+    };
+    const by = ['productionOrderId', 'pieceId'] as ['productionOrderId', 'pieceId'];
+    const [batches, transfers, weaving, wovenFromStock] = await Promise.all([
+      this.prisma.productionBatch.groupBy({
+        by,
+        where: { ...inScope, stage: MfgStage.PHOI, status: ProductionBatchStatus.QC_DONE },
+        _sum: { reportedQty: true },
       }),
-      db.warehouseTransferPieceItem.findMany({
+      this.prisma.warehouseTransferPieceItem.groupBy({
+        by,
         where: {
-          pieceId: { in: pieceIds },
+          ...inScope,
           transfer: {
             status: { in: [TransferStatus.PENDING, TransferStatus.CONFIRMED] },
             ...PIECE_TRANSFER_LEAVES_FRAME,
           },
         },
-        select: { pieceId: true, quantity: true },
+        _sum: { quantity: true },
+      }),
+      this.prisma.weavingIssue.groupBy({ by, where: inScope, _sum: { qty: true } }),
+      this.prisma.cancelledGoodsTransfer.groupBy({
+        by: ['targetItemId', 'pieceId'],
+        where: { kind: CancelledGoodsKind.WOVEN, pieceId: { in: pieceIds } },
+        _sum: { qty: true },
       }),
     ]);
 
-    const readyByPiece = new Map<string, number>();
-    for (const b of batches) {
-      const key = b.pieceId.toString();
-      readyByPiece.set(key, (readyByPiece.get(key) ?? 0) + b.reportedQty);
+    type Row = {
+      orderId: bigint;
+      pieceId: bigint;
+      made: number;
+      transferred: number;
+      woven: number;
+    };
+    const rows = new Map<string, Row>();
+    const rowOf = (r: { productionOrderId: bigint; pieceId: bigint }): Row => {
+      const key = `${r.productionOrderId}:${r.pieceId}`;
+      const row = rows.get(key) ?? {
+        orderId: r.productionOrderId,
+        pieceId: r.pieceId,
+        made: 0,
+        transferred: 0,
+        woven: 0,
+      };
+      rows.set(key, row);
+      return row;
+    };
+    for (const b of batches) rowOf(b).made += b._sum.reportedQty ?? 0;
+    for (const t of transfers) rowOf(t).transferred += t._sum.quantity ?? 0;
+    for (const i of weaving) rowOf(i).woven += i._sum.qty ?? 0;
+
+    const orderSelect = {
+      id: true,
+      bomRevisionId: true,
+      status: true,
+      floorStage: true,
+      productionInvoiceItemId: true,
+      productionInvoiceItem: { select: { productionInvoiceId: true } },
+    } as const;
+    const orders = await this.prisma.productionOrder.findMany({
+      where: {
+        OR: [
+          { id: { in: [...new Set([...rows.values()].map((r) => r.orderId))] } },
+          { productionInvoiceItemId: { in: wovenFromStock.map((t) => t.targetItemId) } },
+        ],
+      },
+      select: orderSelect,
+    });
+    const orderById = new Map(orders.map((o) => [o.id, o]));
+
+    const add = (m: Map<string, number>, key: string, qty: number) =>
+      m.set(key, (m.get(key) ?? 0) + qty);
+    const stock = new Map<string, number>();
+    /** Lệnh khác, theo mảnh rồi theo PI. */
+    const others = new Map<string, Map<bigint, OtherHolder>>();
+    const otherOf = (pieceKey: string, otherPiId: bigint): OtherHolder => {
+      const byPi = others.get(pieceKey) ?? new Map<bigint, OtherHolder>();
+      others.set(pieceKey, byPi);
+      const holder = byPi.get(otherPiId) ?? { made: 0, taken: 0, stillNeeds: 0 };
+      byPi.set(otherPiId, holder);
+      return holder;
+    };
+    const isRunning = (o: (typeof orders)[number]) =>
+      !isCancelledOrder(o) && o.floorStage !== ProductionOrderFloorStage.FINISHED;
+
+    for (const row of rows.values()) {
+      const order = orderById.get(row.orderId);
+      if (!order) continue;
+      const pieceKey = row.pieceId.toString();
+      // Mảnh cần đan luồng cũ đi 2 chặng (chuyển kho rồi xuất đan) - cùng 1 mảnh, không cộng 2 lần.
+      const left = Math.max(row.transferred, row.woven);
+      add(stock, pieceKey, row.made - left);
+      const orderPiId = order.productionInvoiceItem.productionInvoiceId;
+      if (orderPiId === piId) {
+        const key = `${order.bomRevisionId}:${pieceKey}`;
+        add(made, key, row.made);
+        if (!isCancelledOrder(order)) add(taken, key, left);
+      } else if (orderPiId != null) {
+        const holder = otherOf(pieceKey, orderPiId);
+        holder.made += row.made;
+        holder.taken += left;
+        if (isRunning(order)) holder.stillNeeds -= left;
+      }
     }
-    for (const t of transferredItems) {
-      const key = t.pieceId.toString();
-      readyByPiece.set(key, (readyByPiece.get(key) ?? 0) - t.quantity);
+    // Khung đan lấy từ tồn của SKU đã huỷ: lệnh nhận bớt cần, mảnh đã rời kho từ lệnh cũ nên không trừ tồn lần nữa.
+    const orderByItem = new Map(orders.map((o) => [o.productionInvoiceItemId, o]));
+    for (const t of wovenFromStock) {
+      const order = orderByItem.get(t.targetItemId);
+      if (!order || t.pieceId == null || isCancelledOrder(order)) continue;
+      const pieceKey = t.pieceId.toString();
+      const qty = t._sum.qty ?? 0;
+      const orderPiId = order.productionInvoiceItem.productionInvoiceId;
+      if (orderPiId === piId) add(taken, `${order.bomRevisionId}:${pieceKey}`, qty);
+      else if (orderPiId != null && isRunning(order))
+        otherOf(pieceKey, orderPiId).stillNeeds -= qty;
     }
-    for (const [key, qty] of readyByPiece) {
-      readyByPiece.set(key, Math.max(0, qty));
+
+    await this.addOtherInvoiceNeeds(others);
+    for (const pieceId of pieceIds) {
+      const key = pieceId.toString();
+      usable.set(key, usableGoodsQty(stock.get(key) ?? 0, others.get(key)?.values() ?? []));
     }
-    return readyByPiece;
+    return { usable, taken, made };
+  }
+
+  /** Cộng nhu cầu mảnh theo định mức của các lệnh khác đang chạy vào `stillNeeds` (chỉ lệnh còn giữ mảnh trong kho). */
+  private async addOtherInvoiceNeeds(others: Map<string, Map<bigint, OtherHolder>>): Promise<void> {
+    const piIds = new Set<bigint>();
+    for (const byPi of others.values()) {
+      for (const [id, holder] of byPi) if (holder.made > holder.taken) piIds.add(id);
+    }
+    if (piIds.size === 0) return;
+    const orders = await this.prisma.productionOrder.findMany({
+      where: {
+        productionInvoiceItem: { productionInvoiceId: { in: [...piIds] } },
+        floorStage: { not: ProductionOrderFloorStage.FINISHED },
+        ...NOT_CANCELLED_ORDER,
+      },
+      select: {
+        quantity: true,
+        bomRevisionId: true,
+        productionInvoiceItem: { select: { productionInvoiceId: true } },
+      },
+    });
+    const bomPieces = await this.prisma.bomPiece.findMany({
+      where: {
+        bomRevisionId: { in: [...new Set(orders.map((o) => o.bomRevisionId))] },
+        pieceId: { in: [...others.keys()].map((k) => BigInt(k)) },
+      },
+      select: { bomRevisionId: true, pieceId: true, qtyPerUnit: true },
+    });
+    for (const o of orders) {
+      const otherPiId = o.productionInvoiceItem.productionInvoiceId;
+      if (otherPiId == null) continue;
+      for (const bp of bomPieces) {
+        if (bp.bomRevisionId !== o.bomRevisionId) continue;
+        const holder = others.get(bp.pieceId.toString())?.get(otherPiId);
+        if (holder) holder.stillNeeds += bp.qtyPerUnit * o.quantity;
+      }
+    }
   }
 
   /** Tồn material (vd thanh nhôm) hiện có tại kho của material đó + processSteps (chuẩn hoá thứ

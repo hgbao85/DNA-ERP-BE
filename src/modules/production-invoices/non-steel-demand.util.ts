@@ -20,6 +20,7 @@ import {
 } from '../../common/utils/purchase-recompute.util';
 import { purchaseBuyQtyWithWaste } from '../../common/utils/purchase-waste.util';
 import { isTinyShortage, roundUpQty } from '../../common/utils/countable-unit.util';
+import type { OwnGoodsSupply } from '../../common/utils/own-goods-supply.util';
 import type { PrismaServiceType } from '../../prisma/prisma.service';
 import { loadBomOptionExclusions } from '../bom-revisions/bom-option.util';
 import {
@@ -96,6 +97,32 @@ export function missingWarehousePreviewMessage(
   return `Vật tư ${materialLabel ?? '(không rõ mã)'} chưa được cấu hình Kho - duyệt xong sẽ không tạo được dòng mua ${NON_STEEL_SOURCE_LABEL[source]} cho lệnh này`;
 }
 
+// ─── Tuỳ chọn của lượt tính lại ─────────────────────────────────────────────
+
+export interface NonSteelRecomputeOptions {
+  /** Huỷ lệnh theo SKU (23/11/2026): hạ buyQty dòng đã ký xuống nhu cầu mới, xem planSignedLowering. */
+  lowerSignedOnDrop?: boolean;
+  /**
+   * Lượt có thể phải hạ dòng mua (huỷ SKU, nạp lại định mức, nút "Tạo lại dòng mua ngoài sắt"). Luồng công thức chỉ hạ nguyên liệu
+   * hết nhu cầu ở các lượt này: vật tư ra không giữ chỗ theo lệnh nên lượt thường mà hạ thì 2 lệnh cùng trông vào một phần hàng.
+   */
+  dropUnneeded?: boolean;
+  /**
+   * "Đóng phần thiếu" (24/12/2026): chỉ tính lại các vật tư vừa đóng của lệnh (nhanh, không đổi dòng của vật tư khác); không tạo đề
+   * xuất rỗng khi đã đủ hàng; đề xuất đang mở thì không báo lại "Đề xuất mua mới" (chỉ báo khi phải mở đề xuất mới).
+   */
+  shortClosedMaterialIds?: readonly bigint[];
+}
+
+/** Vật tư có thuộc lượt tính lại này không (lượt thường: mọi vật tư). */
+export function shortClosedFilter(
+  opts: NonSteelRecomputeOptions,
+): (materialId: bigint | string) => boolean {
+  if (opts.shortClosedMaterialIds === undefined) return () => true;
+  const ids = new Set(opts.shortClosedMaterialIds.map(String));
+  return (materialId) => ids.has(materialId.toString());
+}
+
 // ─── Công thức số mua (một chỗ duy nhất cho 3 nguồn) ────────────────────────
 
 /**
@@ -105,6 +132,7 @@ export function missingWarehousePreviewMessage(
  * `true` (vật tư thành phẩm: chỉ false mới giữ thập phân).
  * 23/12/2026: hàng đếm (`countable`) hoặc vật tư làm tròn lên mà chỉ còn thiếu phần lố < 0,001 (cần 2,0001, đã có 2) thì coi là đủ,
  * không đẻ dòng mua 0,0001 (duyệt đơn sẽ làm tròn thành mua thừa 1). Hàng cân đo giữ nguyên số.
+ * shortQty (24/12/2026) = buyQty TRƯỚC khi làm tròn lên, để `planPurchaseRecompute({ wholeUnits })` trừ phần chờ về rồi mới làm tròn.
  */
 export function nonSteelBuyQty(args: {
   required: number;
@@ -116,7 +144,7 @@ export function nonSteelBuyQty(args: {
   defaultRoundUp: boolean;
   /** Vật tư tính theo đơn vị đếm (materialRoundsUp) mà số mua của từng lệnh vẫn giữ lẻ - chỉ dùng để bỏ phần thiếu < 0,001. */
   countable?: boolean;
-}): { consumeQty: number; buyQty: number } {
+}): { consumeQty: number; buyQty: number; shortQty: number } {
   const consumeQty = Math.min(
     Math.max(0, args.required - args.ownConsumedQty - args.inTransitQty),
     args.available,
@@ -127,9 +155,58 @@ export function nonSteelBuyQty(args: {
     ? args.purchaseRoundUp !== false
     : args.purchaseRoundUp === true;
   if ((roundUp || args.countable === true) && isTinyShortage(buyQtyRaw, covered)) {
-    return { consumeQty, buyQty: 0 };
+    return { consumeQty, buyQty: 0, shortQty: 0 };
   }
-  return { consumeQty, buyQty: roundUp ? roundUpQty(buyQtyRaw) : buyQtyRaw };
+  return { consumeQty, buyQty: roundUp ? roundUpQty(buyQtyRaw) : buyQtyRaw, shortQty: buyQtyRaw };
+}
+
+/** Số cây / tấm 1 lệnh cần cho 1 vật tư, chưa trừ cây đã xuất. */
+export interface BarNeed {
+  /** Để làm nốt phần hàng còn thiếu. */
+  bars: number;
+  /** Cả đời lệnh: cây đã thành hàng + cây làm nốt. */
+  lifetimeBars: number;
+}
+
+/** Bỏ sai số số thực trước khi làm tròn lên (0,1 × 3 ÷ 0,3 không thành 2 cây). */
+const ceilBars = (n: number): number => Math.ceil(Math.round(n * 1e6) / 1e6);
+
+/**
+ * Cộng 1 loại hàng (mảnh / vật tư ra) vào số cây cần. `missing` = còn phải làm, `made` = lệnh đã làm ra từ vật tư này (kể cả đã rời
+ * kho); cả 2 tính theo đơn vị cắt ra. Mỗi cây chỉ cắt 1 loại hàng: cây cắt dở (làm ra 95, 1 cây ra 10) còn cho nốt 5.
+ */
+export function addBarNeed(
+  acc: BarNeed,
+  goods: { missing: number; made: number; perBar: number },
+): void {
+  const { missing, made, perBar } = goods;
+  const usedBars = ceilBars(made / perBar);
+  const comingFromCutBars = usedBars * perBar - made;
+  acc.bars += ceilBars(missing / perBar);
+  acc.lifetimeBars += usedBars + ceilBars(Math.max(0, missing - comingFromCutBars) / perBar);
+}
+
+/**
+ * Nhu cầu đưa vào `nonSteelBuyQty` khi lệnh đã làm một phần (24/12/2026). `nonSteelBuyQty` trừ MỌI cây đã xuất cho lệnh, trong khi
+ * hàng làm ra từ cây đó đã trừ ở `bars` rồi - không cộng trả thì trừ 2 lần (cần 100, xuất 60, đạt 60 mà mua thêm 0 thay vì 40).
+ * Cộng trả tối đa số cây đã thành hàng: cây đã xuất mà chưa làm thì vẫn phủ nhu cầu.
+ */
+export function neededWithOwnOutput(need: BarNeed, ownConsumedQty: number): number {
+  return Math.min(need.lifetimeBars, need.bars + ownConsumedQty);
+}
+
+/** Lệnh còn thiếu hàng thì % hao tính trên TOÀN BỘ nhu cầu (luật 04/11/2026); đã làm đủ hàng thì không mua phần hao nữa. */
+export function wastePctToBuy(need: BarNeed, wastePct: number): number {
+  return need.bars > 0 ? wastePct : 0;
+}
+
+/**
+ * 2 nguồn mua theo cây / tấm (theo mảnh, công thức theo lệnh) mua số NGUYÊN, trừ vật tư "giữ số lẻ khi mua" (purchaseRoundUp =
+ * false). Cùng luật với `defaultRoundUp: true` của `nonSteelBuyQty`; truyền vào `wholeUnits` của `planPurchaseRecompute` /
+ * `previewNewBuyQty`, kèm `shortQty` (phần thiếu chưa làm tròn).
+ */
+export function yieldBuysWholeUnits(purchaseRoundUp: boolean | null | undefined): boolean {
+  return purchaseRoundUp !== false;
 }
 
 /** "Có thể dùng" hiển thị = phần trừ vào nhu cầu trong công thức trên. */
@@ -312,17 +389,18 @@ export function groupPieceRequiredByRevision(
   );
 }
 
-export interface PieceBarsNeeded {
-  bars: number;
+export interface PieceBarsNeeded extends BarNeed {
   requiredPieces: number;
+  /** Mảnh đã có cho lệnh: đã rời kho + còn trong kho dùng được. */
   onHandPieces: number;
   piecesPerBar: number;
   orderIds: Set<string>;
 }
 
 /**
- * Số cây / tấm cần theo vật tư: mảnh đã có (pool theo MẢNH) chia lần lượt cho từng nhóm (bản, mảnh) theo thứ tự id bản; phần còn
+ * Số cây / tấm cần theo vật tư: mảnh còn trong kho (theo MẢNH) chia lần lượt cho từng nhóm (bản, mảnh) theo thứ tự id bản; phần còn
  * thiếu nhân qtyPerPiece rồi chia piecesPerBar, làm tròn lên. `groups` đã sắp theo id bản (groupPieceRequiredByRevision).
+ * `supply` = ProductionBatchesService.getPieceSupply; định mức phải có cả các bản trong `supply.made` (SKU đã huỷ).
  */
 export function accumulatePieceBarsNeeded(
   groups: readonly PieceRevisionGroup[],
@@ -330,43 +408,55 @@ export function accumulatePieceBarsNeeded(
     string,
     { materialId: bigint; qtyPerPiece: number | null; piecesPerBar: number }[]
   >,
-  onHandPool: Map<string, number>,
+  supply: { usable: Map<string, number>; taken: Map<string, number>; made: Map<string, number> },
 ): Map<string, PieceBarsNeeded> {
-  const onHandLeft = new Map<string, number>();
-  for (const g of groups) {
-    if (!onHandLeft.has(g.pieceKey)) onHandLeft.set(g.pieceKey, onHandPool.get(g.pieceKey) ?? 0);
-  }
+  const usableLeft = new Map(supply.usable);
   const barsNeededByMaterial = new Map<string, PieceBarsNeeded>();
+  const counted = new Set<string>();
   for (const { revisionId, pieceKey, required, orderIds } of groups) {
-    const yieldRows = yieldsByRevisionPiece.get(`${revisionId}:${pieceKey}`);
+    const key = `${revisionId}:${pieceKey}`;
+    const yieldRows = yieldsByRevisionPiece.get(key);
     if (!yieldRows?.length) continue; // Piece chưa khai định mức nguyên liệu - bỏ qua, không chặn PI.
+    counted.add(key);
 
-    const left = onHandLeft.get(pieceKey) ?? 0;
-    const onHand = Math.min(left, required);
-    onHandLeft.set(pieceKey, left - onHand);
-    const net = Math.max(0, required - onHand);
-    // net (piece/mảnh còn thiếu) áp dụng ĐẦY ĐỦ cho TỪNG dòng Tự tính của piece này - 1 piece có
+    const notTaken = Math.max(0, required - (supply.taken.get(key) ?? 0));
+    const fromStock = Math.min(usableLeft.get(pieceKey) ?? 0, notTaken);
+    usableLeft.set(pieceKey, (usableLeft.get(pieceKey) ?? 0) - fromStock);
+    const missing = notTaken - fromStock;
+    // missing (mảnh còn thiếu) áp dụng ĐẦY ĐỦ cho TỪNG dòng Tự tính của piece này - 1 piece có
     // 2 material Tự tính (vd Pat vừa cần Tấm sắt la vừa cần Sắt phi) nghĩa là CẢ HAI đều cần đủ
-    // số lượng net đó, không chia đôi ra.
+    // số lượng đó, không chia đôi ra.
     for (const yieldRow of yieldRows) {
-      // net (piece/mảnh còn thiếu) -> quy ra số miếng vật tư thành phẩm cần cắt (qtyPerPiece: số
-      // miếng lắp vào 1 mảnh) - PHẢI nhân trước khi chia cho piecesPerBar.
-      const neededPieceMaterials = net * (yieldRow.qtyPerPiece ?? 1);
-      const bars = Math.ceil(neededPieceMaterials / yieldRow.piecesPerBar);
-
       const materialKey = yieldRow.materialId.toString();
       const acc = barsNeededByMaterial.get(materialKey) ?? {
         bars: 0,
+        lifetimeBars: 0,
         requiredPieces: 0,
         onHandPieces: 0,
         piecesPerBar: yieldRow.piecesPerBar,
         orderIds: new Set<string>(),
       };
-      acc.bars += bars;
+      // Quy ra số miếng vật tư thành phẩm cần cắt (qtyPerPiece: số miếng lắp vào 1 mảnh) - PHẢI nhân trước khi chia piecesPerBar.
+      const perPiece = yieldRow.qtyPerPiece ?? 1;
+      addBarNeed(acc, {
+        missing: missing * perPiece,
+        made: (supply.made.get(key) ?? 0) * perPiece,
+        perBar: yieldRow.piecesPerBar,
+      });
       acc.requiredPieces += required;
-      acc.onHandPieces += onHand;
+      acc.onHandPieces += required - missing;
       for (const id of orderIds) acc.orderIds.add(id);
       barsNeededByMaterial.set(materialKey, acc);
+    }
+  }
+  // Mảnh lệnh đã làm cho SKU đã huỷ: cây của nó đã dùng hết, không phủ được SKU còn lại.
+  for (const [key, made] of supply.made) {
+    if (counted.has(key)) continue;
+    for (const y of yieldsByRevisionPiece.get(key) ?? []) {
+      const acc = barsNeededByMaterial.get(y.materialId.toString());
+      if (acc) {
+        addBarNeed(acc, { missing: 0, made: made * (y.qtyPerPiece ?? 1), perBar: y.piecesPerBar });
+      }
     }
   }
   return barsNeededByMaterial;
@@ -412,9 +502,29 @@ export function recipeOwnRequiredOutput(
   return requiredByMaterial;
 }
 
-/** Số nguyên liệu vào cần cho phần vật tư ra còn thiếu: ⌈thiếu ÷ số ra/cây⌉. */
-export function recipeOwnInputQty(shortfallOutputQty: number, piecesPerBar: number): number {
-  return Math.ceil(shortfallOutputQty / piecesPerBar);
+/**
+ * Số nguyên liệu vào cần theo từng vật tư vào (đường ghi và xem trước dùng chung). `recipes` = MỌI công thức cắt từ các vật tư vào đó,
+ * kể cả công thức chỉ SKU đã huỷ dùng: cây đã cắt cho nó không phủ được SKU còn lại.
+ */
+export function recipeInputNeeds(
+  requiredOutput: ReadonlyMap<string, number>,
+  recipes: readonly { outputMaterialId: bigint; inputMaterialId: bigint; piecesPerBar: number }[],
+  supply: ReadonlyMap<string, OwnGoodsSupply>,
+): Map<string, BarNeed> {
+  const byInput = new Map<string, BarNeed>();
+  for (const r of recipes) {
+    const inputKey = r.inputMaterialId.toString();
+    const outputKey = r.outputMaterialId.toString();
+    const goods = supply.get(outputKey) ?? { usable: 0, taken: 0, made: 0 };
+    const acc = byInput.get(inputKey) ?? { bars: 0, lifetimeBars: 0 };
+    addBarNeed(acc, {
+      missing: Math.max(0, (requiredOutput.get(outputKey) ?? 0) - goods.taken - goods.usable),
+      made: goods.made,
+      perBar: r.piecesPerBar,
+    });
+    byInput.set(inputKey, acc);
+  }
+  return byInput;
 }
 
 // ─── Nguồn 3b: tồn chung (chốt, pat) ────────────────────────────────────────
@@ -551,7 +661,7 @@ export const previewCellKey = (c: PreviewCellInput): string =>
  * về phần đã tiêu; ở kho Phôi / Hàn cùng loại của xưởng khác thì coi là "đang chuyển"). Đổi cách phân loại ở hàm gốc thì phải đổi ở
  * đây (test đối chiếu AC-1.2 giữ hai bên khớp).
  *  - `sumAllSpecs`: true = tồn cộng mọi quy cách của vật tư (piece / công thức); false = đúng quy cách của ô (tiêu hao).
- *  - `floorOnHand`: true = làm tròn xuống tồn vật lý (piece / công thức, như đường ghi).
+ * Tồn giữ nguyên phần lẻ (như đường ghi): chỉ làm tròn 1 lần ở số mua cuối.
  */
 export async function loadPreviewCells(
   deps: {
@@ -564,7 +674,6 @@ export async function loadPreviewCells(
     productionInvoiceId: bigint;
     cells: PreviewCellInput[];
     sumAllSpecs: boolean;
-    floorOnHand: boolean;
   },
 ): Promise<Map<string, PreviewCellState>> {
   const out = new Map<string, PreviewCellState>();
@@ -611,7 +720,7 @@ export async function loadPreviewCells(
 
   for (const cell of args.cells) {
     const here = whById.get(cell.warehouseId.toString());
-    let onHand = quants
+    const onHand = quants
       .filter(
         (q) =>
           q.warehouseId === cell.warehouseId &&
@@ -619,7 +728,6 @@ export async function loadPreviewCells(
           (args.sumAllSpecs || q.spec === cell.spec),
       )
       .reduce((sum, q) => sum + q.qty.toNumber(), 0);
-    if (args.floorOnHand) onHand = Math.floor(onHand);
 
     let ownConsumedQty = 0;
     let inTransitQty = 0;
@@ -674,7 +782,7 @@ export function previewNewBuyQty(
   materialId: bigint,
   spec: string | undefined,
   newBuyQty: number,
-  opts: { countable?: boolean } = {},
+  opts: { countable?: boolean; wholeUnits?: boolean } = {},
 ): number {
   const group = sortItemsById(
     ctx.existingItems.filter(
@@ -682,10 +790,7 @@ export function previewNewBuyQty(
         it.materialId === materialId && (spec === undefined || (it.spec?.trim() ?? '') === spec),
     ),
   );
-  const plan = planPurchaseRecompute(group.map(toRecomputeItem), newBuyQty, opts);
-  if (plan.update) return plan.update.buyQty;
-  if (plan.create) return plan.create.buyQty;
-  return 0;
+  return planPurchaseRecompute(group.map(toRecomputeItem), newBuyQty, opts).needQty;
 }
 
 /** Đề xuất còn mở của lệnh (đường ghi: `findOpenProposalForRecompute`, ở đây không khoá) -> các dòng mua hiện có. */
@@ -738,6 +843,7 @@ export function toDemandOrder(order: {
  * Tập id vật tư mà từng NHÓM lệnh (khoá = mã nhóm, thường là id lệnh PI) có dùng ở 4 nguồn mua ngoài sắt (tiêu hao, vật tư thành
  * phẩm theo mảnh, công thức theo lệnh, tồn chung - 2 nguồn cuối là vật tư VÀO). Đọc định mức của MỌI nhóm trong một lượt (không
  * tính tồn) - để xem trước chỉ ra "lệnh khác đang chờ duyệt cùng dùng vật tư này" (`otherPendingLenhCodes`).
+ * `withRecipes: false`: chỉ tiêu hao và theo mảnh, bỏ 2 nguồn theo công thức.
  */
 export async function loadMaterialIdsUsedByOrders(
   db: ConsumableDb &
@@ -746,6 +852,7 @@ export async function loadMaterialIdsUsedByOrders(
       'bomOption' | 'pieceMaterialYield' | 'materialYieldRecipe' | 'pieceMaterialItem'
     >,
   groups: ReadonlyMap<string, readonly DemandOrder[]>,
+  { withRecipes = true } = {},
 ): Promise<Map<string, Set<string>>> {
   const result = new Map<string, Set<string>>();
   const allOrders = [...groups.values()].flat();
@@ -757,10 +864,12 @@ export async function loadMaterialIdsUsedByOrders(
     where: { bomRevisionId: { in: bomRevisionIds } },
     select: { bomRevisionId: true, pieceId: true, materialId: true },
   });
-  const recipes = await db.materialYieldRecipe.findMany({
-    where: { isActive: true },
-    select: { outputMaterialId: true, inputMaterialId: true },
-  });
+  const recipes = withRecipes
+    ? await db.materialYieldRecipe.findMany({
+        where: { isActive: true },
+        select: { outputMaterialId: true, inputMaterialId: true },
+      })
+    : [];
   const recipeLines =
     recipes.length > 0
       ? await db.pieceMaterialItem.findMany({
@@ -800,4 +909,26 @@ export async function loadMaterialIdsUsedByOrders(
     }
   }
   return result;
+}
+
+/**
+ * Sắt trong mọi phương án cắt của lệnh (neo PI hoặc neo bất kỳ lệnh SX nào của PI, kể cả lệnh đã huỷ). Dòng mua / giữ chỗ của sắt do
+ * bước duyệt phương án ghi, luồng ngoài sắt không được hạ.
+ */
+export async function loadCuttingSteelIds(
+  db: Pick<PrismaServiceType, 'cuttingProposalLine'>,
+  productionInvoiceId: bigint,
+): Promise<string[]> {
+  const lines = await db.cuttingProposalLine.findMany({
+    where: {
+      cuttingProposal: {
+        OR: [
+          { productionInvoiceId },
+          { productionOrder: { productionInvoiceItem: { productionInvoiceId } } },
+        ],
+      },
+    },
+    select: { materialId: true },
+  });
+  return lines.map((l) => l.materialId.toString());
 }

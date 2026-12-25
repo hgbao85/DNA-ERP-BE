@@ -115,6 +115,16 @@ export function roundUpQty(qty: number): number {
 }
 
 /**
+ * Số cây / tấm nguyên đang có, chỉ để HIỂN THỊ / so sánh, không đem trừ vào nhu cầu (xem `wholeUnits` của planPurchaseRecompute).
+ * Bỏ phần lẻ (40,27 -> 40), trừ khi chỉ hụt < 0,001 thì coi là đủ (3 × 33,3333 = 99,9999 -> 100). Cùng ngưỡng với `dropCountNoise`.
+ */
+export function floorCountQty(qty: number): number {
+  const u = Math.round(qty * 10_000);
+  const up = Math.ceil(u / 10_000);
+  return up * 10_000 - u < 10 ? up : Math.floor(u / 10_000);
+}
+
+/**
  * Phần thiếu chỉ là phần lố nhỏ (> 0 và < 0,001) trong khi đã có hàng đáp ứng gần đủ (`covered`): cần 2,0001, có 2 -> coi là ĐỦ,
  * không mua thêm 1. Chưa có gì (covered < 0,001) thì nhu cầu nhỏ vẫn là nhu cầu thật (0,0009 -> mua 1). Chỉ dùng cho hàng đếm.
  */

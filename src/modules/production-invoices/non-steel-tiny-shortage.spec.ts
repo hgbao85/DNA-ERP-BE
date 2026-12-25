@@ -22,7 +22,7 @@ describe('Tính số mua - bỏ phần thiếu < 0,001 của hàng đếm', () =
     });
 
   it('cần 2,0001 đã có 2 -> không mua, vẫn giữ chỗ 2', () => {
-    expect(buy(2.0001, 2)).toEqual({ consumeQty: 2, buyQty: 0 });
+    expect(buy(2.0001, 2)).toEqual({ consumeQty: 2, buyQty: 0, shortQty: 0 });
   });
 
   it('phần đã xuất cho lệnh cũng tính là đã có', () => {

@@ -5,8 +5,19 @@ import { SupplierOrdersService } from '../../src/modules/purchase-proposals/supp
 import { OrderCancellationService } from '../../src/modules/production-invoices/order-cancellation/order-cancellation.service';
 import { WorkshopMoveService } from '../../src/modules/warehouse-transfers/workshop-move.service';
 import { PieceMaterialYieldPurchaseService } from '../../src/modules/production-invoices/piece-material-yield-purchase.service';
+import { PurchaseProposalsService } from '../../src/modules/purchase-proposals/purchase-proposals.service';
+import { SHARED_POOL_PURCHASE_FAILED_KEY } from '../../src/modules/notifications/notification-types';
+import { NotificationsService } from '../../src/modules/notifications/notifications.service';
 import { LoiC, LenhRef, RecipeRef } from './loi-c.fixture';
-import { P1Harness, P1World, createHarness, lockSql, msg, raceWith } from './p1-kcs.fixture';
+import {
+  P1Harness,
+  P1World,
+  createHarness,
+  lockSql,
+  msg,
+  raceWith,
+  rowLockSql,
+} from './p1-kcs.fixture';
 
 /**
  * Lỗi C phần 1 (07/12/2026) - MUA GỘP tồn chung chốt / pat trên Postgres TEST thật (AC1, AC2, AC4-AC12, ca đua R1).
@@ -42,6 +53,9 @@ describe('Lỗi C - mua gộp tồn chung (integration, real Postgres)', () => {
     if (!h) return;
     if (L) await L.cleanup();
     await h.prisma.supplierOrder.deleteMany({ where: { id: { in: supplierOrderIds } } });
+    await h.prisma.supplierOrderCounter.deleteMany({
+      where: { supplierId: { in: supplierIds } },
+    });
     await h.prisma.supplier.deleteMany({ where: { id: { in: supplierIds } } });
     await h.close();
   }, 120_000);
@@ -180,6 +194,86 @@ describe('Lỗi C - mua gộp tồn chung (integration, real Postgres)', () => {
       expect(
         (await L.itemsOf(rc.inputId)).filter((i) => i.proposal.productionInvoiceId === l1.piId),
       ).toHaveLength(0);
+    });
+
+    it('lượt mua gộp hạ dòng nằm trong đơn nháp cùng lúc Giám đốc duyệt đơn đó: không khoá chéo', async () => {
+      const rc = await mkChot('KHOA', { outStock: 0, inStock: 0 });
+      const l1 = await lenh(rc, 30);
+      await compute(l1);
+      const [line] = await L.sharedLines(rc.inputId);
+      const orders = h.moduleRef.get(SupplierOrdersService, { strict: false });
+      const supplier = await h.prisma.supplier.create({ data: { name: `NCC ${tag} khoa` } });
+      supplierIds.push(supplier.id);
+      const draft = await orders.create(
+        { supplierId: supplier.id.toString(), itemIds: [line.id.toString()] },
+        w.admin,
+        ['ADMIN'],
+      );
+      supplierOrderIds.push(BigInt(draft.id));
+      await L.stock(rc.inputId, L.wsX.phoiWhId, 200);
+      const l2 = await lenh(rc, 1);
+
+      const results = await raceWith(
+        h.prisma,
+        [`SELECT 1 FROM purchase_proposal_items WHERE id=${line.id} FOR UPDATE`],
+        [
+          () => compute(l2),
+          () => orders.approve(draft.id, 'https://res.cloudinary.com/x/a.jpg', w.admin, ['ADMIN']),
+        ],
+        { ordered: true },
+      );
+      expect(results[0]).toMatchObject({ ok: true });
+      const errors = results.flatMap((r) => (r.ok ? [] : [msg(r.error)]));
+      expect(errors.filter((e) => /deadlock|40P01/i.test(e))).toEqual([]);
+      expect((await L.sharedLines(rc.inputId))[0].buyQty.toNumber()).toBe(0);
+      // Đơn nháp hết dòng thì tự huỷ, không để lại đơn rỗng.
+      const after = await h.prisma.supplierOrder.findUniqueOrThrow({
+        where: { id: BigInt(draft.id) },
+      });
+      expect(after.status).toBe('CANCELLED');
+    }, 20_000);
+
+    it('2 lượt tính 2 vật tư cùng hạ dòng của 2 đề xuất theo thứ tự ngược nhau: không khoá chéo', async () => {
+      const r1 = await mkChot('CHEO1', { outStock: 0, inStock: 0 });
+      const r2 = await mkChot('CHEO2', { outStock: 0, inStock: 0 });
+      const mk = (outs: bigint[], qty: number) =>
+        L.mkLenh({ recipes: outs.map((outputId) => ({ outputId, qtyPerPiece: 1 })), qty });
+      const [a1, a2] = [await mk([r1.outputId], 1), await mk([r2.outputId], 1)];
+      const b = await mk([r1.outputId, r2.outputId], 20);
+      const c = await mk([r1.outputId, r2.outputId], 20);
+      const setQty = (l: LenhRef, quantity: number) =>
+        h.prisma.productionOrder.updateMany({
+          where: { id: { in: l.orderIds } },
+          data: { quantity },
+        });
+      const only = (l: LenhRef, inputId: bigint) =>
+        yieldPurchase.computeAndUpsertProposals(l.piId.toString(), {
+          shortClosedMaterialIds: [inputId],
+        });
+      // Dòng của vật tư 1: đề xuất B lập trước C; vật tư 2: C trước B.
+      for (const [inputId, first, second] of [
+        [r1.inputId, b, c],
+        [r2.inputId, c, b],
+      ] as const) {
+        await setQty(second, 0);
+        await only(first, inputId);
+        await setQty(second, 20);
+        await only(second, inputId);
+        expect((await shape(inputId)).map((i) => i.pi)).toEqual([first.piId, second.piId]);
+        await L.stock(inputId, L.wsX.phoiWhId, 300);
+      }
+
+      const results = await raceWith(
+        h.prisma,
+        [
+          `SELECT 1 FROM purchase_proposals WHERE "productionInvoiceId" IN (${b.piId}, ${c.piId}) FOR NO KEY UPDATE`,
+        ],
+        [() => only(a1, r1.inputId), () => only(a2, r2.inputId)],
+      );
+      expect(results.flatMap((r) => (r.ok ? [] : [msg(r.error)]))).toEqual([]);
+      for (const { inputId } of [r1, r2]) {
+        expect((await L.sharedLines(inputId)).map((i) => i.buyQty.toNumber())).toEqual([0, 0]);
+      }
     });
 
     it('AC5: sau AC4 (36 chưa về): duyệt L3 không chốt -> không đổi; duyệt L4 cần 10 -> dòng của L4 = 10', async () => {
@@ -557,6 +651,33 @@ describe('Lỗi C - mua gộp tồn chung (integration, real Postgres)', () => {
   // -------------------------------------------------------------------------------------------
   // F. "Đóng phần thiếu" dòng tồn chung
   // -------------------------------------------------------------------------------------------
+  /** Đưa dòng đã ký vào 1 đơn đã duyệt rồi "Đóng phần thiếu" dòng đó. */
+  const closeSigned = async (itemId: bigint) => {
+    const supplier = await h.prisma.supplier.create({ data: { name: `NCC ${tag} ${itemId}` } });
+    supplierIds.push(supplier.id);
+    const order = await h.prisma.supplierOrder.create({
+      data: {
+        supplierId: supplier.id,
+        year: 2026,
+        seq: 1,
+        status: 'APPROVED',
+        createdById: w.admin,
+        approvedById: w.admin,
+        approvedAt: new Date(),
+      },
+    });
+    supplierOrderIds.push(order.id);
+    await h.prisma.purchaseProposalItem.update({
+      where: { id: itemId },
+      data: { supplierOrderId: order.id },
+    });
+    await h.moduleRef
+      .get(SupplierOrdersService, { strict: false })
+      .closeShortage(order.id.toString(), [itemId.toString()], 'NCC khong giao not', w.admin, [
+        'ADMIN',
+      ]);
+  };
+
   describe('F. Đóng phần thiếu', () => {
     it('dòng mua lại của dòng tồn chung vẫn sharedPool = true; nhận hàng dòng mua lại không giữ chỗ cho lệnh nào', async () => {
       const rc = await mkChot('F1', { outStock: 5, inStock: 10 });
@@ -565,33 +686,7 @@ describe('Lỗi C - mua gộp tồn chung (integration, real Postgres)', () => {
       await compute(l2);
       const [item] = await L.signAll(rc.inputId);
       await L.receive(item.id, 20); // NCC giao thiếu: 20 / 36
-      const supplier = await h.prisma.supplier.create({ data: { name: `NCC ${tag}` } });
-      supplierIds.push(supplier.id);
-      const order = await h.prisma.supplierOrder.create({
-        data: {
-          supplierId: supplier.id,
-          year: 2026,
-          seq: 1,
-          status: 'APPROVED',
-          createdById: w.admin,
-          approvedById: w.admin,
-          approvedAt: new Date(),
-        },
-      });
-      supplierOrderIds.push(order.id);
-      await h.prisma.purchaseProposalItem.update({
-        where: { id: item.id },
-        data: { supplierOrderId: order.id },
-      });
-      const orders = h.moduleRef.get(SupplierOrdersService, { strict: false });
-
-      await orders.closeShortage(
-        order.id.toString(),
-        [item.id.toString()],
-        'NCC khong giao not',
-        w.admin,
-        ['ADMIN'],
-      );
+      await closeSigned(item.id);
 
       const lines = await L.sharedLines(rc.inputId);
       const reorder = lines.find((i) => i.reorderOfItemId === item.id);
@@ -655,6 +750,103 @@ describe('Lỗi C - mua gộp tồn chung (integration, real Postgres)', () => {
         [PurchaseProposalStatus.PURCHASING, 36],
       ]);
     });
+
+    const finish = (l: LenhRef) =>
+      h.prisma.productionOrder.updateMany({
+        where: { id: { in: l.orderIds } },
+        data: { floorStage: 'FINISHED' },
+      });
+
+    it.each([
+      ['huỷ', 0, 0],
+      ['huỷ', 20, 21],
+      ['Kết thúc', 0, 0],
+      ['Kết thúc', 20, 21],
+    ])(
+      'đóng phần thiếu dòng tồn chung của lệnh đã %s, lệnh khác còn cần %i: chỉ còn mua %i',
+      async (how, otherNeed, expected) => {
+        const rc = await mkChot('G-DPT', { outStock: 0, inStock: 0 });
+        const l1 = await lenh(rc, 30);
+        await compute(l1);
+        const [signed] = await L.signAll(rc.inputId);
+        if (otherNeed > 0) await lenh(rc, otherNeed);
+        await (how === 'huỷ' ? cancelWholeOrder(l1) : finish(l1));
+
+        await closeSigned(signed.id);
+        expect(await L.openSharedTotal(rc.inputId)).toBe(expected);
+        expect(await L.activeReservations(rc.inputId)).toBe(0);
+      },
+    );
+
+    it('tồn chốt âm, xưởng không còn lệnh nào cần: đóng phần thiếu không mua thêm vào lệnh đã Kết thúc', async () => {
+      const rc = await mkChot('G-AM', { outStock: 0, inStock: 0 });
+      const l1 = await lenh(rc, 30);
+      await compute(l1);
+      const [signed] = await L.signAll(rc.inputId);
+      await finish(l1);
+      await L.stock(rc.outputId, L.wsX.phoiWhId, -50);
+      await closeSigned(signed.id);
+      expect(await L.openSharedTotal(rc.inputId)).toBe(31);
+    });
+
+    it('nút "Tính mua tồn chung": xưởng không còn lệnh nào cần thì vẫn hạ dòng thừa, đóng tin báo lỗi', async () => {
+      const rc = await mkChot('G-NUT', { outStock: 0, inStock: 0 });
+      const l1 = await lenh(rc, 30);
+      await compute(l1);
+      await finish(l1);
+      expect(await L.openSharedTotal(rc.inputId)).toBe(31);
+      const notifications = h.moduleRef.get(NotificationsService, { strict: false });
+      await notifications.emit('NON_STEEL_PURCHASE_FAILED', {
+        entityId: l1.piId.toString(),
+        dedupeKey: SHARED_POOL_PURCHASE_FAILED_KEY,
+        params: { piCode: l1.code, count: 1, sharedPoolOnly: true },
+      });
+      const openNotices = () =>
+        h.prisma.notificationRecipient.count({
+          where: {
+            resolvedAt: null,
+            notification: {
+              type: 'NON_STEEL_PURCHASE_FAILED',
+              dedupeKey: SHARED_POOL_PURCHASE_FAILED_KEY,
+            },
+          },
+        });
+      expect(await openNotices()).toBeGreaterThan(0);
+
+      await yieldPurchase.recomputeSharedPoolPurchase();
+      expect(await L.openSharedTotal(rc.inputId)).toBe(0);
+      expect(await openNotices()).toBe(0);
+    });
+
+    it('người mua nhập số mua đúng lúc mua gộp hạ dòng: số vừa nhập bị bỏ và báo nhập lại, không nằm lại trên dòng đã hạ', async () => {
+      const rc = await mkChot('G-SOMUA', { outStock: 0, inStock: 0 });
+      const l1 = await lenh(rc, 30);
+      await compute(l1);
+      const [line] = await L.sharedLines(rc.inputId);
+      const l2 = await lenh(rc, 1);
+      await L.stock(rc.inputId, L.wsX.phoiWhId, 20);
+      const proposals = h.moduleRef.get(PurchaseProposalsService, { strict: false });
+
+      const results = await raceWith(
+        h.prisma,
+        [rowLockSql('purchase_proposal_items', line.id)],
+        [
+          () =>
+            proposals.updateOrderQty(
+              line.proposalId.toString(),
+              line.id.toString(),
+              { orderQty: 50 },
+              w.admin,
+              ['ADMIN'],
+            ),
+          () => compute(l2),
+        ],
+        { ordered: true },
+      );
+      expect(results.flatMap((r) => (r.ok ? [] : [msg(r.error)]))).toEqual([]);
+      const [after] = await L.sharedLines(rc.inputId);
+      expect([after.buyQty.toNumber(), after.orderQty]).toEqual([12, null]);
+    }, 20_000);
 
     it('V1: đổi xưởng của lệnh chứa dòng tồn chung -> dòng giữ kho nhận cũ (kho xưởng cũ), số không đổi', async () => {
       const rc = await mkChot('G2', { outStock: 5, inStock: 10 });

@@ -18,6 +18,8 @@ import {
 import { parseBigIntId } from '../../common/utils/parse-bigint-id.util';
 import { PRISMA_SERVICE, PrismaServiceType, PrismaTx } from '../../prisma/prisma.service';
 import { CreateMaterialYieldRecipeDto } from './dto/create-material-yield-recipe.dto';
+import type { OwnGoodsSupply } from '../../common/utils/own-goods-supply.util';
+import { loadRecipeOutputSupply } from './recipe-output-supply.util';
 import { MaterialYieldRecipeDemandItemResponseDto } from './dto/material-yield-recipe-demand-item-response.dto';
 import { MaterialYieldRecipeResponseDto } from './dto/material-yield-recipe-response.dto';
 import { UpdateMaterialYieldRecipeDto } from './dto/update-material-yield-recipe.dto';
@@ -277,6 +279,11 @@ export class MaterialYieldRecipesService {
       );
     }
     return result;
+  }
+
+  /** Vật tư ra đã có / đã làm nhìn từ lệnh `piId` (theo id vật tư ra), để tính số nguyên liệu vào còn phải mua. */
+  getOutputSupply(piId: bigint, outputMaterialIds: bigint[]): Promise<Map<string, OwnGoodsSupply>> {
+    return loadRecipeOutputSupply(this.prisma, piId, outputMaterialIds);
   }
 
   /**

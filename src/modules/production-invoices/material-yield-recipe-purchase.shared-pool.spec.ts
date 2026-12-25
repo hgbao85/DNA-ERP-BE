@@ -157,9 +157,10 @@ function build(env: Env) {
       findUnique: jest.fn().mockResolvedValue(null),
     },
     purchaseProposalItem: {
-      findMany: jest.fn((args: { select?: unknown }) =>
-        Promise.resolve(args.select ? [{ status: 'NEW' }] : (env.openItems ?? [])),
-      ),
+      findMany: jest.fn((args: { select?: { receiveWarehouseCode?: true } }) => {
+        if (args.select?.receiveWarehouseCode) return Promise.resolve([]);
+        return Promise.resolve(args.select ? [{ status: 'NEW' }] : (env.openItems ?? []));
+      }),
       create: jest.fn().mockResolvedValue({}),
       updateMany: jest.fn().mockResolvedValue({ count: 1 }),
       count: jest.fn().mockResolvedValue(0),
@@ -169,7 +170,11 @@ function build(env: Env) {
     $transaction: jest.fn((cb: (tx: unknown) => unknown) => cb(prisma)),
   } as unknown as FakePrisma;
   const recipesService = { getProductionDemand: jest.fn().mockResolvedValue([]) };
-  const notifications = { emit: jest.fn(), resolve: jest.fn() };
+  const notifications = {
+    emit: jest.fn(),
+    resolve: jest.fn(),
+    resolveByDedupeKey: jest.fn().mockResolvedValue(undefined),
+  };
   const service = new MaterialYieldRecipePurchaseService(
     prisma as unknown as PrismaServiceType,
     recipesService as unknown as MaterialYieldRecipesService,
@@ -180,6 +185,37 @@ function build(env: Env) {
 }
 
 describe('MaterialYieldRecipePurchaseService - mua gộp tồn chung (lỗi C)', () => {
+  it('khoá mọi đơn nháp (kể cả đơn vừa lập trong lúc chờ khoá), rồi khoá dòng, rồi mới ghi', async () => {
+    const { prisma, service } = build({
+      orders: [[1n, 501n, 1n, 30]],
+      outputStock: 0,
+      inputOnHand: 0,
+    });
+    const steps: string[] = [];
+    const draftOrders = [[11n], [11n, 12n], [11n, 12n]];
+    const { findMany, create } = prisma.purchaseProposalItem;
+    const fallback = findMany.getMockImplementation() as (a: unknown) => Promise<unknown>;
+    findMany.mockImplementation((args: { select?: { supplierOrderId?: true } }) =>
+      args.select?.supplierOrderId
+        ? Promise.resolve((draftOrders.shift() ?? []).map((id) => ({ supplierOrderId: id })))
+        : fallback(args),
+    );
+    prisma.$queryRaw.mockImplementation((sql: readonly string[], ids: { values: bigint[] }) => {
+      const table = sql.join('').includes('"supplier_orders"') ? 'đơn' : 'dòng của vật tư';
+      steps.push(`khoá ${table} ${ids.values.join(',')}`);
+      return Promise.resolve([]);
+    });
+    const write = () => {
+      steps.push('ghi dòng');
+      return Promise.resolve({ id: 900n });
+    };
+    prisma.purchaseProposal.create.mockImplementation(write);
+    create.mockImplementation(write);
+
+    await service.computeAndUpsertProposals('501');
+    expect(steps).toEqual(['khoá đơn 11', 'khoá đơn 12', `khoá dòng của vật tư ${IN}`, 'ghi dòng']);
+  });
+
   it('AC4 + R6: lệnh không có nhu cầu theo lệnh vẫn mua gộp = ⌈(50 − 5) × 1,01 − 10⌉ = 36, dòng sharedPool, không giữ chỗ', async () => {
     const { prisma, service } = build({
       orders: [
@@ -289,7 +325,12 @@ describe('MaterialYieldRecipePurchaseService - mua gộp tồn chung (lỗi C)',
       { where: Record<string, unknown>; data: Record<string, unknown> },
     ][];
     expect(calls).toHaveLength(1);
-    expect(calls[0][0].where).toEqual({ id: 2n, status: 'NEW', sharedPool: true });
+    expect(calls[0][0].where).toEqual({
+      id: 2n,
+      status: 'NEW',
+      sharedPool: true,
+      supplierOrderId: null,
+    });
     expect(calls[0][0].data).toMatchObject({
       buyQty: 0,
       requiredQty: 0,
@@ -464,5 +505,35 @@ describe('MaterialYieldRecipePurchaseService.recomputeSharedPoolPurchase (Admin)
     const { prisma, service } = build({ orders: [], outputStock: 0, inputOnHand: 0 });
     expect(await service.recomputeSharedPoolPurchase()).toEqual({ workshops: [] });
     expect(prisma.purchaseProposal.create).not.toHaveBeenCalled();
+  });
+
+  it('tính xong mọi xưởng thì đóng tin "mua gộp tồn chung chưa xong"; còn xưởng lỗi thì giữ tin', async () => {
+    const env: Env = { orders: [[1n, 501n, 1n, 30]], outputStock: 0, inputOnHand: 0 };
+    const ok = build(env);
+    await ok.service.recomputeSharedPoolPurchase();
+    expect(ok.notifications.resolveByDedupeKey).toHaveBeenCalledWith(
+      'NON_STEEL_PURCHASE_FAILED',
+      'NON_STEEL_PURCHASE_FAILED:shared-pool',
+    );
+
+    const failing = build({
+      ...env,
+      workshopsWithoutWarehouse: [1n, 2n],
+      orders: [[1n, 501n, 2n, 30]],
+    });
+    await expect(failing.service.recomputeSharedPoolPurchase()).rejects.toThrow(ConflictException);
+    expect(failing.notifications.resolveByDedupeKey).not.toHaveBeenCalled();
+  });
+
+  it('đóng tin lỗi thì vẫn trả kết quả đã ghi', async () => {
+    const { service, notifications } = build({
+      orders: [[1n, 501n, 1n, 30]],
+      outputStock: 0,
+      inputOnHand: 0,
+    });
+    notifications.resolveByDedupeKey.mockRejectedValue(new Error('db'));
+    await expect(service.recomputeSharedPoolPurchase()).resolves.toMatchObject({
+      workshops: [{ workshopName: 'Xưởng A' }],
+    });
   });
 });

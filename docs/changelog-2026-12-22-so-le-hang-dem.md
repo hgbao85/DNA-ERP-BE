@@ -117,6 +117,102 @@ cảnh báo) và báo 4 lỗi. Đã sửa, test viết trước và đỏ đúng
 - Vật tư bật "Làm tròn khi mua": cần 2,0001 mua 2 (trước đây 3). Chưa có gì mà cần 0,0009 vẫn mua 1. Hàng cân đo (kg, m) không đổi.
 - Không migration. Test: `non-steel-tiny-shortage.spec.ts`, `so-le-tinh-lai-mua.integration.spec.ts`.
 
+## Mua theo cây / tấm: nhận ra số lẻ rồi tính lại không mua thừa (24/12)
+
+- Phạm vi: 2 luồng "vật tư theo mảnh" và "công thức theo lệnh".
+- Lỗi: tồn bị bỏ phần lẻ trước khi trừ, còn giữ chỗ của lệnh khác, phần đã xuất, đang chuyển và chờ về vẫn để lẻ. Phần lẻ bị bỏ thành
+  phần thiếu giả, lần tính lại sau mua thừa tới 1 cây:
+  - Đã ký 100, nhận quy đổi ra 40,27: thêm dòng mua 0,27, duyệt đơn làm tròn thành thừa 1.
+  - Nhận 3 × 33,3333 = 99,9999 (dòng đã đóng): mua thêm 1.
+  - 2 lệnh cùng vật tư, mỗi lệnh nhận 40,27: tính lại lệnh nào cũng mua thừa 1.
+  - Vật tư "Giữ số lẻ khi mua", hao 5%: cần 7,35, đã nhận 7,35: mua thêm 0,35.
+- Sửa:
+  - Mọi số giữ nguyên phần lẻ; chỉ làm tròn lên 1 lần ở phần thiếu cuối, sau khi đã trừ hàng chờ về. Thiếu dưới 0,001 coi là đủ.
+  - "Nhu cầu giảm" chỉ báo khi số cây cần (đã làm tròn lên) thấp hơn số đã ký. Trước đây kho có tồn lẻ sẵn hoặc vật tư có hao thì báo sai.
+  - Huỷ SKU: số cần trên dòng đã ký hạ về đúng phần lệnh còn cần, có thể là số lẻ (69,2); số đã đặt với NCC giữ nguyên. Nhờ vậy "Đóng phần
+    thiếu" mua lại đúng số cây còn thiếu, không dư 1 cây.
+  - Huỷ SKU / nạp lại định mức: số đã đặt NCC không còn bị tụt khi người mua nhập số mua từ trước rồi nhu cầu mới tăng (nhập 95, cần 100,
+    ký 100, huỷ còn 60: vẫn giữ 100, trước đây tụt về 95 nên không nhận được 5 cây cuối). Áp cả vật tư tiêu hao.
+  - Màn duyệt lệnh (xem trước) dùng chung cách tính nên khớp số ghi; ô "Có thể dùng" nay hiện đúng tồn lẻ (40,27, trước là 40).
+- Dùng chung với vật tư tiêu hao: hết dòng mua số 0 do sai số phép trừ (ký 101,5, nhận 64,9). Số mua của vật tư tiêu hao không đổi.
+- Dòng mua lẻ đẻ ra trước đây mà chưa ký tự đóng ở lần tính lại. Thiếu thật vẫn mua đủ (tồn 97,5, cần 100 → mua 3).
+- Thêm test chặn mất cờ "hàng đếm" ở lượt tính lại vật tư tiêu hao (cần 2,0001, đã ký 2 → không đẻ dòng 0,0001).
+- Không migration, không biến môi trường mới. Test: `whole-unit-recompute.spec.ts`, `mua-theo-cay-nhan-le.integration.spec.ts`, spec của
+  2 luồng.
+
+## "Đóng phần thiếu" tính lại lệnh ngay, hết đếm trùng dòng chưa ký (24/12)
+
+- Áp cho mọi vật tư ngoài sắt cây (theo mảnh, công thức theo lệnh, tiêu hao). Sắt cây giữ như cũ: nhu cầu chỉ tính khi duyệt phương án cắt.
+- "Đóng phần thiếu" trước đây mua lại đúng số cần trên dòng trừ số đã nhận, không nhìn tồn tự do và nhu cầu mới. Nay đóng xong thì tính
+  lại ngay các vật tư vừa đóng của từng lệnh (vật tư khác của lệnh không đụng tới):
+  - Đơn gộp 2 lệnh, lệnh kia dư 30 cây sau khi huỷ SKU: mua lại 1, trước là 31.
+  - Ký 100, huỷ SKU còn 40, nhu cầu tăng lại 90, NCC không giao: mua lại 90, trước là 40.
+  - Đơn gộp nhiều lệnh: lệnh lập trước dùng được cả hàng mà lệnh lập sau vừa nhả ra (tính lại lượt 2, chỉ khi kho còn hàng tự do).
+  - Đơn gộp có % hao: lệnh còn thiếu hàng thì mua đủ phần hao dù lệnh kia vừa lấy phần tồn tự do (cần 1.000 đã về đủ + cần 500, dư
+    50, hao 5%: mua lại 525, trước là 475).
+  - Lệnh đã làm đủ hàng thì không mua lại phần % hao (cần 100, hao 1%, ký 101, nhận / xuất 100 và đã làm đủ: mua lại 0, trước là 1).
+  - Lệnh đã huỷ hoặc mọi SKU đã Kết thúc thì không tính lại các dòng của riêng lệnh.
+  - Tính lại lỗi (vd vật tư chưa cấu hình kho) không làm hỏng việc đóng: Admin nhận thông báo, làm bù bằng "Tạo lại dòng mua ngoài sắt".
+    Đơn gộp thì lệnh lỗi được chạy lại 1 lần trước khi báo.
+  - Không còn dòng chưa ký nào phải mua thì tin "nhập lại số mua" đang mở của vật tư đó tự đóng (nệm nhiều quy cách: chờ mọi quy cách).
+- Lệnh có 2 dòng mua chưa ký cùng vật tư: tổng các dòng đúng bằng phần còn phải mua (cần 80 thì ra 80, trước là 140). Dòng đã nằm trong
+  đơn đặt hàng được giữ số trước (phiếu có thể đã in), rồi tới dòng người mua đã nhập số mua, dòng còn lại nhận phần chênh. Màn duyệt
+  lệnh (xem trước) dùng cùng cách tính.
+- Người mua đã đặt dư ở một dòng chưa ký thì phần dư phủ nhu cầu và ghi vào số cần của dòng đó, để hàng về giữ chỗ đủ cho lệnh.
+- Hết trừ 2 lần khi lệnh đã làm một phần (lỗi cũ, trước đây chỉ lộ khi tính lại giữa chừng): cần 100 cây, đã xuất 60, KCS đạt 60 mảnh từ
+  chính 60 cây đó thì còn phải mua 40, trước ra 0. Áp cả màn duyệt lệnh. Kéo theo cách tính nhu cầu mua của 2 luồng theo cây:
+  - Cây đã thành hàng của SKU này không trừ vào nhu cầu của SKU khác chung vật tư.
+  - Mảnh / vật tư ra do lệnh khác làm: chỉ trừ phần DƯ so với chính lệnh đó còn cần, không trừ hàng lệnh kia sẽ dùng.
+- Đổi quy cách nệm khi quy cách cũ có 2 dòng chưa ký: đổi cả 2 dòng, trước sót 1 dòng nên mua cả quy cách cũ.
+- Tính lại sau khi đóng không gửi lại tin "Đề xuất mua mới"; chỉ gửi khi phải mở đề xuất mới.
+- Duyệt đơn, bỏ dòng khỏi đơn, huỷ đơn khoá đề xuất trước khi khoá đơn: hết lỗi 500 do khoá chéo khi làm cùng lúc với "Đóng phần thiếu".
+  Mua gộp tồn chung cũng khoá đơn nháp trước khi sửa dòng, và cập nhật các đề xuất 1 lần ở cuối theo thứ tự cố định.
+- Góp ý của IT phía kho (25/12):
+  - Huỷ cả lệnh đúng lúc đơn đặt hàng của lệnh đang được duyệt: trước đây ghi đè dòng vừa ký (mất khỏi đơn đã ký) hoặc báo lỗi 500 do
+    khoá chéo. Nay khoá đề xuất rồi mới đọc dòng: đơn duyệt trước thì giữ số đã đặt NCC, huỷ trước thì người duyệt được báo tải lại trang.
+  - Mua gộp tồn chung: khoá đủ các đơn nháp theo thứ tự cố định (kể cả đơn vừa lập trong lúc chờ), khoá các dòng chưa ký, rồi mới
+    đọc số và sửa. Người mua nhập số mua đúng lúc đó thì số vừa nhập bị bỏ và có tin báo nhập lại, trước đây nằm lại trên dòng đã hạ.
+  - Huỷ cả lệnh đúng lúc dòng mua của lệnh đang được tính lại: trước đây lệnh đã huỷ vẫn giữ chỗ hàng trong kho. Nay lượt tính lại thấy
+    lệnh đã huỷ thì dừng, và huỷ lệnh nhả giữ chỗ thêm một lần sau khi đóng dòng mua.
+  - Đóng phần thiếu dòng mua gộp tồn chung nằm ở lệnh đã huỷ / Kết thúc: nay hạ về đúng số xưởng còn cần (không lệnh nào cần thì về 0),
+    trước đây mua lại đủ số cũ. Tồn chốt / pat đang âm cũng không mua thêm vào lệnh đã huỷ / Kết thúc.
+  - Lượt hạ đó lỗi thì tin báo Admin nay chỉ đúng chỗ: Danh mục hệ thống > Định mức vật tư thành phẩm, nút "Tính mua tồn chung" (trước
+    đây chỉ sang nút "Tạo lại", bấm không làm bù được). Nút này nay hạ cả dòng thừa khi xưởng không còn lệnh nào cần; tính xong mọi
+    xưởng thì tin tự đóng. Bấm vào tin mở đúng tab có nút.
+  - Nhật ký "Đóng phần thiếu" ghi cùng lượt đóng. Trước đây dòng đã đóng mà nhật ký lỗi thì bước tính lại bị bỏ, Admin không được báo.
+  - Thêm test: cần 100, xuất 60, làm xong 60, đã lấy 30 đi dùng thì vẫn mua 40; lệnh đã huỷ thì không mua lại, không giữ chỗ.
+- Rà soát lại trước khi đẩy (25/12), sửa 4 chỗ:
+  - Huỷ 1 SKU khi SKU còn lại đã làm đủ hàng (vật tư làm theo công thức, vd chân nhôm): dòng mua của SKU vừa huỷ nay về 0 và hàng đang giữ
+    cho nó được nhả. Trước đây vẫn mua đủ. Dòng đã ký thì số cần về 0, số đã đặt NCC giữ nguyên. Áp cho lượt huỷ SKU, nạp lại định mức,
+    "Đóng phần thiếu" và nút "Tạo lại"; duyệt thêm SKU thì không hạ dòng đang mua. Nguyên liệu mà lệnh còn dùng theo mảnh / tiêu hao, hoặc
+    là sắt trong phương án cắt của lệnh, thì phần công thức không đụng.
+  - Đổi quy cách nệm khi quy cách cũ đã có dòng ký: mua đủ quy cách mới (cần 80 thì ra 80, trước là 20). Hàng quy cách cũ đã đặt không
+    còn tính cho quy cách mới; dòng đã ký giữ nguyên và người mua nhận tin "nhu cầu giảm" ghi rõ quy cách (nhiều quy cách
+    cùng giảm thì gộp 1 tin). Huỷ SKU dùng quy cách riêng thì dòng chưa ký của quy cách đó cũng về 0.
+  - Nút "Tạo lại dòng mua ngoài sắt" chạy đủ bước như lượt gốc: hạ cả dòng của vật tư lệnh không còn dùng rồi mới đóng tin lỗi. Lệnh mà
+    mọi SKU đã Kết thúc thì báo rõ là không tính lại, không giữ chỗ hàng thêm cho lệnh đã xong, và nêu số
+    dòng mua chưa ký còn lại để Mua hàng kiểm; phần mua chung của xưởng vẫn được hạ.
+  - Lập đơn, gỡ dòng, huỷ đơn, thay phiếu, sửa số mua: chờ được tối đa 30 giây khi người khác đang đóng phần thiếu cùng đề xuất
+    (trước 5 giây là báo lỗi). Màn hình của các nút này chờ 45 giây (trước 20 giây), nút "Tạo lại" chờ 3 phút.
+- Dòng mua lại vẫn in theo cách đã chốt 23/11: định mức = đúng phần mua lại, không cộng hao hụt lần 2.
+- Giao diện: hộp "Đóng phần thiếu" ghi "dự kiến mua lại" và nói rõ số được tính lại (trừ sắt cây). Các hộp của đơn đặt hàng (trừ hộp
+  "Sếp đã duyệt") dài quá màn hình thì cuộn phần giữa, tiêu đề và nút luôn thấy. Hướng dẫn Mua hàng cập nhật theo.
+- Mỗi lần đóng tối đa 50 dòng: hộp tick sẵn 50 dòng đầu, chọn quá thì khoá nút và báo ngay trên hàng nút. Riêng thao tác này màn hình chờ
+  tối đa 3 phút (mặc định 20 giây) vì đơn gộp nhiều lệnh phải tính lại từng lệnh; bước ghi trên máy chủ được 30 giây (trước 5 giây, đóng
+  50 dòng với DB ở xa thì bị từ chối cả lượt).
+- Các hộp của đơn đặt hàng: đang xử lý thì khoá nút X và bấm ra ngoài. Hộp "Đóng phần thiếu" nhắc nhập lý do ngay trên hàng nút, số lẻ viết
+  dấu phẩy.
+- Giới hạn đã biết:
+  - Đơn khác nhả hàng SAU khi lệnh đã tính lại thì số mua của lệnh không tự giảm, Admin bấm "Tạo lại dòng mua ngoài sắt".
+  - Hàng / mảnh có sẵn không giữ riêng cho lệnh nào khi chưa xuất: 2 lệnh cùng huỷ SKU (hoặc cùng bấm "Tạo lại"), cùng trông vào
+    một phần hàng thì có thể cùng giảm số mua.
+  - Sửa cách viết hoặc điền thêm quy cách nệm trong định mức SAU khi đã ký: máy coi là quy cách khác và mua đủ lại, người mua nhận tin
+    "nhu cầu giảm" của quy cách cũ để chỉnh.
+  - Huỷ SKU mà vật tư (hoặc quy cách) chỉ SKU đó dùng: dòng mua về 0 nhưng phần tồn đang giữ chỉ nhả khi cả lệnh Kết thúc.
+  - Nút đó không hạ số cần của dòng đã ký (chỉ báo người mua "nhu cầu giảm"); huỷ SKU và nạp lại định mức mới hạ.
+  - Phần hao không được giữ chỗ: 2 lệnh đều đã đủ nhu cầu gốc, chỉ thiếu phần hao thì có thể cùng trông vào một phần tồn dư, không mua lại.
+- Không migration, không biến môi trường mới.
+
 ## Ghi chú deploy
 
 - Có 1 migration (`20261222200000_don_vi_dem`, chỉ thêm cột có mặc định). Chạy trước khi đưa BE mới lên. Không biến môi trường mới.

@@ -17,7 +17,6 @@ import {
   isSteelBarMaterial,
   materialRoundsUp,
 } from '../../common/utils/countable-unit.util';
-import { lockBusinessKey } from '../../common/utils/advisory-lock.util';
 import { parseBigIntId } from '../../common/utils/parse-bigint-id.util';
 import { warehouseFamilyOf } from '../../common/utils/warehouse-family.util';
 import { PRISMA_SERVICE, PrismaServiceType } from '../../prisma/prisma.service';
@@ -31,6 +30,7 @@ import { WorkshopWarehouseResolver } from '../stock/workshop-warehouse.util';
 import { ConsumableMaterialPurchaseResultDto } from './dto/consumable-material-purchase-result.dto';
 import {
   DemandOrder,
+  NonSteelRecomputeOptions,
   NonSteelSourcePreview,
   accumulateConsumableRequired,
   loadConsumableDemandData,
@@ -42,16 +42,23 @@ import {
   loadPreviewCells,
   previewCellKey,
   previewNewBuyQty,
+  shortClosedFilter,
   toDemandOrder,
 } from './non-steel-demand.util';
-import { findOpenProposalForRecompute } from '../../common/utils/purchase-proposal-lock.util';
+import {
+  findOpenProposalForRecompute,
+  lockLiveInvoiceForRecompute,
+} from '../../common/utils/purchase-proposal-lock.util';
 import {
   PurchaseRecomputeEvent,
   emitPurchaseRecomputeNotifications,
   eventFromPlan,
+  isUnsignedStatus,
+  lineBasisOf,
   planPurchaseRecompute,
   sortItemsById,
   toRecomputeItem,
+  applyOtherUnsignedWrites,
   applySignedLowering,
 } from '../../common/utils/purchase-recompute.util';
 import { NOT_CANCELLED_ORDER } from '../../common/utils/cancelled-order.util';
@@ -110,8 +117,11 @@ export class ConsumableMaterialPurchaseService {
 
   async computeAndUpsertProposals(
     productionInvoiceId: string,
-    /** Huỷ lệnh theo SKU (23/11/2026): hạ buyQty dòng đã ký xuống nhu cầu mới - xem planSignedLowering. */
-    opts: { lowerSignedOnDrop?: boolean } = {},
+    /**
+     * lowerSignedOnDrop - huỷ lệnh theo SKU (23/11/2026): hạ buyQty dòng đã ký xuống nhu cầu mới, xem planSignedLowering.
+     * shortClosedMaterialIds - xem NonSteelRecomputeOptions.
+     */
+    opts: NonSteelRecomputeOptions = {},
   ): Promise<ConsumableMaterialPurchaseResultDto[]> {
     const piBigId = parseBigIntId(productionInvoiceId);
     const pi = await this.prisma.productionInvoice.findUnique({ where: { id: piBigId } });
@@ -141,6 +151,10 @@ export class ConsumableMaterialPurchaseService {
     // từng quy cách để ra các dòng mua riêng. Kho QLSX chọn dùng SAU khi biết kho mặc định của vật tư (materialById, xem dưới).
     const { requiredByMaterial, requiredBySpec, chosenWarehouseByMaterial } =
       accumulateConsumableRequired(demandOrders, demandData, excludedByOrder);
+    const inScope = shortClosedFilter(opts);
+    for (const key of [...requiredByMaterial.keys()]) {
+      if (!inScope(key)) requiredByMaterial.delete(key);
+    }
     if (requiredByMaterial.size === 0) {
       return [];
     }
@@ -183,13 +197,14 @@ export class ConsumableMaterialPurchaseService {
     const orderedMaterialIds = [...materialIds].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
 
     const recomputeEvents: PurchaseRecomputeEvent[] = [];
+    let createdProposal = false;
     const results = await this.prisma.$transaction(async (tx) => {
       // Khoá theo PI (KHÔNG theo sourceType) - từ 2026-08-25, cả 3 nguồn (sắt/PieceMaterialYield/tiêu hao) tìm-hoặc-tạo vào
       // ĐÚNG 1 PurchaseProposal chung cho cả PI (dùng CHUNG khoá "purchase-proposal-merge:<piId>" để 3 nguồn không cùng
       // miss-tìm rồi cùng tạo trùng), rồi khoá đề xuất tìm được bằng CÙNG khoá với bước Giám đốc ký đơn (rà soát 14/11
       // MH3). Lấy cả 2 khoá ở ĐẦU transaction, TRƯỚC khoá stock_quant / giữ chỗ bên dưới: luồng nhận hàng khoá đề xuất rồi
       // mới khoá stock_quant, lấy ngược thứ tự là khoá chéo.
-      await lockBusinessKey(tx, `purchase-proposal-merge:${piBigId}`);
+      if (!(await lockLiveInvoiceForRecompute(tx, piBigId))) return [];
       let proposal = await findOpenProposalForRecompute(tx, piBigId);
       const computed: {
         materialId: bigint;
@@ -202,7 +217,16 @@ export class ConsumableMaterialPurchaseService {
         appliedWastePct: number;
         warehouseCode: string;
         receiveWarehouseCode: string | null;
+        /** Quy cách định mức không còn dùng, còn dòng mua mở: chỉ hạ về 0 và nhả giữ chỗ, không tạo dòng. */
+        stale: boolean;
       }[] = [];
+      /** Quy cách (nệm) của các dòng mua theo lệnh còn mở, theo vật tư. */
+      const openSpecs = new Map<string, Set<string>>();
+      for (const it of proposal?.items ?? []) {
+        if (it.sharedPool || it.status === PurchaseProposalStatus.PURCHASED) continue;
+        const key = it.materialId.toString();
+        openSpecs.set(key, (openSpecs.get(key) ?? new Set()).add(it.spec?.trim() ?? ''));
+      }
       for (const materialId of orderedMaterialIds) {
         const materialIdStr = materialId.toString();
         const material = materialById.get(materialIdStr)!;
@@ -211,13 +235,17 @@ export class ConsumableMaterialPurchaseService {
         // dòng mua RIÊNG - tồn của quy cách này không che nhu cầu của quy cách kia. Vật tư không có quy cách riêng chỉ
         // có khoá '' nên ra đúng 1 bucket như trước. Sắp theo quy cách để khoá stock_quant luôn theo thứ tự cố định
         // (materialId rồi quy cách) - 2 PI chạm cùng vật tư không khoá chéo.
-        const specEntries = [
-          ...(
-            requiredBySpec.get(materialIdStr) ??
-            new Map([['', requiredByMaterial.get(materialIdStr)!]])
-          ).entries(),
-        ].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
-        for (const [specKey, required] of specEntries) {
+        const neededBySpec =
+          requiredBySpec.get(materialIdStr) ??
+          new Map([['', requiredByMaterial.get(materialIdStr)!]]);
+        const staleSpecs = [...(openSpecs.get(materialIdStr) ?? [])].filter(
+          (s) => !neededBySpec.has(s),
+        );
+        const specKeys = [...neededBySpec.keys(), ...staleSpecs].sort((a, b) =>
+          a < b ? -1 : a > b ? 1 : 0,
+        );
+        for (const specKey of specKeys) {
+          const required = neededBySpec.get(specKey) ?? 0;
           const locked = await tx.$queryRaw<{ qty: Prisma.Decimal }[]>`
             SELECT "qty" FROM "stock_quant"
             WHERE "warehouseId" = ${warehouseId} AND "materialId" = ${materialId}
@@ -289,6 +317,7 @@ export class ConsumableMaterialPurchaseService {
             appliedWastePct: wastePct,
             warehouseCode: realWarehouseByMaterial.get(materialIdStr)!.code,
             receiveWarehouseCode: receiveWarehouseByMaterial.get(materialIdStr) ?? null,
+            stale: !neededBySpec.has(specKey),
           });
           // Giữ chỗ ĐÚNG phần tồn đã dùng để che phủ demand - PI khác tính sau sẽ thấy phần này qua
           // getAvailableQty(), không đọc trùng actualStock nữa (xem doc comment enum refType).
@@ -310,6 +339,8 @@ export class ConsumableMaterialPurchaseService {
       // sourceType chỉ còn ý nghĩa "nguồn đầu tiên tạo ra nó", không mô tả đủ nội dung nếu đề xuất đã được gộp thêm từ nguồn
       // khác; không lọc NEW (2026-08-25: rollup rời NEW sớm hơn hẳn khi state machine chuyển xuống cấp item).
       if (!proposal) {
+        if (opts.shortClosedMaterialIds && computed.every((c) => c.buyQty === 0)) return [];
+        createdProposal = true;
         proposal = await tx.purchaseProposal.create({
           data: {
             sourceType: PurchaseProposalSource.CONSUMABLE_AUTO_CALC,
@@ -345,44 +376,53 @@ export class ConsumableMaterialPurchaseService {
           if (list) list.push(it);
           else itemsByKey.set(key, [it]);
         }
-        const computedKeys = new Set(computed.map((c) => itemKey(c.materialIdStr, c.spec)));
         const claimedItemIds = new Set<bigint>();
         const detachedOrderIds: (bigint | null | undefined)[] = []; // MUA5 19/11
-        for (const c of computed) {
-          let group = itemsByKey.get(itemKey(c.materialIdStr, c.spec)) ?? [];
-          if (group.length === 0) {
-            // Quy cách của dòng định mức vừa đổi (vd Admin sửa/nạp lại định mức): tái dùng dòng còn mở của cùng
-            // vật tư mà quy cách cũ không còn ở lượt tính này, thay vì để lại dòng cũ với số lượng lỗi thời.
-            const reuse = proposal.items.find(
-              (it) =>
-                it.materialId === c.materialId &&
-                it.status !== PurchaseProposalStatus.PURCHASED &&
-                !computedKeys.has(itemKey(it.materialId, it.spec)) &&
-                !claimedItemIds.has(it.id),
-            );
-            if (reuse) group = [reuse];
+        // Quy cách còn cần tính trước (được lấy lại dòng của quy cách bỏ), quy cách bỏ hạ sau cùng trên các dòng còn lại.
+        const stale = computed.filter((c) => c.stale);
+        for (const c of [...computed.filter((x) => !x.stale), ...stale]) {
+          const own = itemsByKey.get(itemKey(c.materialIdStr, c.spec)) ?? [];
+          let group = own.filter((it) => !claimedItemIds.has(it.id));
+          if (group.length === 0 && !c.stale) {
+            // Quy cách của dòng định mức vừa đổi (vd Admin sửa/nạp lại định mức): tái dùng dòng CHƯA ký của 1 quy cách bỏ, thay vì
+            // để lại dòng cũ với số lượng lỗi thời. Quy cách cũ có nhiều dòng (24/12/2026) thì đổi hết, sót dòng nào là mua cả quy
+            // cách cũ. Dòng ĐÃ ký vẫn là hàng quy cách cũ, không tính cho quy cách mới (25/12/2026: tính vào là mua thiếu).
+            for (const s of stale) {
+              if (s.materialId !== c.materialId) continue;
+              group = (itemsByKey.get(itemKey(s.materialIdStr, s.spec)) ?? []).filter(
+                (it) => !it.sharedPool && isUnsignedStatus(it.status) && !claimedItemIds.has(it.id),
+              );
+              if (group.length > 0) break;
+            }
+            if (group.length > 1) {
+              await tx.purchaseProposalItem.updateMany({
+                where: { id: { in: group.map((it) => it.id) } },
+                data: { spec: c.spec },
+              });
+            }
           }
+          if (group.length === 0 && c.stale) continue;
           for (const it of group) claimedItemIds.add(it.id);
           const plan = planPurchaseRecompute(group.map(toRecomputeItem), c.buyQty, {
             ...opts,
             countable: isCountableMaterial(materialById.get(c.materialIdStr)!, units),
           });
           await applySignedLowering(tx, plan.signedLower);
+          detachedOrderIds.push(...(await applyOtherUnsignedWrites(tx, plan.otherUpdates, group)));
           if (plan.update) {
             const updateItemId = plan.update.itemId;
-            if (plan.update.toPurchased) {
-              detachedOrderIds.push(
-                proposal.items.find((i) => i.id === updateItemId)?.supplierOrderId,
-              );
-            }
+            const line = group.find((i) => i.id === updateItemId);
+            if (plan.update.toPurchased) detachedOrderIds.push(line?.supplierOrderId);
             await tx.purchaseProposalItem.update({
               where: { id: plan.update.itemId },
               data: {
                 spec: c.spec,
                 buyQty: plan.update.buyQty,
-                actualStock: c.actualStock,
-                appliedWastePct: c.appliedWastePct,
-                requiredQty: c.required,
+                ...lineBasisOf(line, plan.update.buyQty, {
+                  actualStock: c.actualStock,
+                  appliedWastePct: c.appliedWastePct,
+                  requiredQty: c.required,
+                }),
                 receiveWarehouseCode: c.receiveWarehouseCode,
                 ...(plan.update.clearOrderQty ? { orderQty: null } : {}),
                 // Đủ tồn: đóng dòng và rời khỏi đơn đặt hàng nháp nếu đang nằm trong đơn (13/11/2026).
@@ -412,8 +452,7 @@ export class ConsumableMaterialPurchaseService {
               },
             });
           }
-          const ev = eventFromPlan(c.materialId, plan);
-          if (ev) recomputeEvents.push(ev);
+          recomputeEvents.push({ ...eventFromPlan(c.materialId, plan), spec: c.spec });
         }
         await cancelEmptiedDraftOrders(tx, detachedOrderIds);
       }
@@ -424,18 +463,20 @@ export class ConsumableMaterialPurchaseService {
         include: { items: true },
       });
 
-      return computed.map(
-        (c) =>
-          new ConsumableMaterialPurchaseResultDto({
-            materialId: c.materialIdStr,
-            materialCode: materialById.get(c.materialIdStr)!.code,
-            required: c.required,
-            actualStock: c.actualStock,
-            buyQty: c.buyQty,
-            purchaseProposalId: proposal.id.toString(),
-            purchaseProposalStatus: proposal.status,
-          }),
-      );
+      return computed
+        .filter((c) => !c.stale)
+        .map(
+          (c) =>
+            new ConsumableMaterialPurchaseResultDto({
+              materialId: c.materialIdStr,
+              materialCode: materialById.get(c.materialIdStr)!.code,
+              required: c.required,
+              actualStock: c.actualStock,
+              buyQty: c.buyQty,
+              purchaseProposalId: proposal.id.toString(),
+              purchaseProposalStatus: proposal.status,
+            }),
+        );
     }, PURCHASE_TX_OPTIONS);
 
     await emitPurchaseRecomputeNotifications(
@@ -445,7 +486,7 @@ export class ConsumableMaterialPurchaseService {
       recomputeEvents,
     );
     const proposalId = results[0]?.purchaseProposalId;
-    if (proposalId) {
+    if (proposalId && (createdProposal || !opts.shortClosedMaterialIds)) {
       await notifyPurchaseProposalCreated(this.prisma, this.notifications, BigInt(proposalId));
     }
 
@@ -592,7 +633,6 @@ export class ConsumableMaterialPurchaseService {
         productionInvoiceId: piBigId,
         cells: entries.map((e) => e.cell),
         sumAllSpecs: false,
-        floorOnHand: false,
       },
     );
     for (const e of entries) {

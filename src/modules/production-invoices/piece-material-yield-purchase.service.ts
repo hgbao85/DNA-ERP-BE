@@ -5,7 +5,6 @@ import {
   PurchaseProposalStatus,
   StockReservationRefType,
 } from '../../generated/prisma/client';
-import { lockBusinessKey } from '../../common/utils/advisory-lock.util';
 import { parseBigIntId } from '../../common/utils/parse-bigint-id.util';
 import { PRISMA_SERVICE, PrismaServiceType } from '../../prisma/prisma.service';
 import { cancelEmptiedDraftOrders } from '../purchase-proposals/supplier-order-cleanup.util';
@@ -19,9 +18,12 @@ import { PieceMaterialYieldPurchaseResultDto } from './dto/piece-material-yield-
 import {
   DemandOrder,
   NonSteelSourcePreview,
+  NonSteelRecomputeOptions,
   accumulatePieceBarsNeeded,
   groupPieceRequiredByRevision,
   missingWarehousePreviewMessage,
+  neededWithOwnOutput,
+  wastePctToBuy,
   nonSteelBuyQty,
   nonSteelUsableQty,
   PreviewCellInput,
@@ -29,16 +31,24 @@ import {
   loadPreviewCells,
   previewCellKey,
   previewNewBuyQty,
+  shortClosedFilter,
+  yieldBuysWholeUnits,
   toDemandOrder,
 } from './non-steel-demand.util';
-import { findOpenProposalForRecompute } from '../../common/utils/purchase-proposal-lock.util';
+import { floorCountQty } from '../../common/utils/countable-unit.util';
+import {
+  findOpenProposalForRecompute,
+  lockLiveInvoiceForRecompute,
+} from '../../common/utils/purchase-proposal-lock.util';
 import {
   PurchaseRecomputeEvent,
   emitPurchaseRecomputeNotifications,
   eventFromPlan,
+  lineBasisOf,
   planPurchaseRecompute,
   sortItemsById,
   toRecomputeItem,
+  applyOtherUnsignedWrites,
   applySignedLowering,
 } from '../../common/utils/purchase-recompute.util';
 import { NOT_CANCELLED_ORDER } from '../../common/utils/cancelled-order.util';
@@ -51,7 +61,7 @@ import { PURCHASE_TX_OPTIONS } from './purchase-tx-options';
  * giải bin-packing đa đoạn, sai tầm với tỷ lệ cố định 1 đơn vị→N cái, xem doc comment model
  * PieceMaterialYield). KHÔNG lọc theo needsHan (gỡ bỏ 2026-08-22) - piece nào có
  * PieceMaterialYield đều được tính, bất kể có cần Hàn sau đó hay không. "Kiểm tồn trước" đọc pool
- * ảo dùng CHUNG mọi PI (ProductionBatchesService.getReadyPoolQty - quyết định nghiệp vụ
+ * ảo dùng CHUNG mọi PI (ProductionBatchesService.getPieceSupply - quyết định nghiệp vụ
  * 2026-08-22), không ghi StockLedger thật cho piece nào cả - chỉ ảnh hưởng tới SỐ LƯỢNG NGUYÊN
  * LIỆU đề xuất mua.
  */
@@ -66,8 +76,11 @@ export class PieceMaterialYieldPurchaseService {
 
   async computeAndUpsertProposals(
     productionInvoiceId: string,
-    /** Huỷ lệnh theo SKU (23/11/2026): hạ buyQty dòng đã ký xuống nhu cầu mới - xem planSignedLowering. */
-    opts: { lowerSignedOnDrop?: boolean } = {},
+    /**
+     * lowerSignedOnDrop - huỷ lệnh theo SKU (23/11/2026): hạ buyQty dòng đã ký xuống nhu cầu mới, xem planSignedLowering.
+     * shortClosedMaterialIds - xem NonSteelRecomputeOptions.
+     */
+    opts: NonSteelRecomputeOptions = {},
   ): Promise<PieceMaterialYieldPurchaseResultDto[]> {
     const piBigId = parseBigIntId(productionInvoiceId);
     const pi = await this.prisma.productionInvoice.findUnique({ where: { id: piBigId } });
@@ -89,6 +102,8 @@ export class PieceMaterialYieldPurchaseService {
     const bomRevisionIds = [...new Set(orders.map((o) => o.bomRevisionId))];
 
     const { bomPieces, yields, yieldsByRevisionPiece } = await this.loadYieldData(bomRevisionIds);
+    const inScope = shortClosedFilter(opts);
+    if (!yields.some((y) => inScope(y.materialId))) return [];
 
     // Gộp required theo (bản định mức, mảnh) qua mọi order/SKU của PI rồi tính số cây / tấm cần: phần ĐỌC SỐ dùng chung với đường
     // xem trước của màn duyệt lệnh (non-steel-demand.util.ts). L7 (danh sách lỗi 16/11, 18/11): mỗi (bản, mảnh) tra định mức của
@@ -99,18 +114,17 @@ export class PieceMaterialYieldPurchaseService {
     }
 
     const pieceIds = [...new Set(groups.map((g) => g.pieceKey))].map((k) => BigInt(k));
-    const onHandPool = await this.productionBatchesService.getReadyPoolQty(pieceIds);
+    const { supply, allYields } = await this.loadSupply(piBigId, pieceIds, yieldsByRevisionPiece);
     // Mảnh đã có (pool theo MẢNH, không theo bản định mức) chia lần lượt cho từng nhóm (bản, mảnh) theo thứ tự id bản - không đếm
     // 1 mảnh có sẵn 2 lần khi mảnh đó có ở 2 bản.
     const results: PieceMaterialYieldPurchaseResultDto[] = [];
     // Gộp theo materialId - nhiều piece có thể dùng chung 1 material (dù hiện luôn 1-1
     // piece↔material, khác material có thể phục vụ nhiều piece khác nhau).
-    const barsNeededByMaterial = accumulatePieceBarsNeeded(
-      groups,
-      yieldsByRevisionPiece,
-      onHandPool,
-    );
+    const barsNeededByMaterial = accumulatePieceBarsNeeded(groups, allYields, supply);
 
+    for (const key of [...barsNeededByMaterial.keys()]) {
+      if (!inScope(key)) barsNeededByMaterial.delete(key);
+    }
     if (barsNeededByMaterial.size === 0) {
       return results;
     }
@@ -159,15 +173,18 @@ export class PieceMaterialYieldPurchaseService {
       materialIdStr: string;
       actualStock: number;
       buyQty: number;
+      /** Phần thiếu chưa làm tròn, cho planPurchaseRecompute. */
+      shortQty: number;
       appliedWastePct: number;
       requiredQty: number;
     }[] = [];
 
-    let proposal!: { id: bigint; status: PurchaseProposalStatus };
+    let written: { id: bigint; status: PurchaseProposalStatus } | null = null;
+    let createdProposal = false;
 
     const recomputeEvents: PurchaseRecomputeEvent[] = [];
     await this.prisma.$transaction(async (tx) => {
-      await lockBusinessKey(tx, `purchase-proposal-merge:${piBigId}`);
+      if (!(await lockLiveInvoiceForRecompute(tx, piBigId))) return;
       // Rà soát 14/11 MH3: khoá đề xuất còn mở bằng CÙNG khoá với bước Giám đốc ký đơn, ở ĐẦU transaction (trước khoá
       // stock_quant / giữ chỗ - cùng thứ tự với luồng nhận hàng), xem findOpenProposalForRecompute().
       let found = await findOpenProposalForRecompute(tx, piBigId);
@@ -186,7 +203,13 @@ export class PieceMaterialYieldPurchaseService {
         // bucket stockLengthMm, tính thiếu tồn thực có. Vật tư thành phẩm (chân nhôm/"pat") vĩnh
         // viễn chỉ nên có bucket 0, nhưng cộng dồn mọi dòng trả về để đúng bất kể vi phạm giả định
         // đó có xảy ra hay không.
-        const actualStock = Math.floor(locked.reduce((sum, r) => sum + r.qty.toNumber(), 0));
+        const materialForWaste = yields.find((y) => y.materialId === materialId)!.material;
+        const rawStock = locked.reduce((sum, r) => sum + r.qty.toNumber(), 0);
+        // Chỉ để ghi / hiển thị trên dòng mua. Phép tính bên dưới dùng rawStock còn nguyên phần lẻ (24/12/2026): bỏ phần lẻ của
+        // tồn trước khi trừ giữ chỗ lẻ của lệnh khác thì mua thừa 1 cây.
+        const actualStock = yieldBuysWholeUnits(materialForWaste.purchaseRoundUp)
+          ? floorCountQty(rawStock)
+          : rawStock;
         // Co giữ chỗ của CHÍNH PI (dòng của nguồn + dòng "của cả lệnh") về phần đã tiêu, SAU khoá stock_quant - cùng lý
         // do/cùng fix ConsumableMaterialPurchaseService (rà soát 14/11 MH1, xem releaseOwnHoldsForRecompute()).
         const own = await this.stockReservationsService.releaseOwnHoldsForRecompute(tx, {
@@ -203,17 +226,20 @@ export class PieceMaterialYieldPurchaseService {
           tx,
           warehouseId,
           materialId,
-          actualStock,
+          rawStock,
         );
         // % hao hụt khi mua (Material.purchaseWastePercentage) - 2026-11-04 (V3-3) đệm trên TOÀN BỘ
         // nhu cầu rồi mới trừ tồn khả dụng (nonSteelBuyQty, dùng chung với xem trước). Đơn vị ở đây
         // MẶC ĐỊNH là cây/tấm NGUYÊN (Int) nên ceil lại sau khi nhân - không mua lẻ cây/tấm.
         // 2026-10-10: ngoại lệ cho vật tư mua theo tấm LẺ (vd Tấm sắt la) - Admin ép giữ thập phân qua
         // Material.purchaseRoundUp=false. Tri-state: null/true đều ceil, chỉ false mới giữ thập phân.
-        const materialForWaste = yields.find((y) => y.materialId === materialId)!.material;
-        const wastePct = materialForWaste.purchaseWastePercentage?.toNumber() ?? 0;
-        const { consumeQty, buyQty } = nonSteelBuyQty({
-          required: acc.bars,
+        const wastePct = wastePctToBuy(
+          acc,
+          materialForWaste.purchaseWastePercentage?.toNumber() ?? 0,
+        );
+        const required = neededWithOwnOutput(acc, own.ownConsumedQty);
+        const { consumeQty, buyQty, shortQty } = nonSteelBuyQty({
+          required,
           available,
           ownConsumedQty: own.ownConsumedQty,
           inTransitQty: own.inTransitQty,
@@ -226,8 +252,9 @@ export class PieceMaterialYieldPurchaseService {
           materialIdStr,
           actualStock,
           buyQty,
+          shortQty,
           appliedWastePct: wastePct,
-          requiredQty: acc.bars,
+          requiredQty: required,
         });
         await this.stockReservationsService.reserveOrAdjust(tx, {
           warehouseId,
@@ -241,7 +268,9 @@ export class PieceMaterialYieldPurchaseService {
 
       // Đề xuất "còn mở" (khác PURCHASED, không lọc NEW - 2026-08-25) đã tìm + khoá ở đầu transaction (`found`).
       if (!found) {
+        if (opts.shortClosedMaterialIds && computed.every((c) => c.buyQty === 0)) return;
         const firstMaterialIdStr = computed[0].materialIdStr;
+        createdProposal = true;
         found = await tx.purchaseProposal.create({
           data: {
             sourceType: PurchaseProposalSource.PIECE_MATERIAL_YIELD,
@@ -275,20 +304,27 @@ export class PieceMaterialYieldPurchaseService {
         const detachedOrderIds: (bigint | null | undefined)[] = []; // MUA5 19/11
         for (const c of computed) {
           const group = itemsByMaterial.get(c.materialIdStr) ?? [];
-          const plan = planPurchaseRecompute(group.map(toRecomputeItem), c.buyQty, opts);
+          const plan = planPurchaseRecompute(group.map(toRecomputeItem), c.shortQty, {
+            ...opts,
+            wholeUnits: yieldBuysWholeUnits(
+              yields.find((y) => y.materialId === c.materialId)!.material.purchaseRoundUp,
+            ),
+          });
           await applySignedLowering(tx, plan.signedLower);
+          detachedOrderIds.push(...(await applyOtherUnsignedWrites(tx, plan.otherUpdates, group)));
           if (plan.update) {
             const updateItemId = plan.update.itemId;
-            if (plan.update.toPurchased) {
-              detachedOrderIds.push(group.find((i) => i.id === updateItemId)?.supplierOrderId);
-            }
+            const line = group.find((i) => i.id === updateItemId);
+            if (plan.update.toPurchased) detachedOrderIds.push(line?.supplierOrderId);
             await tx.purchaseProposalItem.update({
               where: { id: plan.update.itemId },
               data: {
                 buyQty: plan.update.buyQty,
-                actualStock: c.actualStock,
-                appliedWastePct: c.appliedWastePct,
-                requiredQty: c.requiredQty,
+                ...lineBasisOf(line, plan.update.buyQty, {
+                  actualStock: c.actualStock,
+                  appliedWastePct: c.appliedWastePct,
+                  requiredQty: c.requiredQty,
+                }),
                 ...receiveWarehouseOf(c.materialIdStr),
                 ...(plan.update.clearOrderQty ? { orderQty: null } : {}),
                 // Đủ tồn: đóng dòng và rời khỏi đơn đặt hàng nháp nếu đang nằm trong đơn (13/11/2026).
@@ -328,8 +364,11 @@ export class PieceMaterialYieldPurchaseService {
         where: { id: found.id },
         include: { items: true },
       });
-      proposal = found;
+      written = found;
     }, PURCHASE_TX_OPTIONS);
+    // null = không còn đề xuất mở và không phải mua gì (shortClosedMaterialIds).
+    const proposal = written as { id: bigint; status: PurchaseProposalStatus } | null;
+    if (!proposal) return [];
 
     for (const c of computed) {
       const acc = barsNeededByMaterial.get(c.materialIdStr)!;
@@ -341,7 +380,7 @@ export class PieceMaterialYieldPurchaseService {
           requiredPieces: acc.requiredPieces,
           onHandPieces: acc.onHandPieces,
           piecesPerBar: acc.piecesPerBar,
-          barsNeeded: acc.bars,
+          barsNeeded: c.requiredQty,
           actualStock: c.actualStock,
           buyQty: c.buyQty,
           purchaseProposalId: proposal.id.toString(),
@@ -356,11 +395,29 @@ export class PieceMaterialYieldPurchaseService {
       piBigId,
       recomputeEvents,
     );
-    if (proposal) {
+    if (createdProposal || !opts.shortClosedMaterialIds) {
       await notifyPurchaseProposalCreated(this.prisma, this.notifications, proposal.id);
     }
 
     return results;
+  }
+
+  /** Mảnh đã có / đã làm của lệnh, kèm định mức của cả các bản chỉ SKU đã huỷ dùng (đường ghi và xem trước dùng chung). */
+  private async loadSupply(
+    piId: bigint,
+    pieceIds: bigint[],
+    yieldsByRevisionPiece: Awaited<ReturnType<typeof this.loadYieldData>>['yieldsByRevisionPiece'],
+  ) {
+    const supply = await this.productionBatchesService.getPieceSupply(piId, pieceIds);
+    const missing = [...supply.made.keys()].filter((key) => !yieldsByRevisionPiece.has(key));
+    if (missing.length === 0) return { supply, allYields: yieldsByRevisionPiece };
+    const extra = await this.loadYieldData([
+      ...new Set(missing.map((key) => BigInt(key.split(':')[0]))),
+    ]);
+    return {
+      supply,
+      allYields: new Map([...extra.yieldsByRevisionPiece, ...yieldsByRevisionPiece]),
+    };
   }
 
   /** Định mức vật tư thành phẩm theo mảnh của các bản định mức (đường ghi và xem trước dùng chung). */
@@ -407,12 +464,8 @@ export class PieceMaterialYieldPurchaseService {
     const groups = groupPieceRequiredByRevision(orders, bomPieces);
     if (groups.length === 0) return out;
     const pieceIds = [...new Set(groups.map((g) => g.pieceKey))].map((k) => BigInt(k));
-    const onHandPool = await this.productionBatchesService.getReadyPoolQty(pieceIds);
-    const barsNeededByMaterial = accumulatePieceBarsNeeded(
-      groups,
-      yieldsByRevisionPiece,
-      onHandPool,
-    );
+    const { supply, allYields } = await this.loadSupply(piBigId, pieceIds, yieldsByRevisionPiece);
+    const barsNeededByMaterial = accumulatePieceBarsNeeded(groups, allYields, supply);
     if (barsNeededByMaterial.size === 0) return out;
 
     const resolver = new WorkshopWarehouseResolver(this.prisma);
@@ -444,19 +497,19 @@ export class PieceMaterialYieldPurchaseService {
         productionInvoiceId: piBigId,
         cells,
         sumAllSpecs: true,
-        floorOnHand: true,
       },
     );
     for (const cell of cells) {
       const acc = barsNeededByMaterial.get(cell.materialId.toString())!;
       const state = states.get(previewCellKey(cell))!;
       const material = yields.find((y) => y.materialId === cell.materialId)!.material;
-      const { consumeQty, buyQty } = nonSteelBuyQty({
-        required: acc.bars,
+      const required = neededWithOwnOutput(acc, state.ownConsumedQty);
+      const { consumeQty, shortQty } = nonSteelBuyQty({
+        required,
         available: state.available,
         ownConsumedQty: state.ownConsumedQty,
         inTransitQty: state.inTransitQty,
-        wastePct: material.purchaseWastePercentage?.toNumber() ?? 0,
+        wastePct: wastePctToBuy(acc, material.purchaseWastePercentage?.toNumber() ?? 0),
         purchaseRoundUp: material.purchaseRoundUp,
         defaultRoundUp: true,
       });
@@ -466,9 +519,11 @@ export class PieceMaterialYieldPurchaseService {
         spec: null,
         source: 'VAT_TU_TP',
         warehouseId: cell.warehouseId,
-        needQty: acc.bars,
+        needQty: required,
         availableQty: nonSteelUsableQty(state),
-        buyQty: previewNewBuyQty(ctx, cell.materialId, undefined, buyQty),
+        buyQty: previewNewBuyQty(ctx, cell.materialId, undefined, shortQty, {
+          wholeUnits: yieldBuysWholeUnits(material.purchaseRoundUp),
+        }),
         orderIds: [...acc.orderIds],
         note: null,
       });

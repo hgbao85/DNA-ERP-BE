@@ -40,12 +40,14 @@ import { PRISMA_SERVICE, PrismaServiceType, PrismaTx } from '../../../prisma/pri
 import { writeAuditLog } from '../../../prisma/extensions/audit-log.extension';
 import { RealtimeService } from '../../../realtime/realtime.service';
 import { CuttingProposalsService } from '../../cutting-proposals/cutting-proposals.service';
+import { SHARED_POOL_PURCHASE_FAILED_KEY } from '../../notifications/notification-types';
 import { NotificationsService } from '../../notifications/notifications.service';
 import { ProductionOrdersService } from '../../production-orders/production-orders.service';
 import { cancelEmptiedDraftOrders } from '../../purchase-proposals/supplier-order-cleanup.util';
 import { recomputeProposalStatus } from '../../purchase-proposals/purchase-proposal-status.util';
 import { supplierOrderCode } from '../../purchase-proposals/supplier-order-code.util';
 import { ProductionInvoicesService } from '../production-invoices.service';
+import { PURCHASE_TX_OPTIONS } from '../purchase-tx-options';
 import { SegmentProductionService } from '../../segment-stock/segment-production.service';
 import { StockLedgerService } from '../../stock/stock-ledger.service';
 import { WovenStockService } from '../../woven-stock/woven-stock.service';
@@ -1490,6 +1492,9 @@ export class OrderCancellationService {
       await this.step('đóng dòng mua của lệnh huỷ', async () => {
         outcome.signedLineCount = await this.closePurchaseLinesOfCancelledInvoice(piId);
       });
+      // Nhả lần nữa: lượt tính lại dòng mua đang chạy lúc huỷ có thể vừa giữ chỗ sau lần nhả ở trên (25/12/2026). Bước đóng dòng mua đã
+      // chờ khoá của lượt đó, và từ đây lượt tính lại nào cũng thấy lệnh đã huỷ.
+      await this.productionOrders.releaseReservationsIfPiFinished(outcome.itemId);
       // Lỗi C: nhu cầu chốt / pat của lệnh huỷ không còn -> tính lại mua gộp cho xưởng (hạ phần thừa chưa ký, đặt lại chỗ mua).
       await this.recomputeSharedPoolAfterCancel(piId);
       await this.step('đóng thông báo cần xử lý của lệnh huỷ', () =>
@@ -1709,10 +1714,11 @@ export class OrderCancellationService {
         });
         await this.notifications.emit('NON_STEEL_PURCHASE_FAILED', {
           entityId: piId.toString(),
-          dedupeKey: `NON_STEEL_PURCHASE_FAILED:${piId}`,
+          dedupeKey: SHARED_POOL_PURCHASE_FAILED_KEY,
           params: {
             piCode: pi?.code ?? `#${piId}`,
             count: 1,
+            sharedPoolOnly: true,
             errorMessage: `mua gộp tồn chung chốt/pat: ${message}`,
           },
         });
@@ -1728,9 +1734,17 @@ export class OrderCancellationService {
    * Cả lệnh huỷ: dòng mua chưa ký -> đóng (số mua 0, rời đơn đặt hàng nháp); dòng đã ký -> hạ "số cần" về số đã nhận (phần còn về
    * thành tồn chung, "Đóng phần thiếu" không sinh dòng mua bù) và giữ nguyên số đã ký với NCC. Trả số dòng đã ký còn chờ hàng.
    * Lỗi C: dòng mua tồn chung (sharedPool) KHÔNG đóng / hạ ở đây - lượt mua gộp chạy lại sau đó tự hạ phần thừa.
+   * Khoá trước, đọc dòng sau (25/12/2026), cùng thứ tự với tính lại dòng mua và duyệt đơn: không ghi đè dòng vừa ký, không khoá chéo.
    */
   private async closePurchaseLinesOfCancelledInvoice(piId: bigint): Promise<number> {
     return this.prisma.$transaction(async (tx) => {
+      await lockBusinessKey(tx, `purchase-proposal-merge:${piId}`);
+      const proposals = await tx.purchaseProposal.findMany({
+        where: { productionInvoiceId: piId },
+        select: { id: true },
+        orderBy: { id: 'asc' },
+      });
+      for (const { id } of proposals) await lockBusinessKey(tx, `purchase-proposal-mutate:${id}`);
       const items = await tx.purchaseProposalItem.findMany({
         where: {
           proposal: { productionInvoiceId: piId },
@@ -1774,11 +1788,11 @@ export class OrderCancellationService {
         }
       }
       await cancelEmptiedDraftOrders(tx, detachedOrderIds, 'Huỷ lệnh sản xuất: mọi dòng đã đóng');
-      for (const pid of [...new Set(items.map((i) => i.proposalId))]) {
-        await recomputeProposalStatus(tx, pid);
+      for (const { id } of proposals) {
+        if (items.some((i) => i.proposalId === id)) await recomputeProposalStatus(tx, id);
       }
       return signedPending;
-    });
+    }, PURCHASE_TX_OPTIONS);
   }
 
   // ─── Kiểm ──────────────────────────────────────────────────────────────────────────────────────────────────────────────

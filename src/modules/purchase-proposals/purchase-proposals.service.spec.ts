@@ -17,6 +17,7 @@ import { CloudinaryService } from '../uploads/cloudinary.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { StockLedgerService } from '../stock/stock-ledger.service';
 import { StockReservationsService } from '../stock/stock-reservations.service';
+import { PURCHASE_TX_OPTIONS } from '../production-invoices/purchase-tx-options';
 import { PurchaseProposalsService } from './purchase-proposals.service';
 import { RealtimeService } from '../../realtime/realtime.service';
 
@@ -967,6 +968,8 @@ describe('PurchaseProposalsService', () => {
       setItem({ buyQty: decimal(6) });
 
       await service.updateOrderQty('300', '400', { orderQty: 10 }, 'buyer-1', ['PURCHASER']);
+      // Chờ được người khác đang đóng phần thiếu cùng đề xuất (giữ khoá tới 30 giây).
+      expect(prisma.$transaction).toHaveBeenCalledWith(expect.any(Function), PURCHASE_TX_OPTIONS);
 
       expect(prisma.purchaseProposalItem.updateMany).toHaveBeenCalledWith({
         where: { id: 400n, status: { in: expect.any(Array) as unknown } },

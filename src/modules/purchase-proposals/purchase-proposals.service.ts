@@ -45,6 +45,7 @@ import { NotificationsService } from '../notifications/notifications.service';
 import { RealtimeService } from '../../realtime/realtime.service';
 import { StockLedgerService } from '../stock/stock-ledger.service';
 import { StockReservationsService } from '../stock/stock-reservations.service';
+import { PURCHASE_TX_OPTIONS } from '../production-invoices/purchase-tx-options';
 import { recomputeProposalStatus } from './purchase-proposal-status.util';
 import {
   notifyPurchaseProposalCreated,
@@ -545,8 +546,9 @@ export class PurchaseProposalsService {
     onlyItemIds?: bigint[],
   ): Promise<PurchaseProposalResponseDto> {
     const prepared = await this.prepareBossApprove(id, actorUserId, actorRoles, onlyItemIds);
-    await this.prisma.$transaction((tx) =>
-      this.applyBossApproveTx(tx, prepared, actorUserId, dto.approvalFileUrl),
+    await this.prisma.$transaction(
+      (tx) => this.applyBossApproveTx(tx, prepared, actorUserId, dto.approvalFileUrl),
+      PURCHASE_TX_OPTIONS,
     );
     return this.finishBossApprove(prepared, actorUserId, dto.approvalFileUrl);
   }
@@ -842,7 +844,7 @@ export class PurchaseProposalsService {
         where: { id: item.id },
         include: ITEM_INCLUDE,
       });
-    });
+    }, PURCHASE_TX_OPTIONS);
 
     // Người mua đã nhập lại số mua (kể cả đúng bằng số cần mua = lưu null) -> "số mua bị đặt lại, nhập lại" hết việc.
     await resolvePurchaseMaterialNotices(

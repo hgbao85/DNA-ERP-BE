@@ -3,6 +3,7 @@ import { lockBusinessKey } from '../../common/utils/advisory-lock.util';
 import { NOT_CANCELLED_ORDER } from '../../common/utils/cancelled-order.util';
 import { findOpenProposalForRecompute } from '../../common/utils/purchase-proposal-lock.util';
 import {
+  applyOtherUnsignedWrites,
   applySignedLowering,
   emitPurchaseRecomputeNotifications,
   eventFromPlan,
@@ -14,7 +15,13 @@ import { PrismaServiceType } from '../../prisma/prisma.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { cancelEmptiedDraftOrders } from '../purchase-proposals/supplier-order-cleanup.util';
 import { recomputeProposalStatus } from '../purchase-proposals/purchase-proposal-status.util';
-import { loadMaterialIdsUsedByOrders, toDemandOrder } from './non-steel-demand.util';
+import {
+  loadCuttingSteelIds,
+  loadMaterialIdsUsedByOrders,
+  NonSteelRecomputeOptions,
+  shortClosedFilter,
+  toDemandOrder,
+} from './non-steel-demand.util';
 import { PURCHASE_TX_OPTIONS } from './purchase-tx-options';
 
 /**
@@ -30,7 +37,7 @@ export async function dropUnneededNonSteelLines(
   prisma: PrismaServiceType,
   notifications: NotificationsService,
   productionInvoiceId: bigint,
-  opts: { lowerSignedOnDrop?: boolean } = {},
+  opts: Pick<NonSteelRecomputeOptions, 'lowerSignedOnDrop' | 'shortClosedMaterialIds'> = {},
 ): Promise<string[]> {
   const events: PurchaseRecomputeEvent[] = [];
   const dropped = await prisma.$transaction(async (tx) => {
@@ -52,25 +59,14 @@ export async function dropUnneededNonSteelLines(
       );
       for (const id of byGroup.get('pi') ?? []) used.add(id);
     }
-    // Sắt: mọi phương án cắt của lệnh (neo PI hoặc neo bất kỳ lệnh SX nào của PI, kể cả lệnh đã huỷ) - không bao giờ đụng dòng sắt.
-    const steelLines = await tx.cuttingProposalLine.findMany({
-      where: {
-        cuttingProposal: {
-          OR: [
-            { productionInvoiceId },
-            { productionOrder: { productionInvoiceItem: { productionInvoiceId } } },
-          ],
-        },
-      },
-      select: { materialId: true },
-    });
-    for (const l of steelLines) used.add(l.materialId.toString());
+    for (const id of await loadCuttingSteelIds(tx, productionInvoiceId)) used.add(id);
 
+    const inScope = shortClosedFilter(opts);
     const byMaterial = new Map<string, (typeof proposal.items)[number][]>();
     for (const it of [...proposal.items].sort((a, b) => (a.id < b.id ? -1 : 1))) {
       if (it.sharedPool) continue;
       const key = it.materialId.toString();
-      if (used.has(key)) continue;
+      if (used.has(key) || !inScope(key)) continue;
       const list = byMaterial.get(key);
       if (list) list.push(it);
       else byMaterial.set(key, [it]);
@@ -80,6 +76,7 @@ export async function dropUnneededNonSteelLines(
     for (const [key, group] of byMaterial) {
       const plan = planPurchaseRecompute(group.map(toRecomputeItem), 0, opts);
       await applySignedLowering(tx, plan.signedLower);
+      detached.push(...(await applyOtherUnsignedWrites(tx, plan.otherUpdates, group)));
       if (plan.update) {
         const itemId = plan.update.itemId;
         if (plan.update.toPurchased)

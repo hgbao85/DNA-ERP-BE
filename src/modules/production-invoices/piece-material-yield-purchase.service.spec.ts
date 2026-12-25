@@ -4,6 +4,7 @@ import { PrismaServiceType } from '../../prisma/prisma.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { ProductionBatchesService } from '../production-batches/production-batches.service';
 import { StockReservationsService } from '../stock/stock-reservations.service';
+import { PreviewContext } from './non-steel-demand.util';
 import { PieceMaterialYieldPurchaseService } from './piece-material-yield-purchase.service';
 
 describe('PieceMaterialYieldPurchaseService', () => {
@@ -35,7 +36,10 @@ describe('PieceMaterialYieldPurchaseService', () => {
     $executeRaw: jest.Mock;
     $transaction: jest.Mock;
   };
-  let productionBatchesService: { getReadyPoolQty: jest.Mock };
+  /** Mảnh dùng được trong kho, theo id mảnh. */
+  let usablePieces: jest.Mock;
+  /** Mảnh đạt sẵn do chính lệnh làm (tham số onlyPiId); mặc định: mảnh có sẵn là của lệnh khác. */
+  let ownMade: Map<string, number>;
   let notificationsService: { emit: jest.Mock; resolve: jest.Mock };
 
   const pi = { id: 1n };
@@ -121,7 +125,8 @@ describe('PieceMaterialYieldPurchaseService', () => {
       $executeRaw: jest.fn().mockResolvedValue(0),
       $transaction: jest.fn((cb: (tx: unknown) => unknown) => cb(prisma)),
     };
-    productionBatchesService = { getReadyPoolQty: jest.fn().mockResolvedValue(new Map()) };
+    usablePieces = jest.fn().mockReturnValue(new Map());
+    ownMade = new Map();
     // 2026-09-23: cùng vá race đã áp dụng ở ConsumableMaterialPurchaseService - buyQty giờ tính theo
     // getAvailableQty(), mặc định trả về ĐÚNG actualStock truyền vào (không giữ chỗ nào khác) để
     // mọi test buyQty=barsNeeded-actualStock có sẵn không phải sửa.
@@ -138,7 +143,10 @@ describe('PieceMaterialYieldPurchaseService', () => {
     };
     service = new PieceMaterialYieldPurchaseService(
       prisma as unknown as PrismaServiceType,
-      productionBatchesService as unknown as ProductionBatchesService,
+      {
+        getPieceSupply: () =>
+          Promise.resolve({ usable: usablePieces() as unknown, taken: new Map(), made: ownMade }),
+      } as unknown as ProductionBatchesService,
       stockReservationsService as unknown as StockReservationsService,
       notificationsService as unknown as NotificationsService,
     );
@@ -173,7 +181,7 @@ describe('PieceMaterialYieldPurchaseService', () => {
   it('không đủ tồn - tính đúng số cây làm tròn lên, tạo PurchaseProposal NEW', async () => {
     // required = qtyPerUnit(1) × quantity(100) = 100 chân. onHand pool = 20 chân -> net = 80.
     // piecesPerBar = 12 -> barsNeeded = ceil(80/12) = 7. actualStock (thanh nhôm) = 0 -> buyQty = 7.
-    productionBatchesService.getReadyPoolQty.mockResolvedValue(new Map([['40', 20]]));
+    usablePieces.mockReturnValue(new Map([['40', 20]]));
 
     const result = await service.computeAndUpsertProposals('1');
 
@@ -210,7 +218,7 @@ describe('PieceMaterialYieldPurchaseService', () => {
     const tamSatLa = { id: 81n, code: 'SAT-014', warehouse: { id: 95n, code: 'kho-nhom' } };
     const satPhi = { id: 82n, code: 'SAT-001', warehouse: { id: 95n, code: 'kho-nhom' } };
     // required = qtyPerUnit(1) × quantity(100) = 100 piece. onHand pool = 20 -> net = 80 còn thiếu.
-    productionBatchesService.getReadyPoolQty.mockResolvedValue(new Map([['40', 20]]));
+    usablePieces.mockReturnValue(new Map([['40', 20]]));
     prisma.pieceMaterialYield.findMany.mockResolvedValue([
       {
         bomRevisionId: 5n,
@@ -258,7 +266,7 @@ describe('PieceMaterialYieldPurchaseService', () => {
   // Phase 3a, mục 7.4 changelog 2026-09-25/26 - notifyPurchaseProposalCreated() (util dùng chung,
   // best-effort) đọc lại proposal SAU KHI computeAndUpsertProposals() đã commit.
   it('emit PURCHASE_PROPOSAL_CREATED sau khi tạo/gộp xong, khi rollup còn cần Mua hàng xử lý', async () => {
-    productionBatchesService.getReadyPoolQty.mockResolvedValue(new Map([['40', 20]]));
+    usablePieces.mockReturnValue(new Map([['40', 20]]));
     prisma.purchaseProposal.findUnique.mockResolvedValue({
       id: 900n,
       status: PurchaseProposalStatus.NEW,
@@ -317,7 +325,7 @@ describe('PieceMaterialYieldPurchaseService', () => {
         material: thanhNhom,
       },
     ]);
-    productionBatchesService.getReadyPoolQty.mockResolvedValue(new Map([['40', 20]]));
+    usablePieces.mockReturnValue(new Map([['40', 20]]));
 
     const result = await service.computeAndUpsertProposals('1');
 
@@ -340,7 +348,7 @@ describe('PieceMaterialYieldPurchaseService', () => {
         material: thanhNhom,
       },
     ]);
-    productionBatchesService.getReadyPoolQty.mockResolvedValue(new Map([['40', 20]]));
+    usablePieces.mockReturnValue(new Map([['40', 20]]));
 
     const result = await service.computeAndUpsertProposals('1');
 
@@ -424,7 +432,7 @@ describe('PieceMaterialYieldPurchaseService', () => {
       status: PurchaseProposalStatus.NEW,
       items: [{ id: 950n, materialId: 80n }],
     });
-    productionBatchesService.getReadyPoolQty.mockResolvedValue(new Map([['40', 20]]));
+    usablePieces.mockReturnValue(new Map([['40', 20]]));
 
     const result = await service.computeAndUpsertProposals('1');
 
@@ -459,7 +467,7 @@ describe('PieceMaterialYieldPurchaseService', () => {
       sourceConsumedQty: 0,
       inTransitQty: 0,
     });
-    productionBatchesService.getReadyPoolQty.mockResolvedValue(new Map([['40', 20]])); // buyQty tính lại = 7
+    usablePieces.mockReturnValue(new Map([['40', 20]])); // buyQty tính lại = 7
 
     await service.computeAndUpsertProposals('1');
 
@@ -474,6 +482,20 @@ describe('PieceMaterialYieldPurchaseService', () => {
         requiredQty: 7,
       },
     });
+  });
+
+  it('lệnh đã xuất 3 cây và làm ra hàng từ chính cây đó: không trừ 2 lần (24/12/2026)', async () => {
+    stockReservationsService.releaseOwnHoldsForRecompute.mockResolvedValue({
+      ownConsumedQty: 3,
+      sourceConsumedQty: 0,
+      inTransitQty: 0,
+    });
+    usablePieces.mockReturnValue(new Map([['40', 20]]));
+    ownMade = new Map([['5:40', 20]]);
+
+    // Cần 9 (không kể phần tự làm) - đã xuất 3 = 6. Trừ cả 2 phần thì ra 4, thiếu.
+    const result = await service.computeAndUpsertProposals('1');
+    expect(result[0]).toMatchObject({ buyQty: 6 });
   });
 
   it('item đã PURCHASED và receivedQty (10) đã đủ/dư so với buyQty tính lại (7) - không tạo dòng mới, không đụng dòng cũ', async () => {
@@ -495,7 +517,7 @@ describe('PieceMaterialYieldPurchaseService', () => {
       sourceConsumedQty: 0,
       inTransitQty: 0,
     });
-    productionBatchesService.getReadyPoolQty.mockResolvedValue(new Map([['40', 20]])); // buyQty tính lại = 7
+    usablePieces.mockReturnValue(new Map([['40', 20]])); // buyQty tính lại = 7
 
     await service.computeAndUpsertProposals('1');
 
@@ -691,7 +713,7 @@ describe('PieceMaterialYieldPurchaseService', () => {
           .mockResolvedValue({ code: 'NHOM-01', unit: 'cây', buyerId: 'u-buyer' }),
       };
       prisma.productionInvoice.findUnique.mockResolvedValue({ id: 1n, code: 'PI-2026-009' });
-      productionBatchesService.getReadyPoolQty.mockResolvedValue(new Map([['40', 20]])); // cần mua tính lại = 7
+      usablePieces.mockReturnValue(new Map([['40', 20]])); // cần mua tính lại = 7
     };
 
     it('dòng NEW có orderQty 12, cần mua tính lại 7 - bỏ orderQty (về null) và báo người mua nhập lại', async () => {
@@ -843,6 +865,360 @@ describe('PieceMaterialYieldPurchaseService', () => {
           buyQty: 7 - 3,
         }) as unknown,
       });
+    });
+  });
+
+  // 24/12/2026: nhận quy đổi ra số lẻ (40,27 cây) rồi tính lại. Mọi số giữ nguyên phần lẻ, chỉ làm tròn lên 1 lần ở phần thiếu cuối.
+  describe('nhận ra số lẻ rồi tính lại - không mua thừa', () => {
+    interface Signed {
+      buy: number;
+      received: number;
+      order?: number;
+      closed?: boolean;
+    }
+    interface Ctx {
+      need: number;
+      stock: number;
+      signed?: Signed[];
+      /** Lệnh khác đang giữ chỗ. */
+      held?: number;
+      /** Đã xuất cho chính lệnh này. */
+      consumed?: number;
+      /** Còn giữ ở kho Phôi xưởng cũ (đang chuyển). */
+      inTransit?: number;
+      material?: object;
+      /** Đang có 1 dòng mua CHƯA ký (id 990). */
+      open?: number;
+      /** Luồng huỷ SKU: hạ dòng đã ký về nhu cầu mới. */
+      cancel?: boolean;
+    }
+    const statusOf = (closed?: boolean): PurchaseProposalStatus =>
+      closed ? PurchaseProposalStatus.PURCHASED : PurchaseProposalStatus.PURCHASING;
+    const run = async (c: Ctx) => {
+      const { need, stock, signed = [], held = 0, consumed = 0, inTransit = 0, material = {} } = c;
+      const round4 = (n: number) => Math.round(n * 1e4) / 1e4;
+      const items = signed.map((s, i) => ({
+        id: 950n + BigInt(i),
+        materialId: 80n,
+        spec: null,
+        status: statusOf(s.closed),
+        buyQty: decimal(s.buy),
+        orderQty: s.order == null ? null : decimal(s.order),
+        receivedQty: decimal(s.received),
+        supplierOrderId: null,
+        sharedPool: false,
+      }));
+      if (c.open != null) {
+        items.push({
+          ...items[0],
+          id: 990n,
+          status: PurchaseProposalStatus.NEW,
+          buyQty: decimal(c.open),
+          orderQty: null,
+          receivedQty: decimal(0),
+        });
+      }
+      const hold = (warehouseId: bigint, quantity: number, consumedQty: number) => ({
+        id: warehouseId,
+        refType: 'PRODUCTION_INVOICE',
+        refId: '1',
+        warehouseId,
+        materialId: 80n,
+        spec: '',
+        quantity: decimal(quantity),
+        consumedQty: decimal(consumedQty),
+        stockLengthMm: 0,
+      });
+      const db = prisma as unknown as Record<string, Record<string, jest.Mock>>;
+      db.material = {
+        ...db.material,
+        findUnique: jest.fn().mockResolvedValue({ code: 'NHOM-01', unit: 'Cây', buyerId: 'u1' }),
+      };
+      db.stockQuant = {
+        findMany: jest
+          .fn()
+          .mockResolvedValue([
+            { warehouseId: 95n, materialId: 80n, spec: '', qty: decimal(stock) },
+          ]),
+      };
+      db.stockReservation = {
+        findMany: jest
+          .fn()
+          .mockResolvedValue([hold(95n, consumed, consumed), hold(96n, inTransit, 0)]),
+      };
+      db.warehouse = {
+        findMany: jest.fn().mockResolvedValue([
+          { id: 95n, kind: 'PHOI', workshopId: 1n },
+          { id: 96n, kind: 'PHOI', workshopId: 2n },
+        ]),
+      };
+      prisma.productionInvoice.findUnique.mockResolvedValue({ id: 1n, code: 'PI-2026-009' });
+      prisma.productionOrder.findMany.mockResolvedValue([
+        { id: 10n, bomRevisionId: 5n, quantity: need },
+      ]);
+      prisma.pieceMaterialYield.findMany.mockResolvedValue([
+        {
+          bomRevisionId: 5n,
+          pieceId: chanNhom.id,
+          materialId: thanhNhom.id,
+          piecesPerBar: 1,
+          material: { ...thanhNhom, ...material },
+        },
+      ]);
+      prisma.$queryRaw.mockImplementation(() => qtyRow(stock));
+      prisma.purchaseProposal.findFirst.mockResolvedValue(
+        items.length > 0 ? { id: 900n, status: PurchaseProposalStatus.PURCHASING, items } : null,
+      );
+      Object.assign(stockReservationsService, {
+        getReservedQtyMap: jest.fn().mockResolvedValue(new Map([['95:80::0', held]])),
+        getAvailableQty: jest.fn((_tx, _wh, _mat, onHand: number) =>
+          Promise.resolve(Math.max(0, round4(onHand - held))),
+        ),
+        releaseOwnHoldsForRecompute: jest.fn().mockResolvedValue({
+          ownConsumedQty: consumed,
+          sourceConsumedQty: 0,
+          inTransitQty: inTransit,
+        }),
+      });
+
+      const orders = [
+        {
+          id: 10n,
+          bomRevisionId: 5n,
+          quantity: need,
+          wireMaterialId: null,
+          cushionMaterialId: null,
+          warehouseCode: null,
+        },
+      ];
+      const shown = await service.previewDemand(1n, orders, new PreviewContext(items));
+      expect(shown.errors).toEqual([]);
+
+      await service.computeAndUpsertProposals('1', { lowerSignedOnDrop: c.cancel === true });
+      const firstCreate = prisma.purchaseProposal.create.mock.calls as unknown as [
+        { data: { items: { create: { buyQty: number; actualStock: number }[] } } },
+      ][];
+      const created = [
+        ...firstCreate.flatMap(([a]) => a.data.items.create.filter((i) => i.buyQty !== 0)),
+        ...(
+          prisma.purchaseProposalItem.create.mock.calls as [
+            { data: { buyQty: number; actualStock: number } },
+          ][]
+        ).map(([a]) => a.data),
+      ];
+      const updateCalls = prisma.purchaseProposalItem.update.mock.calls as [
+        { where: { id: bigint }; data: { buyQty: number } },
+      ][];
+      // Số ở màn duyệt lệnh phải đúng bằng số đường ghi mua thêm (dòng tạo mới + dòng chưa ký vừa ghi lại).
+      const rewritten = updateCalls
+        .filter(([a]) => a.where.id === 990n)
+        .map(([a]) => a.data.buyQty);
+      expect(shown.lines[0].buyQty).toBe(
+        [...created.map((i) => i.buyQty), ...rewritten].reduce((s, q) => s + q, 0),
+      );
+      return {
+        created: created.map((i) => i.buyQty),
+        actualStock: created.map((i) => i.actualStock),
+        updates: updateCalls.map(([a]) => a.data),
+        dropped: (notificationsService.emit.mock.calls as [string, unknown][]).filter(
+          ([e]) => e === 'PURCHASE_DEMAND_DROPPED',
+        ).length,
+        held: (
+          stockReservationsService.reserveOrAdjust.mock.calls as [unknown, { qty: number }][]
+        ).map(([, a]) => a.qty),
+      };
+    };
+    const NOTHING = { created: [], updates: [], dropped: 0 };
+    const HAO = (pct: number) => ({ purchaseWastePercentage: decimal(pct) });
+
+    it.each([0, 40, 40.0005, 40.27, 40.5, 40.999, 40.9995])(
+      'cần 100, đã ký 100, đã nhận %p -> không mua thêm, không báo giảm, không hạ dòng đã ký',
+      async (received) => {
+        const signed = [{ buy: 100, received }];
+        const c = { need: 100, stock: received, signed };
+        expect(await run(c)).toMatchObject(NOTHING);
+        jest.clearAllMocks();
+        expect(await run({ ...c, cancel: true })).toMatchObject(NOTHING);
+      },
+    );
+
+    it.each<[string, Ctx]>([
+      [
+        'lệnh khác đang giữ 40,27 cùng kho',
+        { need: 100, stock: 80.54, held: 40.27, signed: [{ buy: 100, received: 40.27 }] },
+      ],
+      [
+        'đã xuất lẻ 10,5 cho lệnh',
+        { need: 100, stock: 29.77, consumed: 10.5, signed: [{ buy: 100, received: 40.27 }] },
+      ],
+      [
+        '40,8 còn ở xưởng cũ, 30,8 ở xưởng mới',
+        { need: 100, stock: 30.8, inTransit: 40.8, signed: [{ buy: 100, received: 71.6 }] },
+      ],
+      [
+        'kho có sẵn 10,6 nên chỉ ký 90',
+        { need: 100, stock: 51.2, signed: [{ buy: 90, received: 40.6 }] },
+      ],
+      [
+        'hao 1,5% nên ký 102, đã xuất lẻ',
+        {
+          need: 100,
+          stock: 0.05,
+          consumed: 40.9,
+          signed: [{ buy: 102, received: 40.95 }],
+          material: HAO(1.5),
+        },
+      ],
+      [
+        'dòng trước nhận lố 50,5 / 50 và đã đóng',
+        {
+          need: 100,
+          stock: 71.2,
+          signed: [
+            { buy: 50, received: 50.5, closed: true },
+            { buy: 50, received: 20.7 },
+          ],
+        },
+      ],
+      [
+        'nhu cầu còn 40, dòng đã hạ về đúng số đã nhận 40,27',
+        { need: 40, stock: 40.27, signed: [{ buy: 40.27, order: 100, received: 40.27 }] },
+      ],
+      [
+        'vật tư giữ số lẻ, ký 101,5, nhận 64,9 (không đẻ dòng mua số 0)',
+        {
+          need: 100,
+          stock: 64.9,
+          signed: [{ buy: 101.5, received: 64.9 }],
+          material: { ...HAO(1.5), purchaseRoundUp: false },
+        },
+      ],
+      [
+        'vật tư giữ số lẻ, hao 5%, đã đủ 7,35',
+        { need: 7, stock: 7.35, material: { ...HAO(5), purchaseRoundUp: false } },
+      ],
+      ['nhận đủ 3 × 33,3333 = 99,9999', { need: 100, stock: 99.9999 }],
+      [
+        'dòng 0,27 đẻ ra trước đây đã lỡ ký',
+        {
+          need: 100,
+          stock: 40.27,
+          signed: [
+            { buy: 100, received: 40.27 },
+            { buy: 0.27, received: 0 },
+          ],
+        },
+      ],
+    ])('đủ hàng: %s -> không mua thêm, không báo giảm', async (_name, c) => {
+      expect(await run(c)).toMatchObject(NOTHING);
+    });
+
+    it.each<[string, Ctx, number]>([
+      ['hụt 0,73', { need: 100, stock: 99.27 }, 1],
+      ['tồn tự do 10, lệnh khác giữ 40,27', { need: 100, stock: 50.27, held: 40.27 }, 90],
+      [
+        'nhu cầu tăng lên 103',
+        { need: 103, stock: 40.27, signed: [{ buy: 100, received: 40.27 }] },
+        3,
+      ],
+      [
+        'nhu cầu lên 160, đã đặt 150',
+        { need: 160, stock: 40.27, signed: [{ buy: 100, order: 150, received: 40.27 }] },
+        10,
+      ],
+      [
+        'vật tư giữ số lẻ, hao 5%, đang có 7',
+        { need: 7, stock: 7, material: { ...HAO(5), purchaseRoundUp: false } },
+        0.35,
+      ],
+      [
+        'vật tư giữ số lẻ, hao 5%, đã ký 7,35, nhu cầu lên 8 (8,4 kể cả hao)',
+        {
+          need: 8,
+          stock: 0,
+          signed: [{ buy: 7.35, received: 0 }],
+          material: { ...HAO(5), purchaseRoundUp: false },
+        },
+        1.05,
+      ],
+      ['tồn âm', { need: 100, stock: -5 }, 100],
+    ])('thiếu thật: %s -> mua đúng phần thiếu', async (_name, c, expected) => {
+      expect(await run(c)).toMatchObject({ created: [expected], updates: [], dropped: 0 });
+    });
+
+    it('nhu cầu giảm thật: báo 1 lần, hạ dòng đã ký về nhu cầu mới nhưng không dưới số đã nhận', async () => {
+      const signed = [{ buy: 100, received: 40.27 }];
+      expect(await run({ need: 90, stock: 40.27, signed, cancel: true })).toMatchObject({
+        created: [],
+        updates: [{ buyQty: 90, orderQty: 100 }],
+        dropped: 1,
+      });
+      jest.clearAllMocks();
+      expect(await run({ need: 40, stock: 40.27, signed, cancel: true })).toMatchObject({
+        created: [],
+        updates: [{ buyQty: 40.27, orderQty: 100 }],
+        dropped: 1,
+      });
+      jest.clearAllMocks();
+      expect(await run({ need: 90, stock: 40.27, signed })).toMatchObject({
+        created: [],
+        updates: [],
+        dropped: 1,
+      });
+    });
+
+    // "Đóng phần thiếu" mua lại đúng (số cần - đã nhận): số cần trên dòng đã ký phải là số thật, không làm tròn.
+    it.each<[string, Ctx, number, number]>([
+      ['còn chờ 0,7', { need: 50, stock: 99.3, signed: [{ buy: 100, received: 99.3 }] }, 99.3, 0],
+      [
+        'còn chờ 0,73',
+        { need: 40, stock: 40.27, signed: [{ buy: 41, received: 40.27 }] },
+        40.27,
+        0,
+      ],
+      [
+        'có 0,8 tồn tự do (thiếu thật 28,93)',
+        { need: 70, stock: 41.07, signed: [{ buy: 100, received: 40.27 }] },
+        69.2,
+        1,
+      ],
+    ])(
+      'huỷ SKU, %s -> hạ dòng đã ký về đúng phần lệnh còn cần',
+      async (_name, c, buyQty, dropped) => {
+        expect(await run({ ...c, cancel: true })).toMatchObject({
+          created: [],
+          updates: [{ buyQty, orderQty: c.signed![0].buy }],
+          dropped,
+        });
+      },
+    );
+
+    it('có dòng chưa ký cạnh dòng đã ký: ghi lại đúng phần thiếu; dòng 0,27 đẻ ra trước đây tự đóng', async () => {
+      const signed = [{ buy: 100, received: 40.27 }];
+      expect(await run({ need: 103, stock: 40.27, signed, open: 1 })).toMatchObject({
+        created: [],
+        updates: [{ buyQty: 3 }],
+        dropped: 0,
+      });
+      jest.clearAllMocks();
+      expect(await run({ need: 100, stock: 40.27, signed, open: 0.27 })).toMatchObject({
+        created: [],
+        updates: [{ buyQty: 0, status: PurchaseProposalStatus.PURCHASED }],
+        dropped: 0,
+      });
+    });
+
+    it('giữ chỗ không vượt tồn thật; tồn ghi trên dòng mua là số cây nguyên, tồn âm vẫn âm', async () => {
+      expect((await run({ need: 100, stock: 99.9999 })).held).toEqual([99.9999]);
+      jest.clearAllMocks();
+      expect((await run({ need: 100, stock: 40.27 })).actualStock).toEqual([40]);
+      jest.clearAllMocks();
+      expect((await run({ need: 100, stock: -5 })).actualStock).toEqual([-5]);
+      jest.clearAllMocks();
+      expect((await run({ need: 103, stock: 99.9999 })).actualStock).toEqual([100]);
+      jest.clearAllMocks();
+      const material = { purchaseRoundUp: false };
+      expect((await run({ need: 7, stock: 6.5, material })).actualStock).toEqual([6.5]);
     });
   });
 });

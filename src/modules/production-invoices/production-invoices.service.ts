@@ -26,6 +26,8 @@ import {
   ProdItemStageType,
   ProductionInvoiceStatus,
   ProductionOrderFloorStage,
+  PurchaseProposalStatus,
+  ReservationStatus,
   SolverMachine,
   TransferStatus,
   Workshop,
@@ -104,6 +106,7 @@ import {
   PackagingCompleteNotificationParams,
   PiNotificationParams,
   TransferCheckDefectNotificationParams,
+  SHARED_POOL_PURCHASE_FAILED_KEY,
 } from '../notifications/notification-types';
 import { ConsumableMaterialPurchaseService } from './consumable-material-purchase.service';
 import { MaterialYieldRecipePurchaseService } from './material-yield-recipe-purchase.service';
@@ -125,6 +128,7 @@ import {
   loadMaterialIdsUsedByOrders,
   loadPreviewExistingItems,
   toDemandOrder,
+  type NonSteelRecomputeOptions,
 } from './non-steel-demand.util';
 import { NOT_CANCELLED_ORDER } from '../../common/utils/cancelled-order.util';
 import { UpdateItemsDeadlinesDto } from './dto/update-items-deadlines.dto';
@@ -3125,14 +3129,21 @@ export class ProductionInvoicesService implements OnModuleInit {
     await this.workshopMove.notifyOutsourceMovesNeeded(piId);
   }
 
+  /** Như runNonSteelPurchase, cho nơi gọi không cần biết nguồn nào lỗi (đã báo Admin bên trong). */
+  async computeNonSteelPurchaseProposals(
+    ...args: Parameters<ProductionInvoicesService['runNonSteelPurchase']>
+  ): Promise<void> {
+    await this.runNonSteelPurchase(...args);
+  }
+
   /**
    * 3 trigger đề xuất mua còn lại của 1 PI (pat/VTTP cũ qua PieceMaterialYield + tiêu hao phẳng +
    * vật tư thành phẩm không gắn piece qua MaterialYieldRecipe, 2026-10-02), chạy SAU đề xuất mua sắt
    * - dùng chung bởi đường cũ (onComplete của solver) và đường "Solve trước" (sau approve() phương
    * án có sẵn). Best-effort, tách try/catch riêng để lỗi nguồn này không che nguồn kia. `context`
-   * chỉ để ghi log ("PI item 12" / "merged PI 3").
+   * chỉ để ghi log ("PI item 12" / "merged PI 3"). Trả tên các nguồn lỗi (rỗng = xong hết).
    */
-  async computeNonSteelPurchaseProposals(
+  async runNonSteelPurchase(
     piId: bigint,
     context: string,
     /** lowerSignedOnDrop: luồng huỷ lệnh theo SKU (23/11/2026) - xem planSignedLowering. */
@@ -3141,12 +3152,22 @@ export class ProductionInvoicesService implements OnModuleInit {
       lowerSignedOnDrop?: boolean;
       /** 21/12/2026: hạ dòng mua của vật tư lệnh không còn dùng (Nạp lại định mức, huỷ lệnh theo SKU) - xem dropUnneededNonSteelLines. */
       dropUnneeded?: boolean;
+      /** 24/12/2026: "Đóng phần thiếu" - xem NonSteelRecomputeOptions. */
+      shortClosedMaterialIds?: readonly bigint[];
     } = {},
-  ): Promise<void> {
-    // Chỉ luồng huỷ lệnh truyền thêm tuỳ chọn - lời gọi thường giữ nguyên chữ ký cũ (1 tham số).
-    const recomputeOpts: [{ lowerSignedOnDrop: true }] | [] = opts.lowerSignedOnDrop
-      ? [{ lowerSignedOnDrop: true }]
-      : [];
+  ): Promise<string[]> {
+    // Chỉ luồng huỷ lệnh / đóng phần thiếu truyền thêm tuỳ chọn - lời gọi thường giữ nguyên chữ ký cũ (1 tham số).
+    const recomputeOpts: [NonSteelRecomputeOptions] | [] =
+      opts.lowerSignedOnDrop || opts.shortClosedMaterialIds
+        ? [
+            {
+              ...(opts.lowerSignedOnDrop ? { lowerSignedOnDrop: true as const } : {}),
+              ...(opts.shortClosedMaterialIds
+                ? { shortClosedMaterialIds: opts.shortClosedMaterialIds }
+                : {}),
+            },
+          ]
+        : [];
     // Admin bấm "Tạo lại dòng mua ngoài sắt" (opts.rethrow) cần biết nguồn nào vẫn lỗi; đường tự động sau khi Sếp duyệt vẫn chỉ log.
     const failed: string[] = [];
     // Tính lại nhu cầu mua nguyên liệu "vật tư thành phẩm" (PieceMaterialYield, vd thanh nhôm/tấm
@@ -3185,7 +3206,7 @@ export class ProductionInvoicesService implements OnModuleInit {
     try {
       await this.materialYieldRecipePurchaseService.computeAndUpsertProposals(
         piId.toString(),
-        ...recomputeOpts,
+        ...(opts.dropUnneeded ? [{ ...recomputeOpts[0], dropUnneeded: true }] : recomputeOpts),
       );
     } catch (error) {
       failed.push('chân nhôm/vật tư thành phẩm không gắn mảnh');
@@ -3196,10 +3217,14 @@ export class ProductionInvoicesService implements OnModuleInit {
     // Đề xuất số 2 của IT (13/11/2026): đường tự động lỗi thì báo Admin (trước đây chỉ log); chạy đủ 3 khối thì đóng thông
     // báo cũ (kể cả khi Admin bấm "Tạo lại" thành công). Admin bấm "Tạo lại" mà vẫn lỗi thì đã thấy lỗi ngay trên màn hình.
     // Chỉ khi cả 3 nguồn đã tính xong: thiếu 1 nguồn thì không biết đủ vật tư nào còn cần, hạ là hạ nhầm.
-    if (opts.dropUnneeded && failed.length === 0) {
+    // "Đóng phần thiếu" 1 vật tư lệnh không còn dùng: không nguồn nào tính nó, dòng mua lại vừa tách phải về 0 ở đây.
+    if ((opts.dropUnneeded || opts.shortClosedMaterialIds) && failed.length === 0) {
       try {
         await dropUnneededNonSteelLines(this.prisma, this.notifications, piId, {
           lowerSignedOnDrop: opts.lowerSignedOnDrop,
+          ...(opts.shortClosedMaterialIds
+            ? { shortClosedMaterialIds: opts.shortClosedMaterialIds }
+            : {}),
         });
       } catch (error) {
         failed.push('hạ dòng mua vật tư không còn dùng');
@@ -3209,23 +3234,237 @@ export class ProductionInvoicesService implements OnModuleInit {
       }
     }
     if (failed.length === 0) {
-      await this.resolvePiNotifications('PRODUCTION_INVOICE', piId, ['NON_STEEL_PURCHASE_FAILED']);
+      // Lượt "Đóng phần thiếu" chỉ tính vài vật tư: không đủ căn cứ để đóng tin lỗi cũ của cả lệnh.
+      if (!opts.shortClosedMaterialIds) {
+        await this.resolvePiNotifications('PRODUCTION_INVOICE', piId, [
+          'NON_STEEL_PURCHASE_FAILED',
+        ]);
+      }
     } else if (!opts.rethrow) {
-      const pi = await this.prisma.productionInvoice
-        .findUnique({ where: { id: piId }, select: { code: true } })
-        .catch(() => null);
-      await this.notifyPi(
-        'NON_STEEL_PURCHASE_FAILED',
-        piId,
-        { piCode: pi?.code ?? `#${piId}`, count: failed.length, errorMessage: failed.join('; ') },
-        `NON_STEEL_PURCHASE_FAILED:${piId}`,
-      );
+      await this.notifyNonSteelPurchaseFailed(piId, failed);
     }
     // Chỉ nêu tên nguồn: câu lỗi gốc (thường tiếng Anh, lộ chi tiết DB) đã nằm trong log ở trên.
     if (opts.rethrow && failed.length > 0) {
       throw new ConflictException(
         `Tạo dòng mua ngoài sắt chưa xong ở: ${failed.join('; ')}. Phần đã xong vẫn được giữ - bấm thử lại sau`,
       );
+    }
+    return failed;
+  }
+
+  private async notifyNonSteelPurchaseFailed(
+    piId: bigint,
+    failed: string[],
+    { sharedPoolOnly = false } = {},
+  ): Promise<void> {
+    const pi = await this.prisma.productionInvoice
+      .findUnique({ where: { id: piId }, select: { code: true } })
+      .catch(() => null);
+    await this.notifyPi(
+      'NON_STEEL_PURCHASE_FAILED',
+      piId,
+      {
+        piCode: pi?.code ?? `#${piId}`,
+        count: failed.length,
+        errorMessage: failed.join('; '),
+        ...(sharedPoolOnly ? { sharedPoolOnly } : {}),
+      },
+      sharedPoolOnly ? SHARED_POOL_PURCHASE_FAILED_KEY : `NON_STEEL_PURCHASE_FAILED:${piId}`,
+    );
+  }
+
+  /**
+   * Sau khi người mua "Đóng phần thiếu" (24/12/2026): dòng mua lại = số cần trên dòng − đã nhận, không nhìn tồn tự do (hàng dư do lệnh
+   * khác vừa huỷ SKU) và nhu cầu vừa tăng - tính lại ngay các vật tư vừa đóng của từng lệnh để số mua lại đúng trước khi người mua
+   * đặt hàng. Lệnh đã huỷ hoặc mọi SKU đã Kết thúc: không tính dòng của lệnh (tính lại sẽ giữ chỗ trở lại cho lệnh đã xong, cùng luật
+   * huỷ SKU), chỉ hạ dòng tồn chung của xưởng.
+   * Best-effort: việc đóng đã ghi; lỗi thì báo Admin (NON_STEEL_PURCHASE_FAILED) kèm tên nút làm bù.
+   */
+  async recomputeAfterShortClose(
+    lines: readonly { productionInvoiceId: bigint; materialId: bigint }[],
+  ): Promise<void> {
+    const materialsByPi = new Map<bigint, Set<bigint>>();
+    for (const { productionInvoiceId, materialId } of lines) {
+      const set = materialsByPi.get(productionInvoiceId) ?? new Set<bigint>();
+      materialsByPi.set(productionInvoiceId, set.add(materialId));
+    }
+    const sorted = [...materialsByPi].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+    if (sorted.length < 2) {
+      for (const [piId, ids] of sorted) await this.recomputeShortClosed(piId, ids);
+      return;
+    }
+
+    // Đơn gộp: lượt 1 chưa báo lỗi; lệnh lỗi chạy lại sau cùng, lúc đó mới báo Admin.
+    const done: (typeof sorted)[number][] = [];
+    const failed: (typeof sorted)[number][] = [];
+    for (const entry of sorted) {
+      const ok = await this.recomputeShortClosed(...entry, { quiet: true });
+      (ok ? done : failed).push(entry);
+    }
+    for (const entry of failed) {
+      if (await this.recomputeShortClosed(...entry)) done.push(entry);
+    }
+    // Không tìm được lệnh nào cần tính lại thì tính lại hết, không bỏ qua.
+    const retry = await this.shortClosedToRetry(done).catch((error: Error) => {
+      this.logger.error(`Tìm lệnh cần tính lại lượt 2 sau đóng phần thiếu lỗi: ${error.message}`);
+      return (_piId: bigint, ids: ReadonlySet<bigint>) => Promise.resolve(new Set(ids));
+    });
+    for (const [piId, ids] of done) {
+      const again = await retry(piId, ids).catch(() => ids);
+      if (again.size > 0) await this.recomputeShortClosed(piId, again);
+    }
+  }
+
+  /**
+   * Đơn gộp nhiều lệnh: lệnh tính trước chưa thấy hàng mà lệnh tính sau mới nhả ra (hết giữ chỗ), nên có thể mua lại thừa. Trả hàm
+   * cho biết lệnh nào phải tính lại vật tư nào:
+   *  - còn dòng mua chưa ký trong khi vật tư đó còn hàng không ai giữ (hỏi ngay trước từng lệnh: lệnh trước lấy hết thì thôi);
+   *  - vật tư có % hao: phần hao không giữ chỗ nên lệnh khác có thể đã lấy mất phần tồn mà lệnh này dựa vào - tính lại mọi lệnh.
+   * Vật tư không hao: lệnh tính cuối cùng đã thấy hết hàng nhả nên không cần tính lại. `done` theo thứ tự đã tính.
+   */
+  private async shortClosedToRetry(
+    done: readonly (readonly [bigint, ReadonlySet<bigint>])[],
+  ): Promise<(piId: bigint, ids: ReadonlySet<bigint>) => Promise<Set<bigint>>> {
+    const piIds = done.map(([piId]) => piId);
+    const lastPiId = piIds.at(-1);
+    const materialIds = [...new Set(done.flatMap(([, ids]) => [...ids]))];
+    const [lines, padded] = await Promise.all([
+      this.prisma.purchaseProposalItem.findMany({
+        where: {
+          materialId: { in: materialIds },
+          proposal: { productionInvoiceId: { in: piIds } },
+          status: {
+            notIn: [PurchaseProposalStatus.PURCHASING, PurchaseProposalStatus.PURCHASED],
+          },
+          buyQty: { gt: 0 },
+          sharedPool: false,
+        },
+        select: { materialId: true, proposal: { select: { productionInvoiceId: true } } },
+      }),
+      this.prisma.material.findMany({
+        where: { id: { in: materialIds }, purchaseWastePercentage: { gt: 0 } },
+        select: { id: true },
+      }),
+    ]);
+    const buying = new Set(lines.map((i) => `${i.proposal.productionInvoiceId}:${i.materialId}`));
+    const hasWaste = new Set(padded.map((m) => m.id));
+    return async (piId, ids) => {
+      const again = new Set([...ids].filter((id) => hasWaste.has(id)));
+      const waiting =
+        piId === lastPiId
+          ? []
+          : [...ids].filter((id) => !again.has(id) && buying.has(`${piId}:${id}`));
+      if (waiting.length > 0) {
+        for (const id of await this.materialsWithFreeStock(waiting)) again.add(id);
+      }
+      return again;
+    };
+  }
+
+  /** Trong các vật tư này, vật tư nào còn tồn chưa lệnh nào giữ (ở bất kỳ kho nào). */
+  private async materialsWithFreeStock(materialIds: bigint[]): Promise<bigint[]> {
+    const [stock, held] = await Promise.all([
+      this.prisma.stockQuant.groupBy({
+        by: ['materialId', 'warehouseId'],
+        where: { materialId: { in: materialIds } },
+        _sum: { qty: true },
+      }),
+      this.prisma.stockReservation.groupBy({
+        by: ['materialId', 'warehouseId'],
+        where: { materialId: { in: materialIds }, status: ReservationStatus.ACTIVE },
+        _sum: { quantity: true, consumedQty: true },
+      }),
+    ]);
+    const holding = new Map(
+      held.map((r) => [
+        `${r.warehouseId}:${r.materialId}`,
+        (r._sum.quantity?.toNumber() ?? 0) - (r._sum.consumedQty?.toNumber() ?? 0),
+      ]),
+    );
+    return stock.flatMap((s) => {
+      const free =
+        (s._sum.qty?.toNumber() ?? 0) - (holding.get(`${s.warehouseId}:${s.materialId}`) ?? 0);
+      return s.materialId != null && free > 0.0001 ? [s.materialId] : [];
+    });
+  }
+
+  /** Lệnh còn SKU đang làm (chưa Kết thúc, chưa huỷ). Hết thì không tính lại dòng mua của lệnh: sẽ giữ chỗ trở lại cho lệnh đã xong. */
+  private async hasRunningOrder(piId: bigint): Promise<boolean> {
+    const running = await this.prisma.productionOrder.count({
+      where: {
+        productionInvoiceItem: { productionInvoiceId: piId },
+        floorStage: { not: 'FINISHED' },
+        ...NOT_CANCELLED_ORDER,
+      },
+    });
+    return running > 0;
+  }
+
+  /**
+   * Nút "Tạo lại" ở lệnh mà mọi SKU đã Kết thúc / huỷ (25/12/2026): không tính dòng mua của lệnh, chỉ hạ phần mua chung của xưởng rồi
+   * đóng tin lỗi. Đóng theo khoá của lệnh: tin "mua gộp tồn chung chưa xong" có nút làm bù riêng. Luôn ném 409 để Admin biết.
+   */
+  private async refuseRetryOfFinishedInvoice(pi: { id: bigint; code: string }): Promise<never> {
+    const reason = `${pi.code}: mọi SKU đã Kết thúc nên không tính lại đề xuất mua`;
+    try {
+      await this.materialYieldRecipePurchaseService.recomputeSharedPoolForCancelledInvoice(pi.id);
+    } catch (error) {
+      this.logger.error(
+        `Hạ phần mua chung của xưởng lỗi (PI ${pi.id}, đã Kết thúc): ${(error as Error).message}`,
+      );
+      throw new ConflictException(
+        `${reason}. Số mua chung của xưởng (chốt, pat) chưa tính lại được - vào Danh mục hệ thống > Định mức vật tư thành phẩm, bấm "Tính mua tồn chung"`,
+      );
+    }
+    await this.notifications
+      .resolveByDedupeKey('NON_STEEL_PURCHASE_FAILED', `NON_STEEL_PURCHASE_FAILED:${pi.id}`)
+      .catch((e: Error) => this.logger.error(`Đóng tin lỗi mua lỗi (PI ${pi.id}): ${e.message}`));
+    const unsigned = await this.prisma.purchaseProposalItem.count({
+      where: {
+        proposal: { productionInvoiceId: pi.id },
+        sharedPool: false,
+        buyQty: { gt: 0 },
+        status: { notIn: [PurchaseProposalStatus.PURCHASING, PurchaseProposalStatus.PURCHASED] },
+      },
+    });
+    throw new ConflictException(
+      unsigned > 0
+        ? `${reason}. Còn ${unsigned} dòng mua chưa ký của lệnh - nhờ Mua hàng kiểm lại trước khi đặt`
+        : reason,
+    );
+  }
+
+  /** Tính lại các vật tư vừa đóng của 1 lệnh. `quiet`: lỗi thì chỉ ghi log, chưa báo Admin. Trả false khi lỗi. */
+  private async recomputeShortClosed(
+    piId: bigint,
+    materialIds: ReadonlySet<bigint>,
+    { quiet = false } = {},
+  ): Promise<boolean> {
+    let sharedPoolOnly = false;
+    try {
+      if (!(await this.hasRunningOrder(piId))) {
+        sharedPoolOnly = true;
+        // Dòng theo lệnh: không tính lại. Dòng tồn chung là của cả xưởng nên vẫn phải hạ phần mua lại thừa.
+        await this.materialYieldRecipePurchaseService.recomputeSharedPoolForCancelledInvoice(piId, [
+          ...materialIds,
+        ]);
+        return true;
+      }
+      const failed = await this.runNonSteelPurchase(piId, `đóng phần thiếu lệnh ${piId}`, {
+        shortClosedMaterialIds: [...materialIds],
+        ...(quiet ? { rethrow: true } : {}),
+      });
+      return failed.length === 0;
+    } catch (error) {
+      this.logger.error(
+        `Tính lại sau đóng phần thiếu lỗi (PI ${piId}): ${(error as Error).message}`,
+      );
+      if (!quiet) {
+        await this.notifyNonSteelPurchaseFailed(piId, ['tính lại sau khi đóng phần thiếu'], {
+          sharedPoolOnly,
+        }).catch((e: Error) => this.logger.error(`Báo Admin lỗi (PI ${piId}): ${e.message}`));
+      }
+      return false;
     }
   }
 
@@ -3278,7 +3517,7 @@ export class ProductionInvoicesService implements OnModuleInit {
    * Chỉ chạy khi item ĐÃ APPROVED. Chưa có ProductionOrder thì tạo lệnh. Đã có lệnh thì không tạo lại
    * (`ProductionOrder.productionInvoiceItemId` là `@unique`) mà tính lại 3 nguồn mua ngoài sắt của cả PI
    * - FE gọi qua nút "Tạo lại dòng mua ngoài sắt" (Admin > Lệnh sản xuất). Nguồn nào còn lỗi thì 409 nêu
-   * tên nguồn và giữ thông báo lỗi; PI đã huỷ thì 409, không tính.
+   * tên nguồn và giữ thông báo lỗi; PI đã huỷ hoặc mọi SKU đã Kết thúc thì 409, không tính.
    */
   async retryProductionOrder(
     piId: string,
@@ -3303,6 +3542,7 @@ export class ProductionInvoicesService implements OnModuleInit {
       if (pi.status === ProductionInvoiceStatus.CANCELLED) {
         throw new ConflictException(`${pi.code} đã huỷ - không tính lại đề xuất mua`);
       }
+      if (!(await this.hasRunningOrder(pi.id))) await this.refuseRetryOfFinishedInvoice(pi);
       if (preSolved?.status === CuttingProposalStatus.DRAFT) {
         await this.cuttingProposalsService.approve(preSolved.id.toString(), actorUserId);
         // CS3 rà soát 18/11: duyệt lại được rồi - đóng cảnh báo "phương án cắt chưa duyệt".
@@ -3313,7 +3553,12 @@ export class ProductionInvoicesService implements OnModuleInit {
       // 10/11/2026: bước tạo dòng mua ngoài sắt sau khi Sếp duyệt có thể đã lỗi (vd transaction quá giờ) hoặc chưa từng chạy
       // (máy chủ khởi động lại khi phương án cắt đường cũ đang tính) - chạy lại 3 nguồn cho mọi trạng thái phương án, kể cả
       // khi không có phương án tính trước. Tự idempotent: chỉ tính lại, không tạo dòng trùng, không đụng dòng đã ký.
-      await this.computeNonSteelPurchaseProposals(pi.id, `PI item ${item.id}`, { rethrow: true });
+      // 25/12/2026: tin lỗi có thể từ lượt huỷ SKU / nạp lại định mức / đóng phần thiếu - phải hạ cả dòng của vật tư lệnh không còn
+      // dùng như lượt gốc, không thì tin đóng mà dòng thừa còn nguyên.
+      await this.computeNonSteelPurchaseProposals(pi.id, `PI item ${item.id}`, {
+        rethrow: true,
+        dropUnneeded: true,
+      });
       await this.resolvePiNotifications('PRODUCTION_INVOICE_ITEM', item.id, [
         'PI_PRODUCTION_ORDER_FAILED',
       ]);

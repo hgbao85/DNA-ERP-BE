@@ -1,5 +1,6 @@
 import { Prisma } from '../../generated/prisma/client';
 import type { PrismaServiceType } from '../../prisma/prisma.service';
+import { SHARED_POOL_PURCHASE_FAILED_KEY } from '../notifications/notification-types';
 import type { DataHealthAreaCode } from './data-health.areas';
 import { ROW_LIMIT } from './data-health.constants';
 import { loadStaleKcsRows } from './data-health.kcs';
@@ -1030,7 +1031,7 @@ export const DATA_HEALTH_CHECKS: DataHealthCheck[] = [
     severity: 'HIGH',
     description:
       'Có tin báo lỗi việc chạy nền (tạo lệnh sản xuất sau khi Sếp duyệt, tạo dòng mua ngoài sắt, duyệt phương án cắt tính sẵn, tính cắt bị gián đoạn, tin sáng không gửi được) đã quá 1 ngày mà chưa người nhận nào xử lý xong. Việc chạy nền hỏng nghĩa là một bước của luồng bị bỏ dở; nếu không ai làm bù thì luồng đứng im.',
-    hint: 'Dòng mua ngoài sắt / phương án cắt tính sẵn lỗi: vào Module nghiệp vụ > Lệnh sản xuất, bấm "Tạo lại" ở dòng lệnh (nút chỉ hiện khi lệnh đã có ít nhất một SKU có lệnh sản xuất), làm bù xong tin tự đóng, bấm rồi mà tin vẫn còn thì báo kỹ thuật. Tạo lệnh sản xuất lỗi: app chưa có nút tạo lại cho đúng SKU lỗi (nút "Tạo lại" chạy cho SKU khác của lệnh), báo kỹ thuật kèm số lệnh và mã SKU. Tính cắt bị gián đoạn: vào Module nghiệp vụ > Cắt sắt, bấm "Tính lại" ở dòng "Cần xử lý" của lệnh đó, không còn gì để tính thì bấm "Đã xử lý" trên tin. Tin sáng Giám đốc: bấm "Gửi lại tin sáng Giám đốc" ở Tình trạng hệ thống. Tin sáng tổ Phôi / vật tư sắp thiếu: máy tự thử lại mỗi giờ, quá 1 ngày vẫn còn thì báo kỹ thuật.',
+    hint: 'Dòng mua ngoài sắt / phương án cắt tính sẵn lỗi: vào Module nghiệp vụ > Lệnh sản xuất, bấm "Tạo lại" ở dòng lệnh (nút chỉ hiện khi lệnh đã có ít nhất một SKU có lệnh sản xuất), làm bù xong tin tự đóng, bấm rồi mà tin vẫn còn thì báo kỹ thuật. Mua gộp tồn chung tính chưa xong: vào Danh mục hệ thống > Định mức vật tư thành phẩm, bấm "Tính mua tồn chung". Tạo lệnh sản xuất lỗi: app chưa có nút tạo lại cho đúng SKU lỗi (nút "Tạo lại" chạy cho SKU khác của lệnh), báo kỹ thuật kèm số lệnh và mã SKU. Tính cắt bị gián đoạn: vào Module nghiệp vụ > Cắt sắt, bấm "Tính lại" ở dòng "Cần xử lý" của lệnh đó, không còn gì để tính thì bấm "Đã xử lý" trên tin. Tin sáng Giám đốc: bấm "Gửi lại tin sáng Giám đốc" ở Tình trạng hệ thống. Tin sáng tổ Phôi / vật tư sắp thiếu: máy tự thử lại mỗi giờ, quá 1 ngày vẫn còn thì báo kỹ thuật.',
     columns: [
       { key: 'loai', label: 'Loại lỗi' },
       { key: 'tin', label: 'Tiêu đề tin' },
@@ -1057,6 +1058,7 @@ export const DATA_HEALTH_CHECKS: DataHealthCheck[] = [
         AND n."createdAt" < (now() AT TIME ZONE 'UTC') - interval '1 day'
         AND NOT (n.type IN ('NON_STEEL_PURCHASE_FAILED', 'PRESOLVED_CUTTING_APPROVE_FAILED')
           AND n."entityType" = 'PRODUCTION_INVOICE'
+          AND n."dedupeKey" IS DISTINCT FROM ${SHARED_POOL_PURCHASE_FAILED_KEY}
           AND EXISTS (SELECT 1 FROM production_invoices cpi
             WHERE cpi.id::text = n."entityId" AND cpi.status = 'CANCELLED'))
         AND EXISTS (SELECT 1 FROM notification_recipients r WHERE r."notificationId" = n.id)

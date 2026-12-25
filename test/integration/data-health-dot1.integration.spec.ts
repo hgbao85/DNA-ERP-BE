@@ -11,6 +11,7 @@ import {
   WorkshopCapacityMode,
 } from '../../src/generated/prisma/client';
 import { DATA_HEALTH_CHECKS } from '../../src/modules/data-health/data-health.checks';
+import { SHARED_POOL_PURCHASE_FAILED_KEY } from '../../src/modules/notifications/notification-types';
 import { Dh1Builder, DAY, HOUR, MIN, ago } from './data-health-dot1.fixture';
 import { runCheck } from './data-health-vong3.fixture';
 import { P1Harness, P1World, World, createHarness } from './p1-kcs.fixture';
@@ -396,6 +397,18 @@ describe('Kiểm tra dữ liệu đợt 1 - 13 phép kiểm (SQL thật trên DB
       recipients: [{ userId: w.admin }],
       entity: { type: 'PRODUCTION_INVOICE', id: cancelledBuy.piId },
     })}`;
+    // tin mua gộp tồn chung: dòng mua là của cả xưởng, lệnh huỷ rồi vẫn còn nút làm bù
+    const sharedPoolNotice = await b.notification({
+      type: failed,
+      createdAt: ago(2 * DAY),
+      recipients: [{ userId: w.admin }],
+      entity: { type: 'PRODUCTION_INVOICE', id: cancelledBuy.piId },
+    });
+    await h.prisma.notification.update({
+      where: { id: sharedPoolNotice },
+      data: { dedupeKey: SHARED_POOL_PURCHASE_FAILED_KEY },
+    });
+    K.jobSharedPoolCancelledPi = `notif:${sharedPoolNotice}`;
     // tin PRESOLVED_CUTTING_APPROVE_FAILED gắn PI: PI đã huỷ thì không báo; PI còn PRODUCING thì báo
     K.jobPresolvedCancelledPi = `notif:${await b.notification({
       type: 'PRESOLVED_CUTTING_APPROVE_FAILED',
@@ -729,6 +742,9 @@ describe('Kiểm tra dữ liệu đợt 1 - 13 phép kiểm (SQL thật trên DB
     });
     it('không báo nhầm: tin NON_STEEL_PURCHASE_FAILED của PI đã huỷ', async () => {
       await expectNotCaught('JOB_FAILURE_UNRESOLVED', ['jobCancelledPi']);
+    });
+    it('bắt đúng: tin mua gộp tồn chung chưa xong của PI đã huỷ', async () => {
+      await expectCaught('JOB_FAILURE_UNRESOLVED', ['jobSharedPoolCancelledPi']);
     });
     it('không báo nhầm: đã có người nhận resolvedAt (kể cả khi người kia chưa); tin 2 giờ; QC_FAILED 2 ngày', async () => {
       await expectNotCaught('JOB_FAILURE_UNRESOLVED', [

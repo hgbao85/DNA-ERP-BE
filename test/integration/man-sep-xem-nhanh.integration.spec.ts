@@ -264,14 +264,17 @@ describe('Gói màn Sếp - Xem nhanh: lệnh trễ + vật tư tới hạn (int
     ]);
     expect(mine.every((r) => r.materialName === mat.name)).toBe(true);
     // Không tiền / nhà cung cấp trong phản hồi (AC-1.5 tinh thần): các khoá của dòng chỉ gồm trường đã chốt.
+    // 22/12/2026 (số lẻ hàng đếm): thêm roundUp + materialRemainingTotal ("cả vật tư còn thiếu N") - không phải tiền / NCC.
     expect(Object.keys(mine[0]).sort()).toEqual(
       [
         'daysLeft',
         'deadline',
         'lenhCode',
         'materialName',
+        'materialRemainingTotal',
         'ordered',
         'remainingQty',
+        'roundUp',
         'unit',
       ].sort(),
     );

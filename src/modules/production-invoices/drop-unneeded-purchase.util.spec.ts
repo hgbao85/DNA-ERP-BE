@@ -90,6 +90,25 @@ describe('dropUnneededNonSteelLines (rà soát 18/12 V1, 21/12/2026)', () => {
     });
   });
 
+  it('vật tư hết cần có 2 dòng chưa ký: đóng cả 2, không để sót dòng thứ hai', async () => {
+    const { prisma, tx } = make([
+      item(2n, 95n, PurchaseProposalStatus.NEW, 20),
+      item(3n, 95n, PurchaseProposalStatus.NEW, 60),
+    ]);
+    await dropUnneededNonSteelLines(prisma as unknown as PrismaServiceType, notifications, 144n);
+    const calls = tx.purchaseProposalItem.update.mock.calls as unknown as [
+      { where: { id: bigint }; data: { buyQty: number; status: string } },
+    ][];
+    expect(
+      calls
+        .map(([c]) => [Number(c.where.id), c.data.buyQty, c.data.status])
+        .sort((x, y) => Number(x[0]) - Number(y[0])),
+    ).toEqual([
+      [2, 0, PurchaseProposalStatus.PURCHASED],
+      [3, 0, PurchaseProposalStatus.PURCHASED],
+    ]);
+  });
+
   it('dòng đã ký (PURCHASING) chỉ hạ khi lowerSignedOnDrop', async () => {
     const signed = [item(5n, 95n, PurchaseProposalStatus.PURCHASING, 3)];
     const a = make(signed);
