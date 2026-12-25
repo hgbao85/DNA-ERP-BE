@@ -125,6 +125,32 @@ describe('dropUnneededNonSteelLines (rà soát 18/12 V1, 21/12/2026)', () => {
     });
   });
 
+  it('nệm 2 quy cách cùng hết cần: tin "nhu cầu giảm" ghi riêng từng quy cách', async () => {
+    const { prisma } = make([
+      item(5n, 95n, PurchaseProposalStatus.PURCHASING, 100, { spec: 'X' }),
+      item(6n, 95n, PurchaseProposalStatus.PURCHASING, 80, { spec: 'Y' }),
+    ]);
+    Object.assign(prisma, {
+      productionInvoice: { findUnique: jest.fn().mockResolvedValue({ code: 'PI-1' }) },
+      material: { findUnique: jest.fn().mockResolvedValue({ name: 'Nệm', buyerId: null }) },
+    });
+    const emit = jest.fn();
+    await expect(
+      dropUnneededNonSteelLines(
+        prisma as unknown as PrismaServiceType,
+        { emit } as unknown as NotificationsService,
+        144n,
+      ),
+    ).resolves.toEqual([]);
+    expect(emit).toHaveBeenCalledTimes(1);
+    expect(
+      (emit.mock.calls as [string, { params: { drops: unknown } }][])[0][1].params.drops,
+    ).toEqual([
+      { spec: 'X', neededQty: 0, signedQty: 100, lines: [{ id: '5', need: 100 }] },
+      { spec: 'Y', neededQty: 0, signedQty: 80, lines: [{ id: '6', need: 80 }] },
+    ]);
+  });
+
   it('không có đề xuất mở -> không làm gì', async () => {
     const { prisma, tx } = make([]);
     tx.purchaseProposal.findFirst.mockReset().mockResolvedValue(null);

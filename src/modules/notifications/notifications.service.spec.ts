@@ -829,6 +829,39 @@ describe('NotificationsService', () => {
         expect(realtime.publishNotificationCreated).not.toHaveBeenCalled();
       });
 
+      it('25/12/2026: loại có gom tin sáng Giám đốc thì sửa luôn mục đang chờ gom, không tăng số lần', async () => {
+        const updateMany = jest.fn().mockResolvedValue({ count: 1 });
+        (prisma as unknown as Record<string, unknown>).bossDigestItem = { updateMany };
+        prisma.notification.findFirst.mockResolvedValue({ id: 'n-drop' });
+        const drop = {
+          materialCode: 'VT5',
+          materialName: 'Vít',
+          unit: 'cái',
+          neededQty: 80,
+          signedQty: 100,
+          buyerIds: [],
+        };
+
+        await service.updateOpenContent(
+          'PURCHASE_DEMAND_DROPPED',
+          'PURCHASE_DEMAND_DROPPED:7:5',
+          drop,
+        );
+
+        expect(updateMany).toHaveBeenCalledWith({
+          where: {
+            type: 'PURCHASE_DEMAND_DROPPED',
+            dedupeKey: 'PURCHASE_DEMAND_DROPPED:7:5',
+            digestKey: null,
+          },
+          data: {
+            title: expect.stringContaining('80') as unknown,
+            message: expect.any(String) as unknown,
+            data: drop,
+          },
+        });
+      });
+
       it('không có tin mở thì trả false và không ghi gì', async () => {
         const ok = await service.updateOpenContent('FLOOR_BATCH_STALE', 'khong-co', params);
         expect(ok).toBe(false);

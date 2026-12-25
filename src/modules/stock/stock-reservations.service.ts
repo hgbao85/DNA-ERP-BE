@@ -249,7 +249,8 @@ export class StockReservationsService {
    * `ownConsumedQty`: phần ĐÃ TIÊU (xưởng đã xuất cho PI) của mọi dòng trên, mọi kho - "đã có" khi trừ nhu cầu (nhu cầu là
    * tổng cả PI). `sourceConsumedQty`: phần đã tiêu của dòng nguồn Ở KHO ĐANG TÍNH - sàn khi giữ chỗ lại dòng đó. consumedQty
    * chỉ ghi được khi lúc xuất có giữ chỗ để rút (drainPoolBestEffort) - xuất không qua giữ chỗ thì không đếm được, lệch về
-   * phía mua thêm như trước, không mua thiếu.
+   * phía mua thêm như trước, không mua thiếu. Dòng đã nhả lúc lệnh Kết thúc (RELEASED) không còn giữ gì nhưng phần đã tiêu vẫn đếm
+   * (25/12/2026): bỏ qua thì lệnh Bắt đầu lại, hoặc huỷ SKU sau khi SKU khác Kết thúc, mua lại phần đã xuất.
    *
    * Caller PHẢI khoá stock_quant FOR UPDATE TRƯỚC khi gọi (cùng thứ tự khoá với luồng xuất vật tư: stock_quant rồi mới tới
    * dòng giữ chỗ) - hàm này khoá FOR UPDATE các dòng giữ chỗ nó đọc rồi mới co, để không đè lên consumedQty vừa tăng.
@@ -274,14 +275,14 @@ export class StockReservationsService {
         warehouseId: bigint;
         quantity: Prisma.Decimal;
         consumedQty: Prisma.Decimal;
+        status: string;
       }[]
     >`
-      SELECT "id", "refType"::text AS "refType", "refId", "warehouseId", "quantity", "consumedQty"
+      SELECT "id", "refType"::text AS "refType", "refId", "warehouseId", "quantity", "consumedQty", "status"::text AS "status"
       FROM "stock_reservations"
       WHERE "productionInvoiceId" = ${input.productionInvoiceId}
         AND "materialId" = ${input.materialId}
         AND "spec" = ${spec}
-        AND "status" = 'ACTIVE'
         AND (("refType"::text = ${input.refType} AND "refId" = ${input.refId})
              OR "refType"::text = ${StockReservationRefType.PRODUCTION_INVOICE})
       ORDER BY "id"
@@ -304,6 +305,7 @@ export class StockReservationsService {
       const isSource = r.refType === input.refType && r.refId === input.refId;
       const atHere = r.warehouseId === input.warehouseId;
       if (isSource && atHere) sourceConsumedQty += consumed;
+      if (r.status === ReservationStatus.RELEASED) continue;
       if (!atHere && isInTransit(r.warehouseId)) {
         inTransitQty += Math.max(0, r.quantity.toNumber() - consumed);
         continue;

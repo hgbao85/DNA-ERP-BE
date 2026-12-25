@@ -53,6 +53,7 @@ describe('PurchaseProposalsService', () => {
     cuttingProposalLine: { findFirst: jest.Mock };
     productionInvoice: { findMany: jest.Mock };
     productionInvoiceItem: { findMany: jest.Mock };
+    notification: { findMany: jest.Mock };
     $queryRaw: jest.Mock;
     $executeRaw: jest.Mock;
     $transaction: jest.Mock;
@@ -222,6 +223,7 @@ describe('PurchaseProposalsService', () => {
       // Mã lệnh hiển thị (loadLenhDisplayCodes của người A) - mặc định chưa PI nào có số LSX.
       productionInvoice: { findMany: jest.fn().mockResolvedValue([]) },
       productionInvoiceItem: { findMany: jest.fn().mockResolvedValue([]) },
+      notification: { findMany: jest.fn().mockResolvedValue([]) },
       // receiveItem() khoá dòng item rồi đọc lại receivedQty MỚI NHẤT bên trong transaction (C3,
       // xem receiveItem() và ghi chú D.c3-receive-race-not-atomic) - mặc định "chưa nhận gì" (0),
       // test nào cần giá trị khác (đã nhận 1 phần/đủ) tự override bằng mockResolvedValueOnce.
@@ -1024,6 +1026,29 @@ describe('PurchaseProposalsService', () => {
 
       const calls = prisma.purchaseProposalItem.updateMany.mock.calls as [{ data: unknown }][];
       expect(calls.map((c) => c[0].data)).toEqual([{ orderQty: null }, { orderQty: null }]);
+    });
+
+    // Lưu số mua 0 rồi ký thì dòng "Đang mua" 0 kẹt lại: kho không nhận được, Đóng phần thiếu cũng từ chối.
+    it.each([0, null])(
+      'dòng không còn cần mua: số mua %s bị từ chối, chỉ người mua gỡ dòng khỏi đơn (25/12/2026)',
+      async (orderQty) => {
+        setItem({ buyQty: decimal(0), orderQty: decimal(12), supplierOrderId: 90n });
+
+        await expect(
+          service.updateOrderQty('300', '400', { orderQty }, 'buyer-1', ['PURCHASER']),
+        ).rejects.toThrow(/không còn cần mua.*gỡ/);
+        expect(prisma.purchaseProposalItem.updateMany).not.toHaveBeenCalled();
+      },
+    );
+
+    it('dòng không còn cần mua và không nằm trong đơn nào: không bảo bấm nút X (dòng đó không có nút X)', async () => {
+      setItem({ buyQty: decimal(0), orderQty: decimal(12), supplierOrderId: null });
+
+      const saving = service.updateOrderQty('300', '400', { orderQty: 0 }, 'buyer-1', [
+        'PURCHASER',
+      ]);
+      await expect(saving).rejects.toThrow(/không còn cần mua.*không cần lập đơn/);
+      await expect(saving).rejects.not.toThrow(/nút X/);
     });
 
     it('khoá (409) khi dòng đã qua "Sếp đã duyệt" (đã có phiếu ký)', async () => {
@@ -2457,9 +2482,19 @@ describe('PurchaseProposalsService', () => {
       );
     });
 
+    const openDropNotices = (...keys: string[]) =>
+      prisma.notification.findMany.mockResolvedValue(
+        keys.map((k) => ({
+          dedupeKey: `PURCHASE_DEMAND_DROPPED:${k}`,
+          data: { neededQty: 25, signedQty: 40 },
+        })),
+      );
+
     it('afterSupplierOrderRevised: đóng DEMAND_DROPPED của từng (lệnh, vật tư) dòng bị đưa về chờ duyệt', async () => {
       prisma.purchaseProposalItem.count.mockResolvedValue(1);
       prisma.purchaseProposal.findUnique.mockResolvedValue(null);
+      prisma.purchaseProposalItem.findMany.mockResolvedValue([]);
+      openDropNotices('50:30', '51:31');
 
       await service.afterSupplierOrderRevised([300n], 'user-1', [
         { productionInvoiceId: 50n, materialId: 30n },
@@ -2470,6 +2505,32 @@ describe('PurchaseProposalsService', () => {
       expect(notificationsService.resolveByDedupeKey.mock.calls).toEqual([
         ['PURCHASE_DEMAND_DROPPED', 'PURCHASE_DEMAND_DROPPED:50:30'],
         ['PURCHASE_DEMAND_DROPPED', 'PURCHASE_DEMAND_DROPPED:51:31'],
+      ]);
+    });
+
+    it('afterSupplierOrderRevised: dòng đã ký ở đơn khác vẫn nhiều hơn số cần thì giữ tin DEMAND_DROPPED', async () => {
+      prisma.purchaseProposalItem.count.mockResolvedValue(1);
+      prisma.purchaseProposal.findUnique.mockResolvedValue(null);
+      prisma.purchaseProposalItem.findMany.mockResolvedValue([
+        {
+          id: 400n,
+          materialId: 30n,
+          spec: null,
+          status: PurchaseProposalStatus.PURCHASING,
+          buyQty: decimal(40),
+          orderQty: null,
+          receivedQty: decimal(0),
+        },
+      ]);
+      openDropNotices('50:30', '50:31');
+
+      await service.afterSupplierOrderRevised([300n], 'user-1', [
+        { productionInvoiceId: 50n, materialId: 30n },
+        { productionInvoiceId: 50n, materialId: 31n },
+      ]);
+
+      expect(notificationsService.resolveByDedupeKey.mock.calls).toEqual([
+        ['PURCHASE_DEMAND_DROPPED', 'PURCHASE_DEMAND_DROPPED:50:31'],
       ]);
     });
 

@@ -81,6 +81,7 @@ describe('PurchaseReceiptsService.receive - rà soát 23/12', () => {
     loadReceiveLines: jest.Mock;
     applyItemReceipt: jest.Mock;
     afterItemReceipt: jest.Mock;
+    refreshDemandDrops: jest.Mock;
     resolveReceiptRejected: jest.Mock;
     recomputeProposalStatus: jest.Mock;
     notifyIfFullyPurchased: jest.Mock;
@@ -111,6 +112,7 @@ describe('PurchaseReceiptsService.receive - rà soát 23/12', () => {
         Promise.resolve({ id: input.line.item.id }),
       ),
       afterItemReceipt: jest.fn().mockResolvedValue(undefined),
+      refreshDemandDrops: jest.fn().mockResolvedValue(undefined),
       resolveReceiptRejected: jest.fn().mockResolvedValue(undefined),
       recomputeProposalStatus: jest.fn().mockResolvedValue(undefined),
       notifyIfFullyPurchased: jest.fn().mockResolvedValue(undefined),
@@ -134,6 +136,8 @@ describe('PurchaseReceiptsService.receive - rà soát 23/12', () => {
     prisma.purchaseProposalItem.findMany.mockResolvedValue(
       lines.map((l) => ({
         id: l.item.id,
+        buyQty: l.item.buyQty,
+        orderQty: l.item.orderQty,
         receivedQty: l.item.receivedQty,
         status: l.item.status,
       })),

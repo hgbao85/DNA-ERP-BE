@@ -76,10 +76,6 @@ export class PieceMaterialYieldPurchaseService {
 
   async computeAndUpsertProposals(
     productionInvoiceId: string,
-    /**
-     * lowerSignedOnDrop - huỷ lệnh theo SKU (23/11/2026): hạ buyQty dòng đã ký xuống nhu cầu mới, xem planSignedLowering.
-     * shortClosedMaterialIds - xem NonSteelRecomputeOptions.
-     */
     opts: NonSteelRecomputeOptions = {},
   ): Promise<PieceMaterialYieldPurchaseResultDto[]> {
     const piBigId = parseBigIntId(productionInvoiceId);
@@ -256,6 +252,7 @@ export class PieceMaterialYieldPurchaseService {
           appliedWastePct: wastePct,
           requiredQty: required,
         });
+        if (opts.lowerOnly) continue;
         await this.stockReservationsService.reserveOrAdjust(tx, {
           warehouseId,
           materialId,
@@ -268,6 +265,7 @@ export class PieceMaterialYieldPurchaseService {
 
       // Đề xuất "còn mở" (khác PURCHASED, không lọc NEW - 2026-08-25) đã tìm + khoá ở đầu transaction (`found`).
       if (!found) {
+        if (opts.lowerOnly) return;
         if (opts.shortClosedMaterialIds && computed.every((c) => c.buyQty === 0)) return;
         const firstMaterialIdStr = computed[0].materialIdStr;
         createdProposal = true;
@@ -310,7 +308,14 @@ export class PieceMaterialYieldPurchaseService {
               yields.find((y) => y.materialId === c.materialId)!.material.purchaseRoundUp,
             ),
           });
-          await applySignedLowering(tx, plan.signedLower);
+          await applySignedLowering(tx, plan.signedLower, {
+            lines: group,
+            computed: {
+              actualStock: c.actualStock,
+              appliedWastePct: c.appliedWastePct,
+              requiredQty: c.requiredQty,
+            },
+          });
           detachedOrderIds.push(...(await applyOtherUnsignedWrites(tx, plan.otherUpdates, group)));
           if (plan.update) {
             const updateItemId = plan.update.itemId;
@@ -395,7 +400,7 @@ export class PieceMaterialYieldPurchaseService {
       piBigId,
       recomputeEvents,
     );
-    if (createdProposal || !opts.shortClosedMaterialIds) {
+    if ((createdProposal || !opts.shortClosedMaterialIds) && !opts.lowerOnly) {
       await notifyPurchaseProposalCreated(this.prisma, this.notifications, proposal.id);
     }
 

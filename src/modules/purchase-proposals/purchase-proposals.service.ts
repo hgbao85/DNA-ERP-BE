@@ -38,6 +38,7 @@ import {
 import { parseBigIntId } from '../../common/utils/parse-bigint-id.util';
 import { paginate } from '../../common/utils/paginate.util';
 import { sortOrderBy } from '../../common/utils/sort-order-by.util';
+import { refreshDemandDropNotices } from '../../common/utils/purchase-recompute.util';
 import { PRISMA_SERVICE, PrismaServiceType, PrismaTx } from '../../prisma/prisma.service';
 import { writeAuditLog } from '../../prisma/extensions/audit-log.extension';
 import { CloudinaryService } from '../uploads/cloudinary.service';
@@ -340,19 +341,7 @@ export class PurchaseProposalsService {
     /** Các dòng vừa về chờ duyệt (NEW): phiếu ký cũ không còn hiệu lực nên "nhu cầu giảm so với số đã ký" hết đúng (04/12/2026). */
     reopenedLines: { productionInvoiceId: bigint | null; materialId: bigint }[] = [],
   ): Promise<void> {
-    const materialsByPi = new Map<string, { pi: bigint; materialIds: bigint[] }>();
-    for (const line of reopenedLines) {
-      if (line.productionInvoiceId == null) continue;
-      const key = line.productionInvoiceId.toString();
-      const entry = materialsByPi.get(key) ?? { pi: line.productionInvoiceId, materialIds: [] };
-      entry.materialIds.push(line.materialId);
-      materialsByPi.set(key, entry);
-    }
-    for (const { pi, materialIds } of materialsByPi.values()) {
-      await resolvePurchaseMaterialNotices(this.notifications, pi, materialIds, [
-        'PURCHASE_DEMAND_DROPPED',
-      ]);
-    }
+    await this.refreshDemandDrops(reopenedLines);
     for (const proposalId of proposalIds) {
       try {
         const waiting = await this.prisma.purchaseProposalItem.count({
@@ -368,6 +357,49 @@ export class PurchaseProposalsService {
       } catch (error) {
         this.logger.error(
           `Không cập nhật được thông báo sau thay phiếu (đề xuất ${proposalId}): ${(error as Error).message}`,
+        );
+      }
+    }
+  }
+
+  /**
+   * Xét lại tin "nhu cầu giảm" của các dòng vừa vào / rời nhóm đã ký, theo từng lệnh (dòng mua chung của xưởng không thuộc lệnh nào).
+   * Xem refreshDemandDropNotices. Best-effort, gọi sau commit.
+   */
+  async refreshDemandDrops(
+    lines: readonly {
+      productionInvoiceId: bigint | null;
+      materialId: bigint;
+      sharedPool?: boolean;
+    }[],
+  ): Promise<void> {
+    const own = lines.filter((l) => !l.sharedPool);
+    for (const piId of new Set(own.map((l) => l.productionInvoiceId))) {
+      if (piId == null) continue;
+      await refreshDemandDropNotices(
+        this.prisma,
+        this.notifications,
+        piId,
+        own.filter((l) => l.productionInvoiceId === piId).map((l) => l.materialId),
+      );
+    }
+  }
+
+  /**
+   * Gỡ dòng / huỷ đơn vừa đóng dòng hết nhu cầu (25/12/2026): đề xuất không còn dòng chờ duyệt thì đóng "n vật tư cần mua"; đủ hàng cả
+   * đề xuất thì báo như khi nhận hàng. Best-effort, gọi sau commit.
+   */
+  async afterUnneededLinesClosed(proposalIds: bigint[], actorUserId: string): Promise<void> {
+    for (const proposalId of proposalIds) {
+      try {
+        const pending = await this.prisma.purchaseProposalItem.count({
+          where: { proposalId, status: { in: PENDING_APPROVAL_STATUSES } },
+        });
+        if (pending === 0) await this.resolvePurchaseProposalCreated(proposalId);
+        await this.notifyIfFullyPurchased(proposalId, actorUserId);
+      } catch (error) {
+        this.logger.error(
+          `Không cập nhật được thông báo sau khi đóng dòng hết nhu cầu (đề xuất ${proposalId}): ${(error as Error).message}`,
         );
       }
     }
@@ -642,13 +674,20 @@ export class PurchaseProposalsService {
       },
     });
 
-    // Dòng đã ký sang PURCHASING = số mua đã chốt -> "số mua bị đặt lại" của các dòng này hết việc. KHÔNG đóng
-    // PURCHASE_DEMAND_DROPPED (phiếu mới ký mà nhu cầu vẫn thấp hơn thì người mua vẫn phải xử lý).
+    // Dòng đã ký sang PURCHASING = số mua đã chốt -> "số mua bị đặt lại" của các dòng này hết việc.
+    // PURCHASE_DEMAND_DROPPED thì tính lại theo dòng vừa ký: phiếu mới mà vẫn thừa so với nhu cầu thì người mua vẫn phải xử lý.
     await resolvePurchaseMaterialNotices(
       this.notifications,
       proposal.productionInvoiceId,
       myPendingItems.map((i) => i.materialId),
       ['PURCHASE_ORDER_QTY_RESET'],
+    );
+    await this.refreshDemandDrops(
+      myPendingItems.map(({ materialId, sharedPool }) => ({
+        productionInvoiceId: proposal.productionInvoiceId,
+        materialId,
+        sharedPool,
+      })),
     );
 
     // Còn vật tư khác (người mua khác phụ trách) của CÙNG đề xuất chưa duyệt thì KHÔNG đóng
@@ -815,6 +854,15 @@ export class PurchaseProposalsService {
 
     const buyQty = item.buyQty.toNumber();
     const requested = dto.orderQty ?? null;
+    if (buyQty === 0 && (requested ?? 0) === 0) {
+      throw new BadRequestException(
+        `Vật tư ${item.material.code} không còn cần mua - ${
+          item.supplierOrderId === null
+            ? 'không cần lập đơn'
+            : 'bấm nút X ở đầu dòng để gỡ khỏi đơn'
+        }, không nhập số mua 0`,
+      );
+    }
     if (requested !== null && requested < buyQty) {
       throw new BadRequestException(
         `Số mua (${requested}) không được nhỏ hơn số cần mua (${buyQty}) - muốn mua ít hơn thì sửa nhu cầu (định mức hoặc số lượng lệnh)`,

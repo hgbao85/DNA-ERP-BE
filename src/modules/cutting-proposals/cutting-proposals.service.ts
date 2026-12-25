@@ -47,7 +47,10 @@ import { NotificationsService } from '../notifications/notifications.service';
 import { RealtimeService } from '../../realtime/realtime.service';
 import { RealtimeEntity, RealtimeEntityAction } from '../../realtime/realtime.contract';
 import { NotificationType } from '../notifications/notification-types';
-import { notifyPurchaseProposalCreated } from '../purchase-proposals/purchase-proposal-notify.util';
+import {
+  DemandDropLine,
+  notifyPurchaseProposalCreated,
+} from '../purchase-proposals/purchase-proposal-notify.util';
 import { effectiveOrderQty } from '../purchase-proposals/purchase-order-qty.util';
 import {
   PurchaseRecomputeEvent,
@@ -519,6 +522,7 @@ type SteelNetInfo = SteelNetRequirement & {
   /** Σ đã nhận của các dòng đã ký (PURCHASING) và Σ số thực mua của chúng - để báo "nhu cầu giảm" đúng nghĩa cũ. */
   receivedOfSigned: number;
   signedEffective: number;
+  signedLines: DemandDropLine[];
 };
 
 /** Xưởng ghi trong solverOptions của lượt tính trước-PI (null = lượt cũ không ghi xưởng / không đọc được). */
@@ -4545,10 +4549,22 @@ export class CuttingProposalsService implements OnApplicationBootstrap {
                   neededQty: n.needFromOrders + n.receivedOfSigned,
                   signedQty: n.signedEffective,
                 },
+                signedLines: n.signedLines,
               });
             } else {
-              // Không còn "nhu cầu giảm" -> sự kiện rỗng để đóng thông báo cũ (04/12/2026).
-              recomputeEvents.push({ materialId });
+              // Không còn "nhu cầu giảm" -> đóng thông báo cũ (04/12/2026), trừ khi hàng đã ký vẫn đang về thừa (25/12/2026).
+              recomputeEvents.push({
+                materialId,
+                overSigned:
+                  n.onOrder > n.needFromOrders
+                    ? {
+                        neededQty: n.needFromOrders + n.receivedOfSigned,
+                        signedQty: n.signedEffective,
+                        idle: n.needFromOrders === 0,
+                      }
+                    : null,
+                signedLines: n.signedLines,
+              });
             }
             if (n.overIssued > 0) {
               overIssuedEvents.push({
@@ -4605,13 +4621,24 @@ export class CuttingProposalsService implements OnApplicationBootstrap {
               );
               const plannedLine = unsignedLines[0];
               // Có nhiều dòng chưa ký cùng vật tư (vd dòng đang báo giá + dòng NEW tách thêm): ghi phần kế hoạch vào dòng đầu,
-              // trừ số thực mua của các dòng chưa ký còn lại để tổng không bị đếm đúp. Các dòng còn lại giữ nguyên.
-              const otherUnsignedQty = unsignedLines
-                .slice(1)
-                .reduce(
-                  (sum, x) => sum + effectiveOrderQty(x.buyQty.toNumber(), x.orderQty?.toNumber()),
-                  0,
+              // trừ số thực mua của các dòng chưa ký còn lại để tổng không bị đếm đúp. Các dòng còn lại giữ nguyên, trừ dòng cần 0
+              // (đã ký bị hạ rồi Thay phiếu) còn số đã đặt: ghi phần nó gánh vào số cần, vì để 0 thì người mua gỡ là dòng đóng luôn
+              // (SupplierOrdersService.closeUnneededTx) và lệnh thiếu sắt (25/12/2026).
+              let linePlanned = planned;
+              for (const x of unsignedLines.slice(1)) {
+                const buyQty = x.buyQty.toNumber();
+                const carried = Math.min(
+                  linePlanned,
+                  effectiveOrderQty(buyQty, x.orderQty?.toNumber()),
                 );
+                linePlanned -= carried;
+                if (buyQty === 0 && carried > 0) {
+                  await tx.purchaseProposalItem.update({
+                    where: { id: x.id },
+                    data: { buyQty: carried, stockLengthMm: it.stockLengthMm },
+                  });
+                }
+              }
               const anyLine = ownItems.find((x) => x.materialId === it.materialId);
 
               // L3 (2026-08-26): stockLengthMm PHẢI đi kèm mọi đường ghi - thiếu thì dòng sắt của
@@ -4619,7 +4646,6 @@ export class CuttingProposalsService implements OnApplicationBootstrap {
               // thẳng it.stockLengthMm vì approve() đã chặn từ trước (findConflictingStockLengthReason,
               // L7) mọi ca 2 SKU cùng loại sắt chốt 2 cỡ cây khác nhau.
               if (plannedLine) {
-                const linePlanned = Math.max(0, planned - otherUnsignedQty);
                 // Nhu cầu giảm mà người mua đã tăng số mua: bỏ orderQty, báo nhập lại (nghiệp vụ 07/11).
                 const write = planUnsignedWrite(toRecomputeItem(plannedLine), linePlanned);
                 if (write.orderQtyReset) {
@@ -5617,7 +5643,8 @@ export class CuttingProposalsService implements OnApplicationBootstrap {
           // Lỗi C: dòng mua gộp tồn chung (chốt) cùng vật tư sắt phi không phải hàng đang về của lệnh.
           sharedPool: false,
         },
-        select: { buyQty: true, orderQty: true, receivedQty: true },
+        select: { id: true, buyQty: true, orderQty: true, receivedQty: true },
+        orderBy: { id: 'asc' },
       }),
       // Sắt tổ cắt trả về kho (thủ kho đã xác nhận): không còn là "đã xuất" - hàng đã vào tồn tự do qua sổ kho.
       tx.steelReturn.findMany({
@@ -5718,6 +5745,7 @@ export class CuttingProposalsService implements OnApplicationBootstrap {
       inTransit,
       receivedOfSigned,
       signedEffective,
+      signedLines: purchaseItems.map((p) => ({ id: p.id.toString(), need: p.buyQty.toNumber() })),
     };
   }
 

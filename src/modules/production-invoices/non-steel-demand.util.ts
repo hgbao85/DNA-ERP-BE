@@ -112,6 +112,16 @@ export interface NonSteelRecomputeOptions {
    * xuất rỗng khi đã đủ hàng; đề xuất đang mở thì không báo lại "Đề xuất mua mới" (chỉ báo khi phải mở đề xuất mới).
    */
   shortClosedMaterialIds?: readonly bigint[];
+  /**
+   * "Thay phiếu" (25/12/2026): các dòng đã ký của đơn đang sửa, sắp về chờ duyệt. Số cần tính lại cả tăng lẫn giảm như dòng chưa ký, số
+   * đã ký giữ ở orderQty; dòng đã ký ở đơn khác để nguyên.
+   */
+  reopenItemIds?: readonly bigint[];
+  /**
+   * Huỷ SKU khi mọi SKU còn lại đã Kết thúc (25/12/2026): chỉ hạ dòng mua về nhu cầu của các SKU còn lại. Không tạo / tăng dòng và
+   * không giữ chỗ: lệnh đã xong, không còn lần Kết thúc nào để nhả. Tồn chung của xưởng do lượt huỷ tính riêng.
+   */
+  lowerOnly?: boolean;
 }
 
 /** Vật tư có thuộc lượt tính lại này không (lượt thường: mọi vật tư). */
@@ -691,7 +701,6 @@ export async function loadPreviewCells(
       where: {
         productionInvoiceId: args.productionInvoiceId,
         materialId: { in: materialIds },
-        status: ReservationStatus.ACTIVE,
         OR: [
           { refType: args.refType, refId },
           { refType: StockReservationRefType.PRODUCTION_INVOICE },
@@ -707,6 +716,7 @@ export async function loadPreviewCells(
         quantity: true,
         consumedQty: true,
         stockLengthMm: true,
+        status: true,
       },
       orderBy: { id: 'asc' },
     }),
@@ -736,6 +746,7 @@ export async function loadPreviewCells(
       const consumed = r.consumedQty.toNumber();
       const quantity = r.quantity.toNumber();
       ownConsumedQty += consumed;
+      if (r.status === ReservationStatus.RELEASED) continue;
       const atHere = r.warehouseId === cell.warehouseId;
       if (!atHere && isInTransitWarehouse(here, whById.get(r.warehouseId.toString()))) {
         inTransitQty += Math.max(0, quantity - consumed);

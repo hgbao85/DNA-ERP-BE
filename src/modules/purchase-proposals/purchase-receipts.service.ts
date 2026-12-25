@@ -135,14 +135,14 @@ export class PurchaseReceiptsService {
     const existing = await this.findByKey(idempotencyKey, userId, expected);
     if (existing) return existing;
 
-    const lines = await this.loadGroup(dto.itemIds, warehouseScope, true).catch(async (error) => {
+    const loaded = await this.loadGroup(dto.itemIds, warehouseScope, true).catch(async (error) => {
       // Bản thắng vừa commit giữa lúc đọc nhanh và lúc đọc dòng (dòng không còn chờ nhận) -> trả phiếu của bản thắng.
       const won = await this.findByKey(idempotencyKey, userId, expected);
       if (won) return won;
       throw error;
     });
-    if (!Array.isArray(lines)) return lines;
-    const first = lines[0];
+    if (!Array.isArray(loaded)) return loaded;
+    const first = loaded[0];
     const total = round4(dto.unitRateQty * supplierUnitQty);
     // 22/12/2026: hàng đếm (cái, tấm, gói...) - số nhận phải nguyên. Không có quy đổi THẬT thì CHẶN (đặt TRƯỚC kiểm phiếu giao để
     // lỗi lẻ hiện trước); có quy đổi thật thì chỉ cảnh báo, không tự làm tròn (số nhận phải bằng phiếu giao).
@@ -199,7 +199,7 @@ export class PurchaseReceiptsService {
     const missing: string[] = [];
     if (supplierSlipUrls.length === 0) missing.push('phiếu giao hàng của NCC');
     if (receiptSlipUrls.length === 0) missing.push('phiếu nhập kho nhà máy đã ký');
-    const approvalFileUrls = this.approvalFilesOf(lines, cleanUrls(dto.approvalFileUrls));
+    const approvalFileUrls = this.approvalFilesOf(loaded, cleanUrls(dto.approvalFileUrls));
     if (approvalFileUrls.length === 0) missing.push('phiếu đề xuất Giám đốc ký');
     if (isSteelLine(first) && weighSlipUrls.length === 0) {
       missing.push('phiếu cân xe (bắt buộc với sắt)');
@@ -225,7 +225,7 @@ export class PurchaseReceiptsService {
             return null;
           }
           // Khoá mọi đề xuất liên quan theo thứ tự id cố định - 2 phiếu cùng chạm 2 lệnh không khoá chéo nhau.
-          const proposalIds = [...new Set(lines.map((l) => l.proposal.id))].sort((a, b) =>
+          const proposalIds = [...new Set(loaded.map((l) => l.proposal.id))].sort((a, b) =>
             a < b ? -1 : a > b ? 1 : 0,
           );
           for (const id of proposalIds) await lockBusinessKey(tx, `purchase-proposal-mutate:${id}`);
@@ -233,20 +233,22 @@ export class PurchaseReceiptsService {
           // đưa đơn về DRAFT, nên tới đây trạng thái đơn là số mới nhất.
           await this.assertOrderApprovedInTx(tx, first.item.supplierOrderId);
 
-          // Tự chia theo số đã nhận MỚI NHẤT (sau khoá), không theo số đọc trước transaction.
+          // Tự chia theo số đã nhận MỚI NHẤT (sau khoá), không theo số đọc trước transaction. Số cần cũng đọc lại (25/12/2026): lượt
+          // tính lại vừa xong có thể đã nâng, nhận theo số cũ là giữ thiếu cho lệnh.
           const fresh = await tx.purchaseProposalItem.findMany({
-            where: { id: { in: lines.map((l) => l.item.id) } },
-            select: { id: true, receivedQty: true, status: true },
+            where: { id: { in: loaded.map((l) => l.item.id) } },
+            select: { id: true, buyQty: true, orderQty: true, receivedQty: true, status: true },
           });
           const freshById = new Map(fresh.map((f) => [f.id.toString(), f]));
-          for (const l of lines) {
+          const lines = loaded.map((l) => {
             const f = freshById.get(l.item.id.toString());
             if (!f || f.status !== PurchaseProposalStatus.PURCHASING) {
               throw new ConflictException(
                 `Vật tư ${l.item.material.code} của lệnh ${l.lenhCode} không còn chờ nhận (vừa có thao tác khác) - tải lại màn hình`,
               );
             }
-          }
+            return { ...l, item: { ...l.item, buyQty: f.buyQty, orderQty: f.orderQty } };
+          });
           const autoAlloc = autoAllocate(
             lines.map((l) => ({
               ...allocationLineOf(l),
@@ -403,12 +405,20 @@ export class PurchaseReceiptsService {
     }
     const { receiptId, overQty, applied, auto, finalAllocation, adjusted, closeTail } = outcome;
 
+    // Dòng nhận đủ (hoặc vừa đóng vì chỉ còn phần lố) rời nhóm đã ký: xét lại tin "nhu cầu giảm" của cả phiếu.
+    await this.proposals.refreshDemandDrops(
+      loaded.map(({ proposal, item }) => ({
+        productionInvoiceId: proposal.productionInvoiceId,
+        materialId: item.materialId,
+        sharedPool: item.sharedPool,
+      })),
+    );
     for (const a of applied) {
       await this.proposals.afterItemReceipt(a.line, a.qty, a.saved, userId);
     }
-    if (closeTail) await this.afterTailClosed(lines, applied, userId);
+    if (closeTail) await this.afterTailClosed(loaded, applied, userId);
     // Rà soát 14/11 MH4: lần giao này nhận được -> "Kho từ chối nhận" của lần giao trước (cùng đề xuất) hết giá trị.
-    for (const proposalId of new Set(lines.map((l) => l.proposal.id))) {
+    for (const proposalId of new Set(loaded.map((l) => l.proposal.id))) {
       await this.proposals.resolveReceiptRejected(proposalId);
     }
     if (overQty > 0) {
@@ -425,7 +435,7 @@ export class PurchaseReceiptsService {
       status: PurchaseReceiptStatus.RECEIVED,
       receivedQty: total,
       overQty,
-      allocation: this.toPreview(lines, finalAllocation),
+      allocation: this.toPreview(loaded, finalAllocation),
       allocationAdjusted: adjusted,
       warnings,
     };

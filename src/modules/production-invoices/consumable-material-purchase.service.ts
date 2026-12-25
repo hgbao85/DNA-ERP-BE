@@ -117,10 +117,6 @@ export class ConsumableMaterialPurchaseService {
 
   async computeAndUpsertProposals(
     productionInvoiceId: string,
-    /**
-     * lowerSignedOnDrop - huỷ lệnh theo SKU (23/11/2026): hạ buyQty dòng đã ký xuống nhu cầu mới, xem planSignedLowering.
-     * shortClosedMaterialIds - xem NonSteelRecomputeOptions.
-     */
     opts: NonSteelRecomputeOptions = {},
   ): Promise<ConsumableMaterialPurchaseResultDto[]> {
     const piBigId = parseBigIntId(productionInvoiceId);
@@ -214,6 +210,8 @@ export class ConsumableMaterialPurchaseService {
         required: number;
         actualStock: number;
         buyQty: number;
+        /** `buyQty` trước khi làm tròn lên. */
+        shortQty: number;
         appliedWastePct: number;
         warehouseCode: string;
         receiveWarehouseCode: string | null;
@@ -297,7 +295,7 @@ export class ConsumableMaterialPurchaseService {
           // số lẻ). Tri-state: null/false đều giữ thập phân, chỉ true mới ceil - xem schema.prisma.
           // Công thức nằm ở nonSteelBuyQty (dùng chung với đường xem trước của màn duyệt lệnh).
           const wastePct = material.purchaseWastePercentage?.toNumber() ?? 0;
-          const { consumeQty, buyQty } = nonSteelBuyQty({
+          const { consumeQty, buyQty, shortQty } = nonSteelBuyQty({
             required,
             available,
             ownConsumedQty: own.ownConsumedQty,
@@ -314,6 +312,7 @@ export class ConsumableMaterialPurchaseService {
             required,
             actualStock,
             buyQty,
+            shortQty,
             appliedWastePct: wastePct,
             warehouseCode: realWarehouseByMaterial.get(materialIdStr)!.code,
             receiveWarehouseCode: receiveWarehouseByMaterial.get(materialIdStr) ?? null,
@@ -323,6 +322,7 @@ export class ConsumableMaterialPurchaseService {
           // getAvailableQty(), không đọc trùng actualStock nữa (xem doc comment enum refType).
           // consumeQty=0 là hợp lệ (đưa giữ chỗ cũ về 0 nếu demand giảm xuống 0 giữa 2 lần tính lại).
           // Số giữ chỗ gồm cả phần dòng này đã tiêu (sàn) - reserveOrAdjust không cho xuống dưới sàn.
+          if (opts.lowerOnly) continue;
           await this.stockReservationsService.reserveOrAdjust(tx, {
             warehouseId,
             materialId,
@@ -339,6 +339,7 @@ export class ConsumableMaterialPurchaseService {
       // sourceType chỉ còn ý nghĩa "nguồn đầu tiên tạo ra nó", không mô tả đủ nội dung nếu đề xuất đã được gộp thêm từ nguồn
       // khác; không lọc NEW (2026-08-25: rollup rời NEW sớm hơn hẳn khi state machine chuyển xuống cấp item).
       if (!proposal) {
+        if (opts.lowerOnly) return [];
         if (opts.shortClosedMaterialIds && computed.every((c) => c.buyQty === 0)) return [];
         createdProposal = true;
         proposal = await tx.purchaseProposal.create({
@@ -406,8 +407,16 @@ export class ConsumableMaterialPurchaseService {
           const plan = planPurchaseRecompute(group.map(toRecomputeItem), c.buyQty, {
             ...opts,
             countable: isCountableMaterial(materialById.get(c.materialIdStr)!, units),
+            shortQty: c.shortQty,
           });
-          await applySignedLowering(tx, plan.signedLower);
+          await applySignedLowering(tx, plan.signedLower, {
+            lines: group,
+            computed: {
+              actualStock: c.actualStock,
+              appliedWastePct: c.appliedWastePct,
+              requiredQty: c.required,
+            },
+          });
           detachedOrderIds.push(...(await applyOtherUnsignedWrites(tx, plan.otherUpdates, group)));
           if (plan.update) {
             const updateItemId = plan.update.itemId;
@@ -486,7 +495,7 @@ export class ConsumableMaterialPurchaseService {
       recomputeEvents,
     );
     const proposalId = results[0]?.purchaseProposalId;
-    if (proposalId && (createdProposal || !opts.shortClosedMaterialIds)) {
+    if (proposalId && (createdProposal || !opts.shortClosedMaterialIds) && !opts.lowerOnly) {
       await notifyPurchaseProposalCreated(this.prisma, this.notifications, BigInt(proposalId));
     }
 

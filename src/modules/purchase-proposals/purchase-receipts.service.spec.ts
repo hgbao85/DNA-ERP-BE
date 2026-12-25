@@ -89,6 +89,7 @@ describe('PurchaseReceiptsService', () => {
     loadReceiveLines: jest.Mock;
     applyItemReceipt: jest.Mock;
     afterItemReceipt: jest.Mock;
+    refreshDemandDrops: jest.Mock;
     resolveReceiptRejected: jest.Mock;
   };
   let notifications: { emit: jest.Mock };
@@ -127,6 +128,7 @@ describe('PurchaseReceiptsService', () => {
         Promise.resolve({ id: input.line.item.id }),
       ),
       afterItemReceipt: jest.fn().mockResolvedValue(undefined),
+      refreshDemandDrops: jest.fn().mockResolvedValue(undefined),
       resolveReceiptRejected: jest.fn().mockResolvedValue(undefined),
     };
     notifications = { emit: jest.fn().mockResolvedValue(undefined) };
@@ -142,12 +144,16 @@ describe('PurchaseReceiptsService', () => {
     proposals.applyItemReceipt.mock.calls as [unknown, { line: ReceiveLine; qty: number }][];
   const appliedQty = () => appliedCalls().map(([, a]) => [String(a.line.item.id), a.qty]);
 
-  const freshFrom = (lines: ReceiveLine[]) =>
+  /** Dòng đọc lại sau khoá: như lúc đọc trước, trừ phần `changed`. */
+  const freshFrom = (lines: ReceiveLine[], changed: (id: bigint) => object = () => ({})) =>
     prisma.purchaseProposalItem.findMany.mockResolvedValue(
       lines.map((l) => ({
         id: l.item.id,
+        buyQty: l.item.buyQty,
+        orderQty: l.item.orderQty,
         receivedQty: l.item.receivedQty,
         status: l.item.status,
+        ...changed(l.item.id),
       })),
     );
 
@@ -235,7 +241,24 @@ describe('PurchaseReceiptsService', () => {
         }) as unknown,
       });
       expect(proposals.afterItemReceipt).toHaveBeenCalledTimes(2);
+      // Tin "nhu cầu giảm" xét 1 lần cho cả phiếu, kể cả dòng được chia 0.
+      expect(proposals.refreshDemandDrops).toHaveBeenCalledTimes(1);
+      const [[touched]] = proposals.refreshDemandDrops.mock.calls as [[object[]]];
+      expect(touched).toHaveLength(3);
       expect(res.allocation.map((a) => a.qty)).toEqual([120, 30, 0]);
+    });
+
+    it('25/12/2026: số cần vừa được tính lại nâng trong lúc chờ khoá: nhận theo số mới', async () => {
+      const lines = [line({ itemId: 1n, buyQty: 0 })];
+      proposals.loadReceiveLines.mockResolvedValue(lines);
+      freshFrom(lines, () => ({ buyQty: dec(25), orderQty: dec(40) }));
+      await service.receive(
+        { ...base, itemIds: ['1'], unitRateQty: 40, deliveredQty: 40 },
+        'kho-1',
+        'key-1',
+        null,
+      );
+      expect(appliedCalls()[0][1].line.item.buyQty.toNumber()).toBe(25);
     });
 
     it('số thực nhận phải bằng số phiếu giao (không dung sai) - lệch thì 400, không ghi gì', async () => {
@@ -404,11 +427,7 @@ describe('PurchaseReceiptsService', () => {
       const lines = group();
       proposals.loadReceiveLines.mockResolvedValue(lines);
       // Lệnh 1 vừa được nhận 120 ở 1 phiếu khác chạy trước (giả lập dòng vẫn còn chờ nhận phần mua dư).
-      prisma.purchaseProposalItem.findMany.mockResolvedValue([
-        { id: 1n, receivedQty: dec(120), status: PurchaseProposalStatus.PURCHASING },
-        { id: 2n, receivedQty: dec(0), status: PurchaseProposalStatus.PURCHASING },
-        { id: 3n, receivedQty: dec(0), status: PurchaseProposalStatus.PURCHASING },
-      ]);
+      freshFrom(lines, (id) => (id === 1n ? { receivedQty: dec(120) } : {}));
 
       await service.receive(base, 'kho-1', 'key-1', null);
 
@@ -725,13 +744,7 @@ describe('PurchaseReceiptsService', () => {
     it('số còn lại tính theo số đã nhận MỚI NHẤT sau khoá: lệnh đã nhận 50 thì giao 260 đã là vượt 10', async () => {
       const lines = group();
       proposals.loadReceiveLines.mockResolvedValue(lines);
-      prisma.purchaseProposalItem.findMany.mockResolvedValue(
-        lines.map((l) => ({
-          id: l.item.id,
-          receivedQty: dec(l.item.id === 1n ? 50 : 0),
-          status: l.item.status,
-        })),
-      );
+      freshFrom(lines, (id) => ({ receivedQty: dec(id === 1n ? 50 : 0) }));
       const err = await service
         .receive({ ...over, unitRateQty: 260, deliveredQty: 260 }, 'kho-1', 'key-o', null)
         .catch((e: Error) => e);

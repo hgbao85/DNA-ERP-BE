@@ -405,15 +405,22 @@ export class NotificationsService {
     if (!existing) return false;
     const shown = await this.withLenhCode(type, params, client);
     const link = def.link ? def.link(params) : null;
+    const content = {
+      title: def.title(shown),
+      message: def.message(shown),
+      data: (params as Prisma.InputJsonValue) ?? Prisma.JsonNull,
+    };
     await client.notification.update({
       where: { id: existing.id },
-      data: {
-        title: def.title(shown),
-        message: def.message(shown),
-        link: (link ?? Prisma.JsonNull) as Prisma.InputJsonValue,
-        data: (params as Prisma.InputJsonValue) ?? Prisma.JsonNull,
-      },
+      data: { ...content, link: (link ?? Prisma.JsonNull) as Prisma.InputJsonValue },
     });
+    // Mục đang chờ gom tin sáng Giám đốc chép sẵn nội dung lúc emit: sửa theo, không thì sáng hôm sau đọc số cũ (25/12/2026).
+    if (def.bossDigest) {
+      await client.bossDigestItem.updateMany({
+        where: { type, dedupeKey, digestKey: null },
+        data: content,
+      });
+    }
     return true;
   }
 

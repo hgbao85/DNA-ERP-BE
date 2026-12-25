@@ -104,6 +104,8 @@ const groupQtyOf = (it: {
 /** Đơn gộp nhiều lệnh có thể chạm nhiều đề xuất - nới thời hạn transaction mặc định 5 s. */
 const APPROVE_TX_OPTIONS = { maxWait: 10_000, timeout: 30_000 };
 
+const NOTHING_TO_REVISE = 'Mọi vật tư trong đơn đã nhận hàng - không còn gì để thay phiếu';
+
 @Injectable()
 export class SupplierOrdersService {
   constructor(
@@ -194,6 +196,11 @@ export class SupplierOrdersService {
       if (it.supplierOrderId) {
         throw new ConflictException(`Vật tư ${it.material.code} đã nằm trong 1 đơn đặt hàng khác`);
       }
+      if (it.buyQty.isZero()) {
+        throw new ConflictException(
+          `Vật tư ${it.material.code} không còn cần mua (số cần mua là 0) - bỏ dòng này rồi tạo đơn lại`,
+        );
+      }
     }
     const proposalIds = [...new Set(items.map((it) => it.proposalId))].sort((a, b) =>
       a < b ? -1 : a > b ? 1 : 0,
@@ -215,12 +222,13 @@ export class SupplierOrdersService {
           id: { in: itemIds },
           supplierOrderId: null,
           status: { in: PENDING_APPROVAL_STATUSES },
+          buyQty: { gt: 0 },
         },
         data: { supplierOrderId: order.id },
       });
       if (count !== itemIds.length) {
         throw new ConflictException(
-          'Một số dòng vừa được thao tác khác xử lý (duyệt hoặc đưa vào đơn khác) - tải lại trang',
+          'Một số dòng vừa được thao tác khác xử lý (duyệt, đưa vào đơn khác hoặc hết nhu cầu) - tải lại trang',
         );
       }
       return order.id;
@@ -239,7 +247,7 @@ export class SupplierOrdersService {
 
   /**
    * Gỡ 1 dòng khỏi đơn CHƯA duyệt (bản v8 mục 7.5). Đơn rỗng thì tự huỷ - như Huỷ đơn: đơn chưa từng có phiếu ký
-   * thì số đơn được cấp lại cho đơn kế tiếp của cùng NCC (12/11/2026, xem allocateSeq).
+   * thì số đơn được cấp lại cho đơn kế tiếp của cùng NCC (12/11/2026, xem allocateSeq). Dòng hết nhu cầu: closeUnneededTx.
    */
   async removeItem(
     id: string,
@@ -264,7 +272,7 @@ export class SupplierOrdersService {
     // K4 (16/11): trước đây "đơn rỗng" tính từ danh sách đọc TRƯỚC transaction - 2 lần gỡ 2 dòng cuối chạy cùng lúc đều
     // thấy còn 2 dòng nên không lần nào huỷ đơn, để lại đơn nháp rỗng. Nay đếm lại sau khoá đơn (lockDraft FOR UPDATE
     // xếp hàng 2 lần gỡ), và chỉ gỡ khi dòng vẫn còn trong đơn.
-    const emptied = await this.prisma.$transaction(async (tx) => {
+    const closed = await this.prisma.$transaction(async (tx) => {
       await this.lockProposals(tx, [item.proposalId]);
       await this.lockDraft(tx, order.id);
       const { count } = await tx.purchaseProposalItem.updateMany({
@@ -274,6 +282,7 @@ export class SupplierOrdersService {
       if (count !== 1) {
         throw new ConflictException('Dòng này vừa được gỡ khỏi đơn ở nơi khác - tải lại trang');
       }
+      const closed = await this.closeUnneededTx(tx, [bigItemId]);
       const left = await tx.purchaseProposalItem.count({ where: { supplierOrderId: order.id } });
       if (left === 0) {
         await tx.supplierOrder.update({
@@ -285,22 +294,31 @@ export class SupplierOrdersService {
           },
         });
       }
-      return left === 0;
+      // Trong transaction như closeShortage: ghi nhật ký lỗi sau commit thì dòng đã đóng mà tin không đóng, bấm lại cũng không làm bù.
+      await this.audit(
+        AuditAction.UPDATE,
+        order,
+        null,
+        {
+          event: 'supplier-order-item-removed',
+          itemId,
+          materialCode: item.material.code,
+          cancelled: left === 0,
+          ...closed.audit,
+        },
+        tx,
+      );
+      return closed;
     }, PURCHASE_TX_OPTIONS);
-    await this.audit(AuditAction.UPDATE, order, null, {
-      event: 'supplier-order-item-removed',
-      itemId,
-      materialCode: item.material.code,
-      cancelled: emptied,
-    });
+    await this.afterUnneededClosed(closed, actorUserId);
     this.publish([item.proposalId], actorUserId);
     return this.findOne(id);
   }
 
   /**
-   * Huỷ đơn CHƯA duyệt: các dòng quay về chờ gom đơn. Đơn chưa từng có phiếu Giám đốc ký (revision = 0) thì số đơn
-   * được cấp lại cho đơn kế tiếp của cùng NCC (12/11/2026, nghiệp vụ - không nhảy cóc); đơn đã ký rồi "Thay phiếu"
-   * mới huỷ thì giữ số (số đó đã nằm trên phiếu Giám đốc ký). Xem allocateSeq.
+   * Huỷ đơn CHƯA duyệt: các dòng quay về chờ gom đơn, dòng hết nhu cầu thì đóng (closeUnneededTx). Đơn chưa từng có phiếu
+   * Giám đốc ký (revision = 0) thì số đơn được cấp lại cho đơn kế tiếp của cùng NCC (12/11/2026, nghiệp vụ - không nhảy
+   * cóc); đơn đã ký rồi "Thay phiếu" mới huỷ thì giữ số (số đó đã nằm trên phiếu Giám đốc ký). Xem allocateSeq.
    */
   async cancel(
     id: string,
@@ -316,7 +334,7 @@ export class SupplierOrdersService {
         'Đơn có vật tư đã nhận hàng một phần - không huỷ được cả đơn, chỉ gỡ được dòng chưa nhận',
       );
     }
-    await this.prisma.$transaction(async (tx) => {
+    const closed = await this.prisma.$transaction(async (tx) => {
       await this.lockProposals(
         tx,
         order.items.map((it) => it.proposalId),
@@ -334,13 +352,63 @@ export class SupplierOrdersService {
           cancelReason: reason,
         },
       });
+      const closed = await this.closeUnneededTx(
+        tx,
+        order.items.map((it) => it.id),
+      );
+      await this.audit(
+        AuditAction.UPDATE,
+        order,
+        null,
+        { event: 'supplier-order-cancelled', reason, ...closed.audit },
+        tx,
+      );
+      return closed;
     }, PURCHASE_TX_OPTIONS);
-    await this.audit(AuditAction.UPDATE, order, null, {
-      event: 'supplier-order-cancelled',
-      reason,
-    });
+    await this.afterUnneededClosed(closed, actorUserId);
     this.publish([...new Set(order.items.map((it) => it.proposalId))], actorUserId);
     return this.findOne(id);
+  }
+
+  /**
+   * Dòng hết nhu cầu (cần mua 0) vừa rời đơn thì đóng luôn như lượt tính lại đóng dòng "đủ tồn" (25/12/2026). Dòng đã ký bị hạ về 0
+   * (huỷ SKU, đủ tồn) giữ số đã ký ở orderQty; Thay phiếu rồi gỡ dòng / huỷ đơn mà để chờ mua thì người mua đặt lại đúng số cũ, thừa
+   * cả lô. Gọi SAU khi gỡ, trong cùng transaction và khoá đề xuất: đọc lại số cần mua vì lượt tính lại có thể vừa đổi.
+   */
+  private async closeUnneededTx(
+    tx: PrismaTx,
+    itemIds: bigint[],
+  ): Promise<{ proposalIds: bigint[]; audit: { closedItemIds?: string[] } }> {
+    const lines = await tx.purchaseProposalItem.findMany({
+      where: {
+        id: { in: itemIds },
+        supplierOrderId: null,
+        status: { in: PENDING_APPROVAL_STATUSES },
+      },
+      select: { id: true, proposalId: true, buyQty: true },
+      orderBy: { id: 'asc' },
+    });
+    const unneeded = lines.filter((it) => it.buyQty.isZero());
+    if (unneeded.length === 0) return { proposalIds: [], audit: {} };
+    const ids = unneeded.map((it) => it.id);
+    await tx.purchaseProposalItem.updateMany({
+      where: { id: { in: ids }, supplierOrderId: null, buyQty: 0 },
+      data: { status: PurchaseProposalStatus.PURCHASED, purchasedAt: new Date(), orderQty: null },
+    });
+    // Id tăng dần như lượt mua gộp tồn chung (không giữ khoá của đề xuất lệnh khác): ghi ngược thứ tự thì hai bên chờ nhau.
+    const proposalIds = [...new Set(unneeded.map((it) => it.proposalId))].sort((a, b) =>
+      a < b ? -1 : 1,
+    );
+    for (const pid of proposalIds) await recomputeProposalStatus(tx, pid);
+    return { proposalIds, audit: { closedItemIds: ids.map(String) } };
+  }
+
+  private async afterUnneededClosed(
+    { proposalIds }: { proposalIds: bigint[] },
+    actorUserId: string,
+  ): Promise<void> {
+    if (proposalIds.length === 0) return;
+    await this.purchaseProposalsService.afterUnneededLinesClosed(proposalIds, actorUserId);
   }
 
   /**
@@ -521,7 +589,7 @@ export class SupplierOrdersService {
   /**
    * Thay phiếu (22/12/2026): trả phần chênh làm tròn của lần duyệt trước về như cũ để lần duyệt sau không làm tròn chồng. Đọc
    * audit `supplier-order-rounded` gần nhất của đơn; dòng mở lại có orderQty hiện tại = `after` (so theo round4) thì trả về `before`
-   * (before = buyQty thì ghi null). orderQty người mua đã sửa tay (khác `after`) giữ nguyên. Chạy trong transaction của revise,
+   * (before không quá buyQty thì ghi null: số cần có thể vừa được nâng, 25/12/2026). orderQty người mua đã sửa tay (khác `after`) giữ nguyên. Chạy trong transaction của revise,
    * không lấy thêm khoá. Lưu ý: audit làm tròn nay ghi TRONG transaction của approve (vòng 2, 23/12/2026), nên revise luôn thấy audit
    * của lần duyệt đã commit.
    */
@@ -553,7 +621,7 @@ export class SupplierOrdersService {
       if (!row || current === undefined || round4(current) !== round4(a.after)) continue;
       await tx.purchaseProposalItem.updateMany({
         where: { id: row.id, orderQty: row.orderQty },
-        data: { orderQty: round4(a.before) === round4(row.buyQty.toNumber()) ? null : a.before },
+        data: { orderQty: round4(a.before) <= round4(row.buyQty.toNumber()) ? null : a.before },
       });
     }
   }
@@ -611,7 +679,8 @@ export class SupplierOrdersService {
   /**
    * "THAY PHIẾU" (bản v8 mục 7.2, 7.11): đơn đã có phiếu Giám đốc ký mà cần gỡ dòng hoặc sửa số mua.
    * Đơn về DRAFT, revision + 1; dòng CHƯA nhận gì quay về chờ duyệt (bỏ file duyệt cũ) để sửa/gỡ
-   * được; dòng đã nhận một phần giữ nguyên "Đang mua" (đã nhận thì không gỡ, 7.5). Người mua in
+   * được; dòng đã nhận một phần giữ nguyên "Đang mua" (đã nhận thì không gỡ, 7.5). 25/12/2026: số cần mua của các dòng đó được
+   * tính lại trước (trừ sắt cây - chỉ tính khi duyệt phương án cắt, và dòng mua chung của xưởng), số mua giữ như đã ký. Người mua in
    * phiếu mới cùng số đơn - phiếu ghi "THAY PHIẾU lần n" - xin ký lại rồi "Sếp đã duyệt" lần nữa.
    */
   async revise(
@@ -620,7 +689,7 @@ export class SupplierOrdersService {
     actorUserId: string,
     actorRoles: string[],
   ): Promise<SupplierOrderResponseDto> {
-    const order = await this.findOrThrow(id);
+    let order = await this.findOrThrow(id);
     this.assertOwner(order, actorUserId, actorRoles);
     if (order.status !== SupplierOrderStatus.APPROVED) {
       throw new ConflictException(
@@ -631,8 +700,24 @@ export class SupplierOrdersService {
       (it) => it.status === PurchaseProposalStatus.PURCHASING && it.receivedQty.isZero(),
     );
     if (reopen.length === 0) {
-      throw new ConflictException('Mọi vật tư trong đơn đã nhận hàng - không còn gì để thay phiếu');
+      throw new ConflictException(NOTHING_TO_REVISE);
     }
+    await this.productionInvoices?.recomputeBeforeRevise(
+      reopen.flatMap(
+        ({
+          id: itemId,
+          materialId,
+          stockLengthMm,
+          sharedPool,
+          proposal: { productionInvoiceId },
+        }) =>
+          stockLengthMm != null || sharedPool || productionInvoiceId == null
+            ? []
+            : [{ itemId, productionInvoiceId, materialId }],
+      ),
+    );
+    // Đọc lại số cần vừa hạ: undoRoundingTx so với nó để giữ đúng số đã ký.
+    order = await this.findOrThrow(id);
     const proposalIds = [...new Set(order.items.map((it) => it.proposalId))].sort((a, b) =>
       a < b ? -1 : a > b ? 1 : 0,
     );
@@ -666,6 +751,8 @@ export class SupplierOrdersService {
         },
         select: { id: true },
       });
+      // Kho nhận hết trong lúc tính lại ở trên: đưa đơn về nháp thì chỉ mất phiếu ký, Kho không nhận tiếp được phần còn lại.
+      if (stillOpen.length === 0) throw new ConflictException(NOTHING_TO_REVISE);
       await tx.purchaseProposalItem.updateMany({
         where: {
           id: { in: stillOpen.map((it) => it.id) },
@@ -835,6 +922,15 @@ export class SupplierOrdersService {
         tx,
       );
     }, PURCHASE_TX_OPTIONS);
+
+    // Tin "nhu cầu giảm" (25/12/2026): sắt cây và lệnh đã Kết thúc không được tính lại ở dưới nên phải xét riêng.
+    await this.purchaseProposalsService.refreshDemandDrops(
+      picked.map(({ materialId, sharedPool, proposal }) => ({
+        productionInvoiceId: proposal.productionInvoiceId,
+        materialId,
+        sharedPool,
+      })),
+    );
 
     // Trả kết quả sau khi tính lại xong để người mua không kịp đặt theo số cũ.
     await this.productionInvoices?.recomputeAfterShortClose(

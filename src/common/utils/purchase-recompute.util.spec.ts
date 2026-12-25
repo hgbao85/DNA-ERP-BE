@@ -1,4 +1,4 @@
-import { PurchaseProposalStatus as S } from '../../generated/prisma/client';
+import { Prisma, PurchaseProposalStatus as S } from '../../generated/prisma/client';
 import { NotificationsService } from '../../modules/notifications/notifications.service';
 import { PrismaServiceType } from '../../prisma/prisma.service';
 import {
@@ -7,6 +7,7 @@ import {
   eventFromPlan,
   planPurchaseRecompute,
   planSignedLowering,
+  refreshDemandDropNotices,
   toRecomputeItem,
 } from './purchase-recompute.util';
 
@@ -286,6 +287,81 @@ describe('planSignedLowering / lowerSignedOnDrop', () => {
     expect(planSignedLowering([item(1, S.PURCHASING, 100, null, 0)], 120)).toEqual([]);
   });
 
+  it('"Thay phiếu": chỉ hạ dòng của đơn đang sửa; tin tính mọi dòng còn đang ký, ghi xong mới trừ dòng về nháp', () => {
+    const rows = [item(1, S.PURCHASING, 60), item(2, S.PURCHASING, 40)];
+    const revise1 = { reopenItemIds: [1n] };
+    const plan = planPurchaseRecompute(rows, 70, revise1);
+    expect(plan.signedLower).toEqual([{ itemId: 1n, buyQty: 30, orderQty: 60, basis: 'part' }]);
+    expect(plan.demandDropped).toEqual({ neededQty: 70, signedQty: 100 });
+    // Dòng ở đơn khác (40) nhiều hơn nhu cầu 25: dòng 1 về 0.
+    const more = planPurchaseRecompute(rows, 25, revise1);
+    expect(more.signedLower).toEqual([{ itemId: 1n, buyQty: 0, orderQty: 60, basis: 'part' }]);
+    expect(more.demandDropped).toMatchObject({ neededQty: 25, signedQty: 100 });
+  });
+
+  it('"Thay phiếu": số cần tính lại cả khi tăng, tối đa bằng số đã ký; phần hơn thành dòng mới', () => {
+    const revise = { reopenItemIds: [1n] };
+    const du = [item(1, S.PURCHASING, 50, 100)];
+    const vua = planPurchaseRecompute(du, 90, revise);
+    expect(vua.signedLower).toEqual([{ itemId: 1n, buyQty: 90, orderQty: null, basis: 'all' }]);
+    expect(vua.create).toBeNull();
+    const vuot = planPurchaseRecompute(du, 130, revise);
+    expect(vuot.signedLower).toEqual([{ itemId: 1n, buyQty: 100, orderQty: null, basis: 'part' }]);
+    expect(vuot.create).toEqual({ buyQty: 30, toPurchased: false });
+    // Có dòng chưa ký: phần hơn dồn vào dòng đó, nhu cầu giảm thì dòng đó hạ trước.
+    const them = planPurchaseRecompute([...du, item(2, S.NEW, 10)], 130, revise);
+    expect([them.update?.buyQty, them.create]).toEqual([30, null]);
+    const giam = planPurchaseRecompute([item(1, S.PURCHASING, 50), item(2, S.NEW, 10)], 50, revise);
+    expect(giam.signedLower).toEqual([]);
+    expect(giam.update).toMatchObject({ itemId: 2n, buyQty: 0, toPurchased: true });
+  });
+
+  it('"Thay phiếu": trừ phần mua dư đang chờ về ở đơn khác và ghi phần đó là số cần của đơn kia; dòng vừa nhận hàng xen giữa thì để nguyên', () => {
+    const rows = [item(1, S.PURCHASING, 100), item(2, S.PURCHASING, 0, 60)];
+    expect(planPurchaseRecompute(rows, 100, { reopenItemIds: [1n] }).signedLower).toEqual([
+      { itemId: 2n, buyQty: 60, orderQty: null },
+      { itemId: 1n, buyQty: 40, orderQty: 100, basis: 'part' },
+    ]);
+    const nhan = [item(1, S.PURCHASING, 100, null, 30)];
+    const plan = planPurchaseRecompute(nhan, 20, { reopenItemIds: [1n] });
+    expect(plan.signedLower).toEqual([]);
+    expect(plan.demandDropped).toEqual({ neededQty: 50, signedQty: 100 });
+  });
+
+  it('"Thay phiếu" hàng đếm: phần hơn chỉ là lố < 0,001 thì không tách dòng mới (đặt ra là thừa 1 cái)', () => {
+    const plan = planPurchaseRecompute([item(1, S.PURCHASING, 1.8337, 2)], 2.0004, {
+      countable: true,
+      reopenItemIds: [1n],
+    });
+    expect(plan.create).toBeNull();
+    expect(plan.signedLower).toMatchObject([{ itemId: 1n, buyQty: 2 }]);
+  });
+
+  it('dòng cần 0 còn số mua đã ký (sau Thay phiếu): lượt tính sau đóng dòng thì bỏ số đó, không báo nhập lại', () => {
+    const plan = planPurchaseRecompute([item(1, S.NEW, 0, 100)], 0);
+    expect(plan.update).toMatchObject({ buyQty: 0, toPurchased: true, clearOrderQty: true });
+    expect(plan.orderQtyReset).toBeNull();
+  });
+
+  it('"Thay phiếu" vật tư mua nguyên cây: hạ về số nguyên (dòng sắp đặt lại), không về 89,4', () => {
+    const plan = planPurchaseRecompute([item(1, S.PURCHASING, 100)], 89.4, {
+      wholeUnits: true,
+      reopenItemIds: [1n],
+    });
+    expect(plan.signedLower).toEqual([{ itemId: 1n, buyQty: 90, orderQty: 100, basis: 'all' }]);
+  });
+
+  it('lowerOnly (mọi SKU còn lại đã Kết thúc): chỉ hạ, không tạo dòng, không tăng số', () => {
+    const lowerOnly = { lowerSignedOnDrop: true, lowerOnly: true };
+    expect(planPurchaseRecompute([], 40, lowerOnly).create).toBeNull();
+    expect(planPurchaseRecompute([item(1, S.PURCHASED, 10)], 40, lowerOnly).create).toBeNull();
+    const signed = planPurchaseRecompute([item(1, S.PURCHASING, 100)], 130, lowerOnly);
+    expect(signed.create).toBeNull();
+    expect(signed.signedLower).toEqual([]);
+    expect(planPurchaseRecompute([item(1, S.NEW, 5)], 40, lowerOnly).update?.buyQty ?? 5).toBe(5);
+    expect(planPurchaseRecompute([item(1, S.NEW, 80)], 50, lowerOnly).update?.buyQty).toBe(50);
+  });
+
   it('đã nhận đủ thì không hạ được (về tồn chung ngay lúc nhận)', () => {
     expect(planSignedLowering([item(1, S.PURCHASING, 100, null, 100)], 0)).toEqual([]);
   });
@@ -296,6 +372,7 @@ describe('emitPurchaseRecomputeNotifications - đóng "nhu cầu giảm" cũ', (
     const notifications = {
       emit: jest.fn().mockResolvedValue(undefined),
       resolveByDedupeKey: jest.fn().mockResolvedValue(undefined),
+      updateOpenContent: jest.fn().mockResolvedValue(true),
     };
     const prisma = {
       productionInvoice: { findUnique: jest.fn().mockResolvedValue({ code: 'PI-1' }) },
@@ -338,7 +415,7 @@ describe('emitPurchaseRecomputeNotifications - đóng "nhu cầu giảm" cũ', (
         ],
         recipients: { some: { resolvedAt: null } },
       },
-      select: { dedupeKey: true },
+      select: { dedupeKey: true, data: true },
     });
     // Vật tư 6 không có thông báo mở -> không gọi đóng.
     expect(m.notifications.resolveByDedupeKey).toHaveBeenCalledTimes(1);
@@ -346,6 +423,269 @@ describe('emitPurchaseRecomputeNotifications - đóng "nhu cầu giảm" cũ', (
       'PURCHASE_DEMAND_DROPPED',
       'PURCHASE_DEMAND_DROPPED:7:5',
     );
+  });
+
+  describe('dòng đã ký đã bị hạ số cần (huỷ SKU) mà NCC vẫn giao thừa', () => {
+    const mkOpen = (data: object) => {
+      const m = mk();
+      m.prisma.notification.findMany.mockResolvedValue([
+        { dedupeKey: 'PURCHASE_DEMAND_DROPPED:7:5', data },
+      ]);
+      return m;
+    };
+    const ev = (
+      line: PurchaseRecomputeItem,
+      need: number,
+      opts: Parameters<typeof planPurchaseRecompute>[2] & { spec?: string } = {},
+    ) => ({ ...eventFromPlan(5n, planPurchaseRecompute([line], need, opts)), spec: opts.spec });
+    const numbers = (p: Record<string, unknown>) => [p.materialName, p.neededQty, p.signedQty];
+    const sentNumbers = (m: ReturnType<typeof mk>) =>
+      (m.notifications.emit.mock.calls as [string, { params: Record<string, unknown> }][]).map(
+        ([, { params }]) => numbers(params),
+      );
+    /** Tin đang mở được sửa số, không bật lại "chưa đọc". */
+    const fixedNumbers = (m: ReturnType<typeof mk>) => {
+      expect(m.notifications.emit).not.toHaveBeenCalled();
+      return (
+        m.notifications.updateOpenContent.mock.calls as [string, string, Record<string, unknown>][]
+      ).map(([, , params]) => numbers(params));
+    };
+
+    it('nhu cầu không đổi: giữ tin, không gửi lại; nhu cầu tăng quá số ghi trong tin: đóng', async () => {
+      const m = mkOpen({ neededQty: 300, signedQty: 450 });
+      await run(m, [ev(item(1, S.PURCHASING, 300, 450), 300)]);
+      expect(m.notifications.resolveByDedupeKey).not.toHaveBeenCalled();
+      expect(m.notifications.emit).not.toHaveBeenCalled();
+      await run(m, [ev(item(1, S.PURCHASING, 300, 450), 406)]);
+      expect(m.notifications.resolveByDedupeKey).toHaveBeenCalledTimes(1);
+    });
+
+    it('nhận một phần, quá số còn cần, NCC còn giao tiếp: vẫn giữ tin', async () => {
+      const m = mkOpen({ neededQty: 5, signedQty: 10 });
+      await run(m, [ev(item(1, S.PURCHASING, 5, 10, 6), 0)]);
+      expect(m.notifications.resolveByDedupeKey).not.toHaveBeenCalled();
+      expect(m.notifications.emit).not.toHaveBeenCalled();
+    });
+
+    it('nệm nhiều quy cách: so theo từng quy cách; quy cách cần lại đủ thì rút khỏi tin', async () => {
+      const a = (need: number) => ev(item(1, S.PURCHASING, 5, 10), need, { spec: 'A' });
+      const b = ev(item(2, S.PURCHASING, 8, 10), 8, { spec: 'B' });
+      // Chỉ A giảm; B mua tròn lên, chưa bao giờ giảm.
+      const dropA = { spec: 'A', neededQty: 5, signedQty: 10 };
+      const dropB = { spec: 'B', neededQty: 8, signedQty: 10 };
+      const chiA = mkOpen({ neededQty: 5, signedQty: 10, drops: [dropA] });
+      await run(chiA, [a(5), b]);
+      expect(chiA.notifications.resolveByDedupeKey).not.toHaveBeenCalled();
+      expect(chiA.notifications.emit).not.toHaveBeenCalled();
+      // Cả 2 cùng giảm, rồi A cần lại đủ 10.
+      const caHai = mkOpen({ neededQty: 13, signedQty: 20, drops: [dropA, dropB] });
+      await run(caHai, [a(10), b]);
+      expect(caHai.notifications.resolveByDedupeKey).not.toHaveBeenCalled();
+      expect(fixedNumbers(caHai)).toEqual([['Nệm (quy cách B)', 8, 10]]);
+      // Số cần chuyển từ quy cách này sang quy cách kia, tổng không đổi: vẫn phải ghi lại.
+      const doi = mkOpen({ neededQty: 13, signedQty: 20, drops: [dropA, dropB] });
+      await run(doi, [
+        ev(item(1, S.PURCHASING, 10), 8, { spec: 'A' }),
+        ev(item(2, S.PURCHASING, 10), 5, { spec: 'B' }),
+      ]);
+      expect(sentNumbers(doi)).toEqual([
+        ['Nệm (quy cách A: cần 8, đã ký 10; quy cách B: cần 5, đã ký 10)', 13, 20],
+      ]);
+    });
+
+    it('mua nguyên cây: số trong tin làm tròn lên, lượt sau không đổi thì không ghi lại số lẻ', async () => {
+      const m = mkOpen({ neededQty: 90, signedQty: 100 });
+      await run(m, [ev(item(1, S.PURCHASING, 89.4, 100), 89.4, { wholeUnits: true })]);
+      expect(fixedNumbers(m)).toEqual([]);
+      expect(m.notifications.resolveByDedupeKey).not.toHaveBeenCalled();
+    });
+
+    it('giao vật tư cho người mua khác: số không đổi vẫn gửi để người mới nhận tin', async () => {
+      const m = mkOpen({ neededQty: 5, signedQty: 10, buyerIds: ['cu'] });
+      m.prisma.material.findUnique.mockResolvedValue({ name: 'Nệm', buyerId: 'moi' });
+      await run(m, [ev(item(1, S.PURCHASING, 5, 10), 5)]);
+      expect(sentNumbers(m)).toEqual([['Nệm', 5, 10]]);
+    });
+
+    it('nhu cầu nhích lên mà NCC vẫn giao thừa: sửa số, giữ tin; về lại số cần lúc ký thì đóng', async () => {
+      const notice = { neededQty: 60, signedQty: 100 };
+      const open = () =>
+        mkOpen({ ...notice, drops: [{ ...notice, lines: [{ id: '1', need: 90 }] }] });
+      const line = item(1, S.PURCHASING, 60, 100);
+      const nhich = open();
+      await run(nhich, [ev(line, 61)]);
+      expect(nhich.notifications.resolveByDedupeKey).not.toHaveBeenCalled();
+      expect(fixedNumbers(nhich)).toEqual([['Nệm', 61, 100]]);
+      // Lúc ký cần 90, mua tròn 100: cần lại 90 thì phần dư 10 là do người mua, không phải nhu cầu giảm.
+      const du = open();
+      await run(du, [ev(line, 90)]);
+      expect(du.notifications.resolveByDedupeKey).toHaveBeenCalledTimes(1);
+    });
+
+    it('huỷ SKU hạ số cần của dòng đã ký rồi nhu cầu giảm tiếp: tin vẫn nhớ số cần lúc ký', async () => {
+      const notice = { neededQty: 60, signedQty: 100 };
+      const m = mkOpen({ ...notice, drops: [{ ...notice, lines: [{ id: '1', need: 90 }] }] });
+      await run(m, [ev(item(1, S.PURCHASING, 60, 100), 40)]);
+      const [[, sent]] = m.notifications.emit.mock.calls as [
+        string,
+        { params: { drops: object[] } },
+      ][];
+      expect(sent.params.drops).toEqual([
+        { spec: undefined, neededQty: 40, signedQty: 100, lines: [{ id: '1', need: 90 }] },
+      ]);
+    });
+
+    it('1 đơn nhận đủ rời nhóm đã ký, phần thừa không tăng: chỉ sửa số, không bật lại chưa đọc', async () => {
+      const m = mkOpen({ neededQty: 150, signedQty: 200 });
+      await run(m, [ev(item(2, S.PURCHASING, 100), 50)]);
+      expect(fixedNumbers(m)).toEqual([['Nệm', 50, 100]]);
+    });
+
+    it('nhu cầu giảm thêm: gửi lại để người mua thấy', async () => {
+      const m = mkOpen({ neededQty: 5, signedQty: 10 });
+      await run(m, [ev(item(1, S.PURCHASING, 5, 10), 3)]);
+      expect(sentNumbers(m)).toEqual([['Nệm', 3, 10]]);
+    });
+
+    it('lượt tính của "Thay phiếu": dòng sắp mở lại vẫn đang ký nên tin tính cả nó - ghi lỗi thì tin vẫn đúng', async () => {
+      const two = [item(1, S.PURCHASING, 100), item(2, S.PURCHASING, 100)];
+      const m = mkOpen({ neededQty: 50, signedQty: 200 });
+      await run(m, [eventFromPlan(5n, planPurchaseRecompute(two, 110, { reopenItemIds: [1n] }))]);
+      expect(m.notifications.resolveByDedupeKey).not.toHaveBeenCalled();
+      expect(fixedNumbers(m)).toEqual([['Nệm', 110, 200]]);
+    });
+
+    describe('dòng vào / rời nhóm đã ký', () => {
+      /** Dòng mua đọc lại từ DB. */
+      const row = (
+        id: number,
+        qty: number,
+        opts: { spec?: string; status?: S; received?: number; order?: number } = {},
+      ) => ({
+        id: BigInt(id),
+        materialId: 5n,
+        spec: opts.spec ?? null,
+        status: opts.status ?? S.PURCHASING,
+        buyQty: new Prisma.Decimal(qty),
+        orderQty: opts.order == null ? null : new Prisma.Decimal(opts.order),
+        receivedQty: new Prisma.Decimal(opts.received ?? 0),
+      });
+      const drop = (neededQty: number, signedQty: number, ...lines: [number, number][]) => ({
+        neededQty,
+        signedQty,
+        drops: [
+          {
+            neededQty,
+            signedQty,
+            lines: lines.map(([id, need]) => ({ id: String(id), need })),
+          },
+        ],
+      });
+      const refreshOn = async (m: ReturnType<typeof mk>, rows: object[]) => {
+        m.prisma.purchaseProposalItem.findMany.mockResolvedValue(rows);
+        await refreshDemandDropNotices(
+          m.prisma as unknown as PrismaServiceType,
+          m.notifications as unknown as NotificationsService,
+          7n,
+          [5n, 6n],
+        );
+        return m;
+      };
+      const refresh = (rows: object[], data: object) => refreshOn(mkOpen(data), rows);
+      const savedDrops = (m: ReturnType<typeof mk>) =>
+        (
+          m.notifications.updateOpenContent.mock.calls as [string, string, { drops: object[] }][]
+        )[0][2].drops;
+      const full = (id: number, qty: number, received = qty) =>
+        row(id, qty, { status: S.PURCHASED, received });
+
+      it('1 phiếu nhận làm đủ 2 dòng: trừ hàng của cả 2, dòng thứ 3 còn thừa thì giữ tin; gọi lại không trừ tiếp', async () => {
+        const rows = [full(1, 40), full(2, 20), row(3, 10, { order: 30 })];
+        const m = await refresh(rows, drop(70, 90, [1, 40], [2, 20], [3, 30]));
+        expect(m.notifications.resolveByDedupeKey).not.toHaveBeenCalled();
+        expect(fixedNumbers(m)).toEqual([['Nệm', 10, 30]]);
+        const [saved] = savedDrops(m);
+        expect(saved).toMatchObject({ lines: [{ id: '3', need: 30 }] });
+        const lai = await refresh(rows, { neededQty: 10, signedQty: 30, drops: [saved] });
+        expect(fixedNumbers(lai)).toEqual([]);
+        expect(lai.notifications.resolveByDedupeKey).not.toHaveBeenCalled();
+      });
+
+      it('lượt tính lại chen vào trước khi xét tin: hàng đã nhận không bị trừ 2 lần', async () => {
+        const m = await refresh([full(1, 60), row(2, 40)], drop(20, 40, [2, 40]));
+        expect(fixedNumbers(m)).toEqual([]);
+        expect(m.notifications.resolveByDedupeKey).not.toHaveBeenCalled();
+      });
+
+      it('1 đơn nhận đủ rồi nhu cầu về đúng lúc ký: phần dư chỉ là mua tròn thì đóng tin', async () => {
+        const conB = row(2, 40, { order: 50 });
+        const m = await refresh([full(1, 60), conB], drop(90, 110, [1, 60], [2, 40]));
+        expect(fixedNumbers(m)).toEqual([['Nệm', 30, 50]]);
+        const sau = mkOpen({ neededQty: 30, signedQty: 50, drops: savedDrops(m) });
+        await run(sau, [ev(item(2, S.PURCHASING, 40, 50), 40)]);
+        expect(sau.notifications.resolveByDedupeKey).toHaveBeenCalledTimes(1);
+      });
+
+      it('ký lại đơn: dòng vừa ký vào tin với số cần hiện tại, dòng cũ giữ số cần lúc ký', async () => {
+        const rows = [row(1, 0, { order: 60 }), row(2, 26, { order: 40 })];
+        const m = await refresh(rows, drop(26, 40, [2, 40]));
+        // Phần thừa tăng 14 -> 74 nên gửi lại.
+        expect(sentNumbers(m)).toEqual([['Nệm', 26, 100]]);
+        const [[, sent]] = m.notifications.emit.mock.calls as [
+          string,
+          { params: { drops: object[] } },
+        ][];
+        expect(sent.params.drops).toMatchObject([
+          {
+            lines: [
+              { id: '1', need: 0 },
+              { id: '2', need: 40 },
+            ],
+          },
+        ]);
+      });
+
+      it('đọc cả dòng ghi trong tin lẫn dòng đang ký của lệnh, bỏ dòng mua chung của xưởng', async () => {
+        const m = await refresh([], drop(5, 10, [9, 10]));
+        expect(m.prisma.purchaseProposalItem.findMany).toHaveBeenCalledWith(
+          expect.objectContaining({
+            where: {
+              OR: [
+                { id: { in: [9n] } },
+                {
+                  materialId: { in: [5n] },
+                  sharedPool: false,
+                  proposal: { productionInvoiceId: 7n },
+                  status: S.PURCHASING,
+                },
+              ],
+            },
+          }),
+        );
+        expect(m.notifications.resolveByDedupeKey).toHaveBeenCalledTimes(1);
+      });
+
+      it('còn thừa thì ghi số mới, vừa đủ hoặc hết dòng thì đóng; tin cũ chỉ có tổng, nệm nhiều quy cách', async () => {
+        const du = await refresh([row(1, 100)], { neededQty: 100, signedQty: 150 });
+        expect(du.notifications.resolveByDedupeKey.mock.calls).toEqual([
+          ['PURCHASE_DEMAND_DROPPED', 'PURCHASE_DEMAND_DROPPED:7:5'],
+        ]);
+        const thua = await refresh([row(1, 100)], { neededQty: 60, signedQty: 150 });
+        expect(thua.notifications.resolveByDedupeKey).not.toHaveBeenCalled();
+        expect(fixedNumbers(thua)).toEqual([['Nệm', 60, 100]]);
+        const het = await refresh([], { neededQty: 0, signedQty: 150 });
+        expect(het.notifications.resolveByDedupeKey).toHaveBeenCalledTimes(1);
+        const nem = await refresh([row(1, 10, { spec: 'B' }), row(2, 30, { spec: 'C' })], {
+          neededQty: 13,
+          signedQty: 20,
+          drops: [
+            { spec: 'A', neededQty: 5, signedQty: 10 },
+            { spec: 'B', neededQty: 8, signedQty: 10 },
+          ],
+        });
+        expect(fixedNumbers(nem)).toEqual([['Nệm (quy cách B)', 8, 10]]);
+      });
+    });
   });
 
   it('cùng vật tư, quy cách này còn đủ mà quy cách kia giảm: không đóng tin "nhu cầu giảm" rồi báo lại', async () => {
@@ -361,7 +701,11 @@ describe('emitPurchaseRecomputeNotifications - đóng "nhu cầu giảm" cũ', (
   it('2 quy cách cùng giảm dưới số đã ký: gộp 1 tin nêu cả 2, tin sau không đè tin trước', async () => {
     const m = mk();
     await run(m, [
-      { materialId: 5n, spec: 'B', demandDropped: { neededQty: 40, signedQty: 100 } },
+      {
+        materialId: 5n,
+        spec: 'B',
+        demandDropped: { neededQty: 40, signedQty: 100 },
+      },
       { materialId: 6n, demandDropped: { neededQty: 1, signedQty: 9 } },
       { materialId: 5n, spec: 'A', demandDropped: { neededQty: 0, signedQty: 60 } },
     ]);
@@ -409,10 +753,14 @@ describe('emitPurchaseRecomputeNotifications - đóng "nhu cầu giảm" cũ', (
     expect(m.notifications.resolveByDedupeKey).not.toHaveBeenCalled();
   });
 
-  it('mọi sự kiện đều còn demandDropped -> không đọc thông báo mở', async () => {
+  it('mọi vật tư trong lượt đều đang giảm, số không đổi: không gửi lại', async () => {
     const m = mk();
+    m.prisma.notification.findMany.mockResolvedValue([
+      { dedupeKey: 'PURCHASE_DEMAND_DROPPED:7:5', data: { neededQty: 2, signedQty: 5 } },
+    ]);
     await run(m, [{ materialId: 5n, demandDropped: { neededQty: 2, signedQty: 5 } }]);
-    expect(m.prisma.notification.findMany).not.toHaveBeenCalled();
+    expect(m.notifications.emit).not.toHaveBeenCalled();
+    expect(m.notifications.updateOpenContent).not.toHaveBeenCalled();
   });
 
   it('lỗi khi đọc thông báo mở không làm hỏng việc chính, vẫn phát thông báo khác', async () => {
@@ -439,5 +787,63 @@ describe('emitPurchaseRecomputeNotifications - đóng "nhu cầu giảm" cũ', (
     const m = mk();
     m.notifications.resolveByDedupeKey.mockRejectedValue(new Error('db'));
     await expect(run(m, [{ materialId: 5n }])).resolves.toBeUndefined();
+  });
+});
+
+describe('hàng đang về được tính cho lệnh thì số cần của dòng đã ký ghi cả phần đó (25/12/2026)', () => {
+  /** Số cần của từng dòng sau lượt tính. */
+  const after = (
+    lines: PurchaseRecomputeItem[],
+    need: number,
+    opts: Parameters<typeof planPurchaseRecompute>[2] = {},
+  ) => {
+    const plan = planPurchaseRecompute(lines, need, opts);
+    const writes = [
+      ...plan.signedLower,
+      ...plan.otherUpdates,
+      ...(plan.update ? [plan.update] : []),
+    ];
+    expect(plan.create).toBeNull();
+    return lines.map((l) => writes.find((x) => x.itemId === l.id)?.buyQty ?? l.buyQty);
+  };
+
+  it('huỷ SKU rồi Thay phiếu đơn A: đơn B gánh 25 thì ghi cần 25, không để cần 0', () => {
+    const lines = [item(1, S.PURCHASING, 25, 60), item(2, S.PURCHASING, 0, 40)];
+    expect(after(lines, 25, { reopenItemIds: [1n] })).toEqual([0, 25]);
+  });
+
+  it('dòng A chờ duyệt bị đóng vì đơn B đang về đủ: cũng ghi sang đơn B', () => {
+    expect(after([item(1, S.NEW, 25), item(2, S.PURCHASING, 0, 40)], 25)).toEqual([0, 25]);
+  });
+
+  it('nhu cầu tăng trong phạm vi phần đặt dư: nâng dòng ký trước, không quá số đã đặt', () => {
+    const lines = [item(1, S.PURCHASING, 50, 60), item(2, S.PURCHASING, 10, 40)];
+    expect(after(lines, 85)).toEqual([60, 25]);
+  });
+
+  it('dòng đã nhận quá số cần: phần nhận dư đã vào tồn, ghi thêm trên số đã nhận', () => {
+    expect(after([item(1, S.PURCHASING, 0, 40, 10)], 25)).toEqual([35]);
+  });
+
+  it.each([
+    {
+      name: 'mua tròn lên, nhu cầu không đổi',
+      lines: [item(1, S.PURCHASING, 406, 450)],
+      need: 406,
+    },
+    { name: 'lệch phần lố quy đổi', lines: [item(1, S.PURCHASING, 10, 11)], need: 10.0005 },
+    { name: 'nhu cầu giảm', lines: [item(1, S.PURCHASING, 60, 100)], need: 40 },
+  ])('$name: dòng đã ký giữ nguyên', ({ lines, need }) => {
+    expect(planPurchaseRecompute(lines, need).signedLower).toEqual([]);
+  });
+
+  it('số phải mua đã làm tròn lên, nhận số lẻ: phần làm tròn không phải là lệnh cần thêm', () => {
+    const lines = [item(1, S.PURCHASING, 100, 105, 40.27)];
+    expect(planPurchaseRecompute(lines, 60, { shortQty: 59.73 }).signedLower).toEqual([]);
+  });
+
+  it('lệnh đã Kết thúc (chỉ hạ): không nâng', () => {
+    const plan = planPurchaseRecompute([item(1, S.PURCHASING, 0, 40)], 25, { lowerOnly: true });
+    expect(plan.signedLower).toEqual([]);
   });
 });

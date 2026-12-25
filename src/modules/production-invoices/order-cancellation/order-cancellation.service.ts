@@ -1504,10 +1504,22 @@ export class OrderCancellationService {
     }
 
     // Lỗi Cao 2 (review IT 23/11): mọi SKU còn lại đã Kết thúc (xưởng làm xong) -> giữ chỗ vừa nhả ở trên, KHÔNG tính lại phương
-    // án / dòng mua (trước đây tính lại tạo lại giữ chỗ, có thể sinh dòng mua mới cho lệnh đã xong, không còn lần Kết thúc nào để nhả).
+    // án, dòng mua chỉ hạ phần của SKU huỷ (tính lại như thường thì giữ chỗ trở lại và có thể mua thêm cho lệnh đã xong, không còn
+    // lần Kết thúc nào để nhả).
     if (!(await this.hasUnfinishedLiveOrder(piId))) {
-      outcome.replanNote =
-        'Các SKU còn lại của lệnh đã Kết thúc nên không tính lại phương án cắt / dòng mua';
+      const finishedNote = 'Các SKU còn lại của lệnh đã Kết thúc nên không tính lại phương án cắt';
+      outcome.replanNote = `${finishedNote}; chưa hạ xong dòng mua ngoài sắt của SKU huỷ`;
+      await this.step('hạ dòng mua ngoài sắt của SKU huỷ', async () => {
+        const failed = await this.productionInvoices.lowerPurchasesAfterCancel(
+          piId,
+          `huỷ lệnh ${outcome.orderId}`,
+        );
+        if (failed.length === 0) {
+          outcome.replanNote = `${finishedNote}; dòng mua ngoài sắt chỉ hạ phần của SKU huỷ`;
+        }
+      });
+      // Nhả lần nữa, cùng lý do với nhánh huỷ cả lệnh ở trên.
+      await this.productionOrders.releaseReservationsIfPiFinished(outcome.itemId);
       await this.step('đếm dòng mua đã ký', async () => {
         outcome.signedLineCount = await this.prisma.purchaseProposalItem.count({
           where: {

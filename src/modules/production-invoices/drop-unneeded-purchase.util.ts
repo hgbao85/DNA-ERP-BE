@@ -37,7 +37,7 @@ export async function dropUnneededNonSteelLines(
   prisma: PrismaServiceType,
   notifications: NotificationsService,
   productionInvoiceId: bigint,
-  opts: Pick<NonSteelRecomputeOptions, 'lowerSignedOnDrop' | 'shortClosedMaterialIds'> = {},
+  opts: NonSteelRecomputeOptions = {},
 ): Promise<string[]> {
   const events: PurchaseRecomputeEvent[] = [];
   const dropped = await prisma.$transaction(async (tx) => {
@@ -62,20 +62,24 @@ export async function dropUnneededNonSteelLines(
     for (const id of await loadCuttingSteelIds(tx, productionInvoiceId)) used.add(id);
 
     const inScope = shortClosedFilter(opts);
-    const byMaterial = new Map<string, (typeof proposal.items)[number][]>();
+    // Gom theo (vật tư, quy cách) như các nguồn tính mua: tin "nhu cầu giảm" so theo từng quy cách nệm.
+    const byLine = new Map<string, (typeof proposal.items)[number][]>();
     for (const it of [...proposal.items].sort((a, b) => (a.id < b.id ? -1 : 1))) {
       if (it.sharedPool) continue;
-      const key = it.materialId.toString();
-      if (used.has(key) || !inScope(key)) continue;
-      const list = byMaterial.get(key);
-      if (list) list.push(it);
-      else byMaterial.set(key, [it]);
+      const materialId = it.materialId.toString();
+      if (used.has(materialId) || !inScope(materialId)) continue;
+      const key = `${materialId}|${it.spec ?? ''}`;
+      byLine.set(key, [...(byLine.get(key) ?? []), it]);
     }
     const detached: (bigint | null | undefined)[] = [];
-    const out: string[] = [];
-    for (const [key, group] of byMaterial) {
+    const out = new Set<string>();
+    for (const group of byLine.values()) {
+      const { materialId, spec } = group[0];
       const plan = planPurchaseRecompute(group.map(toRecomputeItem), 0, opts);
-      await applySignedLowering(tx, plan.signedLower);
+      await applySignedLowering(tx, plan.signedLower, {
+        lines: group,
+        computed: { actualStock: 0, appliedWastePct: 0, requiredQty: 0 },
+      });
       detached.push(...(await applyOtherUnsignedWrites(tx, plan.otherUpdates, group)));
       if (plan.update) {
         const itemId = plan.update.itemId;
@@ -97,12 +101,12 @@ export async function dropUnneededNonSteelLines(
           },
         });
       }
-      if (plan.update || plan.signedLower.length > 0) out.push(key);
-      events.push(eventFromPlan(BigInt(key), plan));
+      if (plan.update || plan.signedLower.length > 0) out.add(materialId.toString());
+      events.push({ ...eventFromPlan(materialId, plan), spec });
     }
     await cancelEmptiedDraftOrders(tx, detached);
-    if (out.length > 0) await recomputeProposalStatus(tx, proposal.id);
-    return out;
+    if (out.size > 0) await recomputeProposalStatus(tx, proposal.id);
+    return [...out];
   }, PURCHASE_TX_OPTIONS);
 
   await emitPurchaseRecomputeNotifications(prisma, notifications, productionInvoiceId, events);

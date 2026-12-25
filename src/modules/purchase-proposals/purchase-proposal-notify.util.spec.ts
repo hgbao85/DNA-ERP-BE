@@ -7,12 +7,12 @@ import {
 } from './purchase-proposal-notify.util';
 
 describe('notifyPurchaseProposalCreated - người nhận theo người mua (N-4)', () => {
-  const run = async (buyers: (string | null)[]) => {
+  const setup = (buyers: (string | null)[], status: PurchaseProposalStatus) => {
     const prisma = {
       purchaseProposal: {
         findUnique: jest.fn().mockResolvedValue({
           id: 7n,
-          status: PurchaseProposalStatus.NEW,
+          status,
           productionInvoice: { code: 'PI-2026-038' },
         }),
       },
@@ -20,14 +20,25 @@ describe('notifyPurchaseProposalCreated - người nhận theo người mua (N-4
         findMany: jest.fn().mockResolvedValue(buyers.map((buyerId) => ({ material: { buyerId } }))),
       },
     };
-    const notifications = { emit: jest.fn().mockResolvedValue(undefined) };
+    const notifications = {
+      emit: jest.fn().mockResolvedValue(undefined),
+      resolve: jest.fn().mockResolvedValue(undefined),
+    };
+    return { prisma, notifications };
+  };
+  const send = async (
+    buyers: (string | null)[],
+    status: PurchaseProposalStatus = PurchaseProposalStatus.NEW,
+  ) => {
+    const { prisma, notifications } = setup(buyers, status);
     await notifyPurchaseProposalCreated(
       prisma as unknown as PrismaServiceType,
       notifications as unknown as NotificationsService,
       7n,
     );
-    return notifications.emit;
+    return { prisma, notifications };
   };
+  const run = async (buyers: (string | null)[]) => (await send(buyers)).notifications.emit;
 
   it('mọi vật tư còn chờ đều có người mua -> gửi buyerIds (không trùng)', async () => {
     const emit = await run(['u-a', 'u-b', 'u-a']);
@@ -47,9 +58,30 @@ describe('notifyPurchaseProposalCreated - người nhận theo người mua (N-4
     );
   });
 
-  it('không còn vật tư chờ -> không phát', async () => {
-    const emit = await run([]);
-    expect(emit).not.toHaveBeenCalled();
+  it('không còn vật tư chờ (đã ký hoặc đã đóng hết) -> không phát, đóng tin cũ', async () => {
+    for (const status of [PurchaseProposalStatus.PURCHASING, PurchaseProposalStatus.PURCHASED]) {
+      const { notifications } = await send([], status);
+      expect(notifications.emit).not.toHaveBeenCalled();
+      expect(notifications.resolve).toHaveBeenCalledWith({
+        entityType: 'PURCHASE_PROPOSAL',
+        entityId: '7',
+        types: ['PURCHASE_PROPOSAL_CREATED'],
+      });
+    }
+  });
+
+  it('chỉ đếm dòng còn chờ người mua: dòng đã ký (Đang mua) không tính', async () => {
+    const { prisma } = await send(['u-a']);
+    expect(prisma.purchaseProposalItem.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          proposalId: 7n,
+          status: {
+            notIn: [PurchaseProposalStatus.PURCHASING, PurchaseProposalStatus.PURCHASED],
+          },
+        },
+      }),
+    );
   });
 });
 
@@ -75,7 +107,7 @@ describe('notifyPurchaseDemandDropped - nhu cầu giảm dưới số đã ký (
     await notifyPurchaseDemandDropped(
       prisma as unknown as PrismaServiceType,
       notifications as unknown as NotificationsService,
-      { productionInvoiceId: 7n, materialId: 30n, ...input },
+      { productionInvoiceId: 7n, materialId: 30n, drops: [input] },
     );
     return notifications.emit;
   };
@@ -94,6 +126,7 @@ describe('notifyPurchaseDemandDropped - nhu cầu giảm dưới số đã ký (
         unitLabel: 'cây',
         neededQty: 50,
         signedQty: 110,
+        drops: [{ neededQty: 50, signedQty: 110 }],
         buyerIds: ['u-buyer'],
       },
     });

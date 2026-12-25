@@ -1,4 +1,5 @@
 import {
+  MfgStage,
   PurchaseProposalSource,
   PurchaseProposalStatus,
   type Material,
@@ -63,6 +64,8 @@ export interface OrderItemView {
 export interface LineOpts {
   spec?: string;
   stockLengthMm?: number;
+  /** Lệnh có định mức cần đúng số này. Bắt buộc khi test bấm Thay phiếu: không có nhu cầu thì số cần được tính lại về 0. */
+  needed?: boolean;
 }
 
 export const round4 = (n: number): number => Math.round(n * 10_000) / 10_000;
@@ -74,6 +77,7 @@ export class SoLe {
   readonly orderIds: bigint[] = [];
   readonly proposalIds: bigint[] = [];
   readonly itemIds: bigint[] = [];
+  private readonly revIds: bigint[] = [];
   private createdConfig = false;
   private seq = 0;
 
@@ -113,7 +117,19 @@ export class SoLe {
   /** 1 dòng mua CHƯA KÝ (NEW) của 1 lệnh riêng (PI mới) - mỗi dòng 1 lệnh để dựng nhóm nhiều lệnh. */
   async mkLine(material: Pick<Material, 'id'>, qty: number, opts: LineOpts = {}): Promise<bigint> {
     const p = this.h.prisma;
-    const world = await this.w.newInvoice({ quantities: [1] });
+    const bomRevisionIds: bigint[] = [];
+    if (opts.needed) {
+      const bomRevisionId = await this.w.makeBomRevision(200 + this.revIds.length, []);
+      this.revIds.push(bomRevisionId);
+      bomRevisionIds.push(bomRevisionId);
+      await p.consumableBom.create({
+        data: { bomRevisionId, stage: MfgStage.HAN, materialId: material.id, qtyPerUnit: qty },
+      });
+    }
+    const world = await this.w.newInvoice({
+      quantities: [1],
+      ...(opts.needed ? { bomRevisionIds } : {}),
+    });
     const proposal = await p.purchaseProposal.create({
       data: {
         productionInvoiceId: world.piId,
@@ -274,6 +290,7 @@ export class SoLe {
       await p.supplierOrderCounter.deleteMany({ where: { supplierId: { in: this.supplierIds } } });
       await p.supplier.deleteMany({ where: { id: { in: this.supplierIds } } });
     }
+    await p.consumableBom.deleteMany({ where: { bomRevisionId: { in: this.revIds } } });
     await this.L.cleanup();
     if (this.createdConfig) await p.systemConfig.deleteMany({ where: { id: 1 } });
   }

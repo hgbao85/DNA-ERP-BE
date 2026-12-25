@@ -1268,6 +1268,36 @@ describe('ConsumableMaterialPurchaseService', () => {
       );
     });
 
+    it('25/12/2026: vật tư "Làm tròn khi mua", nhận số lẻ rồi tính lại: không nâng số cần đã ký, không báo nhu cầu giảm', async () => {
+      mockLookups();
+      prisma.material.findMany.mockResolvedValue([{ ...day, purchaseRoundUp: true }]);
+      prisma.$queryRaw.mockResolvedValue(await qtyRow(40.27));
+      prisma.purchaseProposal.findFirst.mockResolvedValue({
+        id: 900n,
+        status: PurchaseProposalStatus.PURCHASING,
+        items: [
+          {
+            id: 950n,
+            materialId: 60n,
+            status: PurchaseProposalStatus.PURCHASING,
+            buyQty: decimal(120),
+            orderQty: decimal(125),
+            receivedQty: decimal(40.27),
+          },
+        ],
+      });
+
+      await service.computeAndUpsertProposals('1');
+
+      // Còn thiếu 79,73, làm tròn mua 80: phần 0,27 không phải lệnh cần thêm.
+      expect(prisma.purchaseProposalItem.update).not.toHaveBeenCalled();
+      expect(prisma.purchaseProposalItem.create).not.toHaveBeenCalled();
+      expect(notificationsService.emit).not.toHaveBeenCalledWith(
+        'PURCHASE_DEMAND_DROPPED',
+        expect.anything(),
+      );
+    });
+
     it('dòng PURCHASING + nhu cầu tăng: phần thêm vào dòng NEW mới, dòng đã ký giữ nguyên', async () => {
       mockLookups();
       prisma.purchaseProposal.findFirst.mockResolvedValue({

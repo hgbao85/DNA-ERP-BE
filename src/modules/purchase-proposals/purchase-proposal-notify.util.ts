@@ -30,6 +30,16 @@ export async function purchaseUnitLabel(
   }
 }
 
+/** Dòng người mua không còn phải làm gì: đã ký NCC hoặc đã đóng. */
+const NOT_WAITING = [PurchaseProposalStatus.PURCHASING, PurchaseProposalStatus.PURCHASED];
+
+const closeCreatedNotice = (notifications: NotificationsService, proposalId: bigint) =>
+  notifications.resolve({
+    entityType: 'PURCHASE_PROPOSAL',
+    entityId: proposalId.toString(),
+    types: ['PURCHASE_PROPOSAL_CREATED'],
+  });
+
 /**
  * Best-effort NGOÀI transaction (cùng lý do đã ghi ở SkusService.notifySku()/
  * ProductionInvoicesService.notifyPi() - mục 14/15.2/16.2 changelog 2026-09-25/26: catch bên trong
@@ -40,8 +50,7 @@ export async function purchaseUnitLabel(
  * khác nhau, không tiện inject chéo chỉ để gọi 1 hàm - cùng lý do `recomputeProposalStatus()` đứng
  * riêng `purchase-proposal-status.util.ts` thay vì là method của `PurchaseProposalsService`.
  *
- * Chỉ emit khi rollup CÒN vật tư cần Mua hàng xử lý (status khác PURCHASING/PURCHASED, xem
- * `recomputeProposalStatus`) - tính lại nhiều lần (mỗi SKU mới trong PI được Sếp duyệt, hoặc bấm
+ * Chỉ emit khi CÒN dòng cần Mua hàng xử lý (khác PURCHASING/PURCHASED), hết thì đóng tin cũ (25/12/2026) - tính lại nhiều lần (mỗi SKU mới trong PI được Sếp duyệt, hoặc bấm
  * "Tính lại") không spam nhờ `dedupeKey` theo proposalId (xem `NotificationsService.emit()`), chỉ
  * cập nhật lại "n vật tư" trên cùng 1 dòng thông báo.
  */
@@ -57,18 +66,15 @@ export async function notifyPurchaseProposalCreated(
       include: { productionInvoice: { select: { code: true } } },
     });
     if (!proposal) return;
-    if (
-      proposal.status === PurchaseProposalStatus.PURCHASING ||
-      proposal.status === PurchaseProposalStatus.PURCHASED
-    ) {
-      return;
-    }
     const pendingItems = await prisma.purchaseProposalItem.findMany({
-      where: { proposalId, status: { not: PurchaseProposalStatus.PURCHASED } },
+      where: { proposalId, status: { notIn: NOT_WAITING } },
       select: { material: { select: { buyerId: true } } },
     });
     const pendingCount = pendingItems.length;
-    if (pendingCount === 0) return;
+    if (pendingCount === 0) {
+      await closeCreatedNotice(notifications, proposalId);
+      return;
+    }
     // N-4 (báo cáo 07/10): chỉ báo NGƯỜI MUA được giao các vật tư còn chờ (Material.buyerId) - trước đây báo mọi
     // PURCHASER nên muatp nhận "4 vật tư cần mua" dù đề xuất không có vật tư kho nào của họ. Có vật tư chưa giao
     // người mua (buyerId null) thì ai cũng xử lý được -> giữ nhóm PURCHASER như cũ.
@@ -93,10 +99,68 @@ export async function notifyPurchaseProposalCreated(
 }
 
 /**
+ * Lượt chỉ HẠ dòng mua (huỷ SKU khi các SKU còn lại đã Kết thúc, hạ phần mua chung của xưởng) không báo "n vật tư cần mua" (25/12/2026):
+ * đề xuất nào không còn dòng chờ thì đóng tin đó. Best-effort, gọi sau khi đã ghi xong.
+ */
+export async function closeFinishedProposalNotices(
+  prisma: PrismaServiceType,
+  notifications: NotificationsService,
+  which: { productionInvoiceId: bigint } | { id: { in: bigint[] } },
+): Promise<void> {
+  try {
+    const done = await prisma.purchaseProposal.findMany({
+      where: { ...which, items: { every: { status: { in: NOT_WAITING } } } },
+      select: { id: true },
+    });
+    for (const { id } of done) await closeCreatedNotice(notifications, id);
+  } catch (error) {
+    logger.error(`Failed to close purchase-proposal notifications: ${(error as Error).message}`);
+  }
+}
+
+/** 1 dòng đã ký tính trong tin "nhu cầu giảm". */
+export interface DemandDropLine {
+  id: string;
+  /** Số cần lúc ký (huỷ SKU hạ `buyQty` rồi thì vẫn giữ số cũ): nhu cầu về lại tổng các số này là hết "giảm". */
+  need: number;
+}
+
+/** Phần "nhu cầu giảm" của 1 quy cách nệm (vật tư khác: `spec` để trống). */
+export interface DemandDrop {
+  spec?: string | null;
+  neededQty: number;
+  signedQty: number;
+  /** Các dòng gộp trong `signedQty`; `neededQty` gồm cả hàng đã nhận của chúng. Tin gửi trước 25/12/2026 không có. */
+  lines?: DemandDropLine[];
+}
+
+/** Phần đã lưu của tin "nhu cầu giảm" đang mở. */
+export interface OpenDemandDrop {
+  neededQty?: number;
+  signedQty?: number;
+  drops?: DemandDrop[];
+  buyerIds?: string[];
+}
+
+const round4 = (n: number): number => Math.round(n * 1e4) / 1e4;
+
+export const sameSpec = (a: { spec?: string | null }, b: { spec?: string | null }): boolean =>
+  (a.spec ?? '') === (b.spec ?? '');
+
+const sameLines = (a: DemandDropLine[] = [], b: DemandDropLine[] = []): boolean =>
+  a.length === b.length && a.every((l, i) => l.id === b[i].id && l.need === b[i].need);
+
+/** Số ghi trong tin theo từng quy cách; tin cũ chỉ có tổng. */
+export const noticedDrops = ({ drops, neededQty, signedQty = 0 }: OpenDemandDrop): DemandDrop[] =>
+  drops ?? (neededQty == null ? [] : [{ neededQty, signedQty }]);
+
+/**
  * Câu 3 với người A (nghiệp vụ chốt 07/11, câu 2b): phần TÍNH LẠI đề xuất mua (người A) gọi hàm này khi nhu cầu 1 vật tư của lệnh
  * giảm XUỐNG DƯỚI số đã có phiếu Giám đốc ký (`gross < firmed` trong CuttingProposalsService.computeNetRequirementByMaterial và
  * các luồng tính lại vật tư khác). Không sửa gì - chỉ báo người mua phụ trách vật tư + Giám đốc. Gọi SAU khi transaction tính lại
- * đã commit (best-effort, lỗi chỉ ghi log). Cùng (lệnh, vật tư) gộp vào 1 thông báo (dedupe), cập nhật số mới mỗi lần tính lại.
+ * đã commit (best-effort, lỗi chỉ ghi log). Cùng (lệnh, vật tư) gộp vào 1 thông báo (dedupe), nhiều quy cách nệm cũng 1 tin.
+ * `open`: phần đã lưu của tin đang mở (25/12/2026) - số và người mua không đổi thì thôi; phần thừa không tăng thì chỉ sửa số trong
+ * tin, không bật lại "chưa đọc".
  */
 export async function notifyPurchaseDemandDropped(
   prisma: PrismaServiceType,
@@ -104,14 +168,14 @@ export async function notifyPurchaseDemandDropped(
   input: {
     productionInvoiceId: bigint;
     materialId: bigint;
-    /** Quy cách riêng của dòng (nệm): số trong tin chỉ của quy cách này. */
-    spec?: string | null;
-    neededQty: number;
-    signedQty: number;
+    drops: DemandDrop[];
   },
-  actorUserId?: string | null,
+  { open, actorUserId }: { open?: OpenDemandDrop; actorUserId?: string | null } = {},
 ): Promise<void> {
-  if (input.neededQty >= input.signedQty) return;
+  const { drops } = input;
+  const neededQty = round4(drops.reduce((sum, d) => sum + d.neededQty, 0));
+  const signedQty = round4(drops.reduce((sum, d) => sum + d.signedQty, 0));
+  if (neededQty >= signedQty) return;
   try {
     const [pi, material] = await Promise.all([
       prisma.productionInvoice.findUnique({
@@ -124,26 +188,61 @@ export async function notifyPurchaseDemandDropped(
       }),
     ]);
     if (!pi || !material) return;
+    const buyerIds = material.buyerId ? [material.buyerId] : [];
+    // Vật tư vừa giao cho người mua khác: phải gửi để người mới nhận được tin.
+    const sameBuyer = open != null && (open.buyerIds ?? []).join() === buyerIds.join();
+    const before = open ? noticedDrops(open) : [];
+    const known = drops.map((d) => ({ now: d, was: before.find((b) => sameSpec(b, d)) }));
+    if (
+      sameBuyer &&
+      before.length === drops.length &&
+      known.every(
+        ({ now, was }) =>
+          was?.neededQty === now.neededQty &&
+          was.signedQty === now.signedQty &&
+          sameLines(was.lines, now.lines),
+      )
+    ) {
+      return;
+    }
+    const spec =
+      drops.length === 1
+        ? drops[0].spec
+        : drops
+            .map((d) => `${d.spec || 'để trống'}: cần ${d.neededQty}, đã ký ${d.signedQty}`)
+            .join('; quy cách ');
     const unitLabel = await purchaseUnitLabel(
       prisma,
       input.productionInvoiceId,
       input.materialId,
       material.unit,
     );
+    const params = {
+      piCode: pi.code,
+      materialCode: material.code,
+      materialName: spec ? `${material.name} (quy cách ${spec})` : material.name,
+      unit: material.unit ?? undefined,
+      unitLabel,
+      neededQty,
+      signedQty,
+      drops,
+      buyerIds,
+    };
+    const dedupeKey = `PURCHASE_DEMAND_DROPPED:${input.productionInvoiceId}:${input.materialId}`;
+    const surplus = (d: DemandDrop): number => round4(d.signedQty - d.neededQty);
+    const more = known.some(({ now, was }) => !was || surplus(now) > surplus(was));
+    if (
+      sameBuyer &&
+      !more &&
+      (await notifications.updateOpenContent('PURCHASE_DEMAND_DROPPED', dedupeKey, params))
+    ) {
+      return;
+    }
     await notifications.emit('PURCHASE_DEMAND_DROPPED', {
       entityId: input.productionInvoiceId.toString(),
       actorId: actorUserId ?? undefined,
-      dedupeKey: `PURCHASE_DEMAND_DROPPED:${input.productionInvoiceId}:${input.materialId}`,
-      params: {
-        piCode: pi.code,
-        materialCode: material.code,
-        materialName: input.spec ? `${material.name} (quy cách ${input.spec})` : material.name,
-        unit: material.unit ?? undefined,
-        unitLabel,
-        neededQty: input.neededQty,
-        signedQty: input.signedQty,
-        buyerIds: material.buyerId ? [material.buyerId] : [],
-      },
+      dedupeKey,
+      params,
     });
   } catch (error) {
     logger.error(

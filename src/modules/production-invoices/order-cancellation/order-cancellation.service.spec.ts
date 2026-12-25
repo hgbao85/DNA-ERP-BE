@@ -31,6 +31,7 @@ describe('OrderCancellationService - 2 lỗi Cao đợt 1', () => {
     };
     const productionInvoices: any = {
       computeNonSteelPurchaseProposals: jest.fn().mockResolvedValue(undefined),
+      lowerPurchasesAfterCancel: jest.fn().mockResolvedValue([]),
     };
     const segmentProduction: any = { recomputeAfterQc: jest.fn().mockResolvedValue(undefined) };
     const notifications: any = {
@@ -280,7 +281,7 @@ describe('OrderCancellationService - 2 lỗi Cao đợt 1', () => {
     expect(o.signedLineCount).toBe(3);
   });
 
-  it('lỗi 2: mọi SKU còn lại đã Kết thúc -> nhả giữ chỗ, KHÔNG tính lại phương án / dòng mua', async () => {
+  it('lỗi 2: mọi SKU còn lại đã Kết thúc -> nhả giữ chỗ, không tính lại phương án, dòng mua chỉ hạ phần SKU huỷ', async () => {
     const { svc, prisma, cuttingProposals, productionOrders, productionInvoices } = make();
     prisma.productionOrder.count.mockResolvedValue(0);
     const o = outcome();
@@ -288,7 +289,12 @@ describe('OrderCancellationService - 2 lỗi Cao đợt 1', () => {
     expect(productionOrders.releaseReservationsIfPiFinished).toHaveBeenCalledWith(130n);
     expect(cuttingProposals.requestForInvoice).not.toHaveBeenCalled();
     expect(productionInvoices.computeNonSteelPurchaseProposals).not.toHaveBeenCalled();
-    expect(o.replanNote).toMatch(/đã Kết thúc/);
+    expect(productionInvoices.lowerPurchasesAfterCancel).toHaveBeenCalledWith(89n, 'huỷ lệnh 70');
+    // Đếm dòng đã ký còn chờ NCC SAU khi hạ.
+    expect(productionInvoices.lowerPurchasesAfterCancel.mock.invocationCallOrder[0]).toBeLessThan(
+      prisma.purchaseProposalItem.count.mock.invocationCallOrder[0],
+    );
+    expect(o.replanNote).toMatch(/đã Kết thúc.*chỉ hạ phần của SKU huỷ/);
     // đếm SKU chưa Kết thúc: bỏ lệnh đã huỷ và lệnh FINISHED
     expect(prisma.productionOrder.count).toHaveBeenCalledWith({
       where: {
@@ -297,6 +303,21 @@ describe('OrderCancellationService - 2 lỗi Cao đợt 1', () => {
         floorStage: { not: 'FINISHED' },
       },
     });
+  });
+
+  it('mọi SKU còn lại đã Kết thúc, bước hạ dòng mua lỗi -> ghi chú không nói là đã hạ', async () => {
+    for (const lower of [
+      jest.fn().mockResolvedValue(['vật tư tiêu hao']),
+      jest.fn().mockRejectedValue(new Error('db')),
+    ]) {
+      const { svc, prisma, productionInvoices } = make();
+      prisma.productionOrder.count.mockResolvedValue(0);
+      productionInvoices.lowerPurchasesAfterCancel = lower;
+      const o = outcome();
+      await svc.afterApproved(o, 'u1');
+      expect(o.replanNote).toMatch(/chưa hạ xong dòng mua/);
+      expect(o.replanNote).not.toMatch(/chỉ hạ phần/);
+    }
   });
 
   it('còn SKU chạy, đã xuất sắt -> giữ phương án, vẫn tính lại dòng mua ngoài sắt', async () => {

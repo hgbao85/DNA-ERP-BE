@@ -354,6 +354,13 @@ export interface PurchaseDemandDroppedParams {
   neededQty: number;
   /** Số đã chốt mua (phiếu đã ký). */
   signedQty: number;
+  /** Từng quy cách nệm, để lượt tính sau biết tin còn đúng không. */
+  drops?: {
+    spec?: string | null;
+    neededQty: number;
+    signedQty: number;
+    lines?: { id: string; need: number }[];
+  }[];
   buyerIds: string[];
 }
 
@@ -1323,11 +1330,11 @@ const notificationTypeDefinitions = {
     title: (p: PiNotificationParams) =>
       p.sharedPoolOnly
         ? `${p.piCode}: mua gộp tồn chung tính chưa xong`
-        : `${p.piCode}: thiếu dòng mua ngoài sắt`,
+        : `${p.piCode}: dòng mua ngoài sắt tính chưa xong`,
     message: (p: PiNotificationParams) =>
       p.sharedPoolOnly
         ? `Số mua chốt, pat của xưởng có thể còn thừa do bước "${p.errorMessage ?? 'không rõ'}" bị lỗi. Vào Danh mục hệ thống > Định mức vật tư thành phẩm, bấm "Tính mua tồn chung".`
-        : `Tự tạo dòng mua chưa xong ở: ${p.errorMessage ?? 'không rõ'}. Vào Lệnh sản xuất, bấm "Tạo lại" ở dòng lệnh này.`,
+        : `Số mua của lệnh có thể thiếu hoặc còn thừa, chưa xong ở: ${p.errorMessage ?? 'không rõ'}. Vào Lệnh sản xuất, bấm "Tạo lại" ở dòng lệnh này.`,
     link: (p: PiNotificationParams) => ({
       module: 'admin',
       page: p.sharedPoolOnly ? 'master-data' : 'business-data',

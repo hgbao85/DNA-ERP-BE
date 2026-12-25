@@ -3,10 +3,15 @@ import { PurchaseProposalStatus } from '../../generated/prisma/client';
 import { PrismaServiceType } from '../../prisma/prisma.service';
 import { NotificationsService } from '../../modules/notifications/notifications.service';
 import {
+  DemandDrop,
+  DemandDropLine,
+  noticedDrops,
   notifyPurchaseDemandDropped,
+  OpenDemandDrop,
   purchaseUnitLabel,
   PurchaseMaterialNoticeType,
   resolvePurchaseMaterialNotices,
+  sameSpec,
 } from '../../modules/purchase-proposals/purchase-proposal-notify.util';
 import { effectiveOrderQty } from '../../modules/purchase-proposals/purchase-order-qty.util';
 import { floorCountQty, isTinyShortage, roundUpQty } from './countable-unit.util';
@@ -68,8 +73,16 @@ export interface PurchaseRecomputePlan {
   } | null;
   /** Nhu cầu mới thấp hơn số đã ký (PURCHASING) -> báo người mua + Giám đốc, KHÔNG sửa dòng đã ký. */
   demandDropped: { neededQty: number; signedQty: number } | null;
+  /**
+   * NCC còn giao nhiều hơn phần còn thiếu, kể cả do người mua mua tròn lên. `idle`: không còn thiếu gì, hàng đang về đều thừa (số cần
+   * lúc đó chỉ biết là không quá `neededQty`).
+   */
+  overSigned: { neededQty: number; signedQty: number; idle: boolean } | null;
+  /** Các dòng đang ký (trước lượt này), để tin "nhu cầu giảm" nhớ số cần lúc ký của từng dòng. */
+  signedLines: DemandDropLine[];
   /** CHỈ khi gọi với `lowerSignedOnDrop` (luồng huỷ lệnh theo SKU): hạ số CẦN MUA (buyQty) của dòng đã ký xuống nhu cầu mới, xem
-   *  `planSignedLowering`. Rỗng khi không gọi với cờ hoặc nhu cầu không giảm. */
+   *  `planSignedLowering`. Rỗng khi không gọi với cờ hoặc nhu cầu không giảm. "Thay phiếu" (`reopenItemIds`): mọi dòng sắp mở lại.
+   *  Lượt tính thường: dòng được NÂNG số cần, xem `planSignedRaising`. */
   signedLower: SignedLowering[];
 }
 
@@ -85,7 +98,16 @@ export interface SignedLowering {
   buyQty: number;
   /** Ghi orderQty = số này (giữ nguyên số đã ký); null = orderQty đã có sẵn và là số đã ký, không đổi. */
   orderQty: number | null;
+  /**
+   * "Thay phiếu": phiếu sắp in lại nên ghi cả tồn / định mức. 'all' = dòng duy nhất của vật tư, ghi số của lượt vừa tính; 'part' = còn
+   * dòng khác cùng gánh nhu cầu, định mức = đúng phần của dòng (như dòng mua lại phần thiếu).
+   */
+  basis?: 'all' | 'part';
 }
+
+/** Số mua phải ghi vào orderQty để giữ số đã ký khi đổi buyQty; null = orderQty đang là số đã ký. */
+const keptSignedQty = (it: PurchaseRecomputeItem): number | null =>
+  it.orderQty == null || it.orderQty < it.buyQty ? it.buyQty : null;
 
 export function planSignedLowering(
   signed: readonly PurchaseRecomputeItem[],
@@ -104,8 +126,30 @@ export function planSignedLowering(
     out.push({
       itemId: it.id,
       buyQty: Math.round((it.buyQty - cut) * 1e4) / 1e4,
-      orderQty: it.orderQty == null || it.orderQty < it.buyQty ? it.buyQty : null,
+      orderQty: keptSignedQty(it),
     });
+  }
+  return out;
+}
+
+/**
+ * Hàng đang về được tính là đủ cho lệnh (kể cả phần đặt dư, phần của SKU đã huỷ) thì số cần của dòng đã ký phải ghi cả phần đó
+ * (25/12/2026): nhận hàng chỉ giữ cho lệnh tới buyQty, phần vượt vào tồn chung cho lệnh khác lấy - lệnh này thiếu mà không còn dòng
+ * mua nào. Nâng dòng ký trước, không quá số đã đặt nên số mua không đổi. Lệch dưới 0,001 là phần lố, bỏ qua.
+ */
+export function planSignedRaising(
+  signed: readonly PurchaseRecomputeItem[],
+  covered: number,
+): SignedLowering[] {
+  let short = covered - signed.reduce((s, i) => s + Math.max(0, i.buyQty - i.receivedQty), 0);
+  const out: SignedLowering[] = [];
+  for (const it of sortItemsById(signed)) {
+    if (short < 0.001) break;
+    const kept = Math.max(it.buyQty, it.receivedQty);
+    const add = Math.min(short, effectiveOrderQty(it.buyQty, it.orderQty) - kept);
+    if (add <= EPS) continue;
+    short -= add;
+    out.push({ itemId: it.id, buyQty: round4(kept + add), orderQty: null });
   }
   return out;
 }
@@ -192,22 +236,28 @@ const maybePrinted = (i: PurchaseRecomputeItem): boolean =>
  *     chỉ dòng còn dư - dòng đã ghi đủ mà bị coi là dòng thường thì lượt tính lại sau chia khác đi và xoá số người mua đã nhập;
  *  3. dòng thường chưa vào đơn; dòng nhận phần chênh (`target`) lấy hết phần còn lại.
  * Hạ dưới số cần cũ thì số mua dư bị bỏ (planUnsignedWrite). Mua theo cây: mỗi dòng làm tròn lên trong phạm vi tổng.
+ *
+ * `reopening` ("Thay phiếu", 25/12/2026): dòng đã ký sắp về chờ duyệt, chia như dòng đã nằm trong đơn nhưng giữ số đã ký và không nhận
+ * quá số đó - phần cần thêm thành dòng mới (`rest`), đơn đang sửa không tự tăng số mua.
  */
 function splitUnsigned(
   unsigned: readonly PurchaseRecomputeItem[],
   total: number,
   wholeUnits: boolean,
-): Pick<PurchaseRecomputePlan, 'update' | 'otherUpdates' | 'orderQtyReset'> {
+  reopening: readonly PurchaseRecomputeItem[] = [],
+): Pick<PurchaseRecomputePlan, 'update' | 'otherUpdates' | 'orderQtyReset' | 'signedLower'> & {
+  rest: number;
+} {
   const whole = (qty: number): number => (wholeUnits ? roundUpQty(qty) : qty);
   const ordered = (i: PurchaseRecomputeItem): number =>
     whole(effectiveOrderQty(i.buyQty, i.orderQty));
-  const printed = unsigned.filter(maybePrinted);
+  const printed = [...reopening, ...unsigned.filter(maybePrinted)];
   const loose = unsigned.filter((i) => !maybePrinted(i));
   const buyerSet = loose.filter((i) => i.orderQty != null);
   const plain = loose.filter((i) => i.orderQty == null);
-  const target = plain[0] ?? loose[0] ?? unsigned[0];
+  const target: PurchaseRecomputeItem | undefined = plain[0] ?? loose[0] ?? unsigned[0];
 
-  const need = new Map(unsigned.map((i) => [i, 0]));
+  const need = new Map([...unsigned, ...reopening].map((i) => [i, 0]));
   let left = total;
   const give = (line: PurchaseRecomputeItem, upTo: number): void => {
     const current = need.get(line)!;
@@ -218,25 +268,50 @@ function splitUnsigned(
   for (const line of printed) give(line, whole(line.buyQty));
   for (const line of [...printed, ...buyerSet]) give(line, ordered(line));
   for (const line of plain) if (line !== target) give(line, whole(line.buyQty));
-  give(target, Infinity);
+  if (target) give(target, Infinity);
 
   let orderQtyReset: PurchaseRecomputePlan['orderQtyReset'] = null;
   const write = (line: PurchaseRecomputeItem): UnsignedLineWrite => {
     const buyQty = need.get(line)!;
     const w = planUnsignedWrite(line, buyQty);
     orderQtyReset = w.orderQtyReset ?? orderQtyReset;
+    const toPurchased = line.status === PurchaseProposalStatus.NEW && buyQty === 0;
     return {
       itemId: line.id,
       buyQty,
-      clearOrderQty: w.clearOrderQty,
-      toPurchased: line.status === PurchaseProposalStatus.NEW && buyQty === 0,
+      // Dòng về 0 từ trước mà còn số mua đã ký (Thay phiếu): đóng thì bỏ luôn, để lại là hồ sơ ghi đã mua cả lô.
+      clearOrderQty: w.clearOrderQty || (toPurchased && line.orderQty != null),
+      toPurchased,
     };
   };
+  const changed = (i: PurchaseRecomputeItem): boolean => Math.abs(need.get(i)! - i.buyQty) > EPS;
   const otherUpdates = [...printed, ...loose]
-    .filter((i) => i !== target && Math.abs(need.get(i)! - i.buyQty) > EPS)
+    .filter((i) => i !== target && !reopening.includes(i) && changed(i))
     .map(write);
-  return { update: write(target), otherUpdates, orderQtyReset };
+  const signedLower = reopening.map((i) => ({
+    itemId: i.id,
+    buyQty: need.get(i)!,
+    orderQty: changed(i) ? keptSignedQty(i) : null,
+  }));
+  return {
+    update: target ? write(target) : null,
+    otherUpdates,
+    orderQtyReset,
+    signedLower,
+    rest: left,
+  };
 }
+
+/** Tổng số thực mua của các dòng. */
+const signedTotal = (lines: readonly { buyQty: number; orderQty: number | null }[]): number =>
+  round4(lines.reduce((s, i) => s + effectiveOrderQty(i.buyQty, i.orderQty), 0));
+
+/** Phần NCC còn phải giao của các dòng đã ký. */
+const pendingOf = (lines: readonly PurchaseRecomputeItem[]): number =>
+  lines.reduce(
+    (s, i) => s + Math.max(0, effectiveOrderQty(i.buyQty, i.orderQty) - i.receivedQty),
+    0,
+  );
 
 /** Dòng chưa có Giám đốc ký (còn sửa số được). */
 export function isUnsignedStatus(status: PurchaseProposalStatus): boolean {
@@ -257,8 +332,18 @@ export function planPurchaseRecompute(
    * wholeUnits (24/12/2026): vật tư mua theo cây / tấm NGUYÊN. Lúc này `newBuyQty` phải là phần thiếu CHƯA làm tròn (`shortQty` của
    * `nonSteelBuyQty`); hàm này trừ phần chờ về rồi mới làm tròn lên, đúng 1 lần. Làm tròn sớm ở bất kỳ số hạng nào (tồn, giữ chỗ
    * lệnh khác, đã xuất, đang chuyển, chờ về) đều sinh "thiếu giả": đã ký 100, nhận 40,27 -> mua thừa 1 cây.
+   * shortQty (25/12/2026): `newBuyQty` đã làm tròn lên (vật tư tiêu hao) thì truyền thêm số chưa làm tròn, để không coi phần làm tròn
+   * là lệnh cần thêm mà nâng số cần của dòng đã ký.
+   * reopenItemIds, lowerOnly (25/12/2026): xem NonSteelRecomputeOptions.
    */
-  opts: { lowerSignedOnDrop?: boolean; countable?: boolean; wholeUnits?: boolean } = {},
+  opts: {
+    lowerSignedOnDrop?: boolean;
+    reopenItemIds?: readonly bigint[];
+    lowerOnly?: boolean;
+    countable?: boolean;
+    wholeUnits?: boolean;
+    shortQty?: number;
+  } = {},
 ): PurchaseRecomputePlan {
   // Lỗi C: dòng mua tồn chung (sharedPool) không thuộc lệnh nào - lượt tính theo lệnh coi như không có chúng.
   const items = allItems.filter((i) => !i.sharedPool);
@@ -269,14 +354,26 @@ export function planPurchaseRecompute(
     create: null,
     orderQtyReset: null,
     demandDropped: null,
+    overSigned: null,
+    signedLines: [],
     signedLower: [],
   };
   const signed = items.filter((i) => i.status === PurchaseProposalStatus.PURCHASING);
+  plan.signedLines = sortItemsById(signed).map((i) => ({ id: i.id.toString(), need: i.buyQty }));
+  // "Thay phiếu": dòng của đơn đang sửa sắp hết là dòng đã ký, tính như dòng chưa ký; `staying` = dòng đã ký còn lại.
+  // Kho vừa nhận xen giữa thì dòng không mở lại nữa (SupplierOrdersService.revise) - để nguyên.
+  const reopening = signed.filter((i) => opts.reopenItemIds?.includes(i.id) && !i.receivedQty);
+  const staying = signed.filter((i) => !reopening.includes(i));
   const unsigned = items.filter((i) => UNSIGNED.has(i.status));
 
-  const toBuy = (qty: number): number => (opts.wholeUnits ? wholeShortageQty(qty) : qty);
+  const unsignedQty = unsigned.reduce((s, i) => s + i.buyQty, 0);
+  const toBuy = (qty: number): number => {
+    const buyQty = opts.wholeUnits ? wholeShortageQty(qty) : qty;
+    return opts.lowerOnly ? Math.min(buyQty, unsignedQty) : buyQty;
+  };
 
   if (items.length === 0) {
+    if (opts.lowerOnly) return plan;
     const buyQty = toBuy(newBuyQty);
     plan.needQty = buyQty;
     plan.create = { buyQty, toPurchased: buyQty === 0 };
@@ -294,14 +391,11 @@ export function planPurchaseRecompute(
   }
 
   // Phần còn chờ về của các dòng đã ký: hàng đó sẽ về nên không cần mua thêm trên dòng chưa ký.
-  const pendingSigned = signed.reduce(
-    (s, i) => s + Math.max(0, effectiveOrderQty(i.buyQty, i.orderQty) - i.receivedQty),
-    0,
-  );
+  const pendingSigned = pendingOf(staying);
   // Làm tròn 4 số lẻ (đúng scale cột) trước khi so với 0: 36,6 - (101,5 - 64,9) ra 7e-15, không chặn thì đẻ dòng mua số 0.
-  const rest = signed.length > 0 ? Math.max(0, round4(newBuyQty - pendingSigned)) : newBuyQty;
+  const rest = staying.length > 0 ? Math.max(0, round4(newBuyQty - pendingSigned)) : newBuyQty;
   const need =
-    opts.countable === true && isTinyShortage(rest, pendingSigned) && signed.length > 0
+    opts.countable === true && isTinyShortage(rest, pendingSigned) && staying.length > 0
       ? 0
       : toBuy(rest);
 
@@ -309,46 +403,88 @@ export function planPurchaseRecompute(
   // tròn 450, tính lại vẫn cần 406 thì không phải nhu cầu giảm - so với 450 sẽ báo sai ở mọi lần tính lại. Số báo cho người mua
   // vẫn là số thực đã ký mua. Tồn khả dụng đã gồm hàng đã nhận của các dòng này nên cộng lại receivedQty để so cùng gốc.
   const receivedQty = signed.reduce((s, i) => s + i.receivedQty, 0);
-  const signedNeed = signed.reduce((s, i) => s + i.buyQty, 0);
+  // "Thay phiếu": dòng sắp mở lại vẫn còn là dòng đã ký tới khi ghi xong nên tin tính cả chúng - ghi lỗi thì tin vẫn đúng; ghi xong
+  // refreshDemandDropNotices mới trừ ra.
+  const signedNeed = round4(signed.reduce((s, i) => s + i.buyQty, 0));
+  const signedQty = signedTotal(signed);
   const exactNeed = round4(newBuyQty + receivedQty);
   // Số báo cho người mua: còn phải mua thì là số nguyên (cần 89,4 -> 90 cây); đã đủ hàng thì đúng số đã nhận (40,27), không nâng lên 41.
   const neededQty = opts.wholeUnits && newBuyQty > 0 ? roundUpQty(exactNeed) : exactNeed;
+  if (pendingOf(signed) > newBuyQty + EPS) {
+    plan.overSigned = { neededQty, signedQty, idle: newBuyQty <= EPS };
+  }
   const dropped = opts.wholeUnits
     ? roundUpQty(neededQty) < floorCountQty(signedNeed)
     : neededQty < signedNeed - EPS;
-  if (signed.length > 0 && dropped) {
-    plan.demandDropped = {
-      neededQty,
-      signedQty: signed.reduce((s, i) => s + effectiveOrderQty(i.buyQty, i.orderQty), 0),
-    };
-  }
+  if (signed.length > 0 && dropped) plan.demandDropped = { neededQty, signedQty };
   // Hạ về số THẬT (89,4), kể cả khi giảm chưa tới 1 cây nên không báo: "Đóng phần thiếu" mua lại (buyQty - đã nhận) rồi mới làm tròn
   // lên. Hạ về 90 thì làm tròn 2 lần; không hạ (ký 100, nhận 99,3, chỉ còn cần 50) thì mua lại 0,7 - đều thừa 1 cây.
-  if (opts.lowerSignedOnDrop) plan.signedLower = planSignedLowering(signed, exactNeed);
+  if (opts.lowerSignedOnDrop) plan.signedLower = planSignedLowering(staying, exactNeed);
+  if (plan.signedLower.length === 0 && !opts.lowerOnly) {
+    plan.signedLower = planSignedRaising(
+      staying,
+      Math.min(opts.shortQty ?? newBuyQty, pendingSigned),
+    );
+  }
 
   plan.needQty = need;
-  if (unsigned.length > 0) {
-    Object.assign(plan, splitUnsigned(unsigned, need, opts.wholeUnits === true));
-  } else if (need > 0) {
-    plan.create = { buyQty: need, toPurchased: false };
+  const split = splitUnsigned(unsigned, need, opts.wholeUnits === true, reopening);
+  plan.update = split.update;
+  plan.otherUpdates = split.otherUpdates;
+  plan.orderQtyReset = split.orderQtyReset;
+  const tinyRest = opts.countable === true && isTinyShortage(split.rest, need - split.rest);
+  if (split.rest > 0 && !tinyRest) plan.create = { buyQty: split.rest, toPurchased: false };
+  if (reopening.length > 0) {
+    const alone = items.length === 1 && plan.create === null;
+    plan.signedLower.push(
+      ...split.signedLower
+        .map((l): SignedLowering => ({ ...l, basis: alone ? 'all' : 'part' }))
+        // Còn dòng khác mà số cần không đổi thì tồn / định mức lúc ký vẫn khớp.
+        .filter(
+          (l) =>
+            alone ||
+            l.orderQty != null ||
+            l.buyQty !== items.find((i) => i.id === l.itemId)!.buyQty,
+        ),
+    );
   }
   return plan;
 }
 
-/** Ghi `plan.signedLower` (luồng huỷ lệnh theo SKU) trong transaction tính lại của service gọi. */
+type LineBasis = { actualStock: number; appliedWastePct: number; requiredQty: number };
+
+/**
+ * Ghi `plan.signedLower` trong transaction tính lại của service gọi. `printed`: tồn / định mức lượt vừa tính cùng các dòng của vật tư,
+ * cho dòng sắp in lại phiếu ("Thay phiếu").
+ */
 export async function applySignedLowering(
   tx: { purchaseProposalItem: { update(args: object): Promise<unknown> } },
   lowerings: readonly SignedLowering[],
+  printed?: {
+    lines: readonly { id: bigint; reorderOfItemId?: bigint | null }[];
+    computed: LineBasis;
+  },
 ): Promise<void> {
   for (const l of lowerings) {
+    const part = { actualStock: 0, appliedWastePct: 0, requiredQty: l.buyQty };
+    const basis =
+      l.basis === 'part'
+        ? part
+        : lineBasisOf(
+            printed?.lines.find((i) => i.id === l.itemId),
+            l.buyQty,
+            printed?.computed ?? part,
+          );
     await tx.purchaseProposalItem.update({
       where: { id: l.itemId },
-      data: { buyQty: l.buyQty, ...(l.orderQty != null ? { orderQty: l.orderQty } : {}) },
+      data: {
+        buyQty: l.buyQty,
+        ...(l.orderQty != null ? { orderQty: l.orderQty } : {}),
+        ...(l.basis && printed ? basis : {}),
+      },
     });
   }
 }
-
-type LineBasis = { actualStock: number; appliedWastePct: number; requiredQty: number };
 
 /**
  * "Tồn / % hao hụt / định mức lúc tính" ghi lên dòng mua (in ra phiếu đề xuất). Dòng mua lại phần thiếu giữ cách ghi đã chốt
@@ -406,6 +542,9 @@ export interface PurchaseRecomputeEvent {
   spec?: string | null;
   orderQtyReset?: PurchaseRecomputePlan['orderQtyReset'];
   demandDropped?: PurchaseRecomputePlan['demandDropped'];
+  /** NCC còn giao thừa: tin "nhu cầu giảm" đang mở chỉ đóng khi nhu cầu đã tăng lại bằng số cần lúc ký. */
+  overSigned?: PurchaseRecomputePlan['overSigned'];
+  signedLines?: PurchaseRecomputePlan['signedLines'];
   /** Tổng còn phải mua ở dòng chưa ký. 0 = không còn số nào để nhập lại nên tin "nhập lại số mua" đang mở hết đúng. */
   needQty?: number;
 }
@@ -413,7 +552,8 @@ export interface PurchaseRecomputeEvent {
 /**
  * Gom kết quả tính lại của 1 vật tư để service gửi / đóng thông báo sau commit. Luôn trả sự kiện (04/12/2026): plan không có
  * "số mua bị đặt lại" / "nhu cầu giảm" cũng là tin cần biết - "nhu cầu giảm" đang mở của vật tư này đã hết đúng (nhu cầu
- * tăng lại), `emitPurchaseRecomputeNotifications` sẽ đóng nó.
+ * tăng lại), `emitPurchaseRecomputeNotifications` sẽ đóng nó. Trừ khi NCC vẫn đang giao thừa (25/12/2026): huỷ SKU hạ số cần của dòng
+ * đã ký xong thì lượt sau so số cần với số cần sẽ thấy "không giảm", trong khi người mua chưa làm việc với NCC.
  */
 export function eventFromPlan(
   materialId: bigint,
@@ -423,6 +563,8 @@ export function eventFromPlan(
     materialId,
     orderQtyReset: plan.orderQtyReset,
     demandDropped: plan.demandDropped,
+    overSigned: plan.overSigned,
+    signedLines: plan.signedLines,
     needQty: plan.needQty,
   };
 }
@@ -481,42 +623,36 @@ export async function notifyPurchaseOrderQtyReset(
   }
 }
 
+const noticeKey = (type: PurchaseMaterialNoticeType, piId: bigint, materialId: bigint): string =>
+  `${type}:${piId}:${materialId}`;
+
 /**
- * Trong các tin hết đúng (`stale`: loại tin -> vật tư), tin nào của lệnh còn đang mở (khoá `<loại>:<piId>:<materialId>`). 1 truy vấn cho cả lệnh, lượt tính lại thường
- * (không có gì mở) không phát sinh thêm truy vấn theo từng vật tư. Best-effort: lỗi thì ghi log, trả rỗng.
+ * Các tin của lệnh còn đang mở, theo khoá dedupe. 1 truy vấn cho cả lệnh, lượt tính lại thường (không có gì mở) không phát sinh thêm
+ * truy vấn theo từng vật tư. Best-effort: lỗi thì ghi log, trả rỗng.
  */
 async function findOpenNotices(
   prisma: PrismaServiceType,
   productionInvoiceId: bigint,
-  stale: Record<PurchaseMaterialNoticeType, bigint[]>,
-): Promise<[PurchaseMaterialNoticeType, bigint[]][]> {
-  const wanted = (Object.entries(stale) as [PurchaseMaterialNoticeType, bigint[]][]).filter(
-    ([, ids]) => ids.length > 0,
-  );
-  if (wanted.length === 0) return [];
+  types: PurchaseMaterialNoticeType[],
+): Promise<Map<string | null, OpenDemandDrop>> {
+  if (types.length === 0) return new Map();
   try {
     const open = await prisma.notification.findMany({
       where: {
-        OR: wanted.map(([type]) => ({
+        OR: types.map((type) => ({
           type,
           dedupeKey: { startsWith: `${type}:${productionInvoiceId}:` },
         })),
         recipients: { some: { resolvedAt: null } },
       },
-      select: { dedupeKey: true },
+      select: { dedupeKey: true, data: true },
     });
-    const openKeys = new Set(open.map((n) => n.dedupeKey));
-    return wanted
-      .map(([type, ids]): [PurchaseMaterialNoticeType, bigint[]] => [
-        type,
-        ids.filter((id) => openKeys.has(`${type}:${productionInvoiceId}:${id}`)),
-      ])
-      .filter(([, ids]) => ids.length > 0);
+    return new Map(open.map((n) => [n.dedupeKey, (n.data ?? {}) as OpenDemandDrop]));
   } catch (error) {
     logger.error(
       `Failed to read open recompute notices (PI ${productionInvoiceId}): ${(error as Error).message}`,
     );
-    return [];
+    return new Map();
   }
 }
 
@@ -549,28 +685,60 @@ async function withoutUnsignedLines(
   }
 }
 
-/** Tin "nhu cầu giảm" chung cho cả vật tư: nhiều quy cách nệm cùng giảm thì gộp 1 tin, không thì tin sau đè tin trước. */
-function demandDropsByMaterial(events: PurchaseRecomputeEvent[]) {
-  const byMaterial = new Map<
-    bigint,
-    { spec?: string | null; neededQty: number; signedQty: number }[]
-  >();
-  for (const { materialId, spec, demandDropped } of events) {
-    if (!demandDropped) continue;
-    const list = byMaterial.get(materialId) ?? [];
-    byMaterial.set(materialId, [...list, { spec, ...demandDropped }]);
-  }
-  return [...byMaterial].map(([materialId, drops]) => ({
-    materialId,
-    spec:
-      drops.length === 1
-        ? drops[0].spec
-        : drops
-            .map((d) => `${d.spec || 'để trống'}: cần ${d.neededQty}, đã ký ${d.signedQty}`)
-            .join('; quy cách '),
-    neededQty: round4(drops.reduce((sum, d) => sum + d.neededQty, 0)),
-    signedQty: round4(drops.reduce((sum, d) => sum + d.signedQty, 0)),
+/** Các dòng đang ký kèm số cần lúc ký: huỷ SKU hạ luôn `buyQty` nên giữ số cao nhất đã ghi trong tin. */
+const withSignedNeed = (
+  signed: readonly DemandDropLine[] = [],
+  was: readonly DemandDropLine[] = [],
+): DemandDropLine[] =>
+  signed.map(({ id, need }) => ({
+    id,
+    need: Math.max(need, was.find((l) => l.id === id)?.need ?? 0),
   }));
+
+/**
+ * Tin đang mở còn đúng với quy cách này: NCC vẫn giao thừa mà nhu cầu chưa về lại số cần lúc ký của các dòng đang ký. Tới mức đó thì
+ * phần thừa chỉ còn là người mua mua tròn lên. Tin gửi trước 25/12/2026 không ghi dòng: chỉ giữ khi nhu cầu không tăng.
+ */
+function stillDropped(ev: PurchaseRecomputeEvent, was: DemandDrop | undefined): DemandDrop | null {
+  const over = ev.overSigned;
+  if (!was || !over) return null;
+  const lines = was.lines && withSignedNeed(ev.signedLines, was.lines);
+  const recovered = lines
+    ? over.neededQty >= lines.reduce((sum, l) => sum + l.need, 0) - EPS
+    : over.neededQty > was.neededQty + EPS;
+  if (!over.idle && recovered) return null;
+  return {
+    spec: ev.spec,
+    neededQty: over.idle ? Math.min(was.neededQty, over.neededQty) : over.neededQty,
+    signedQty: over.signedQty,
+    lines,
+  };
+}
+
+/** Còn quy cách nào giao thừa thì ghi tin (chung cho cả vật tư), hết thì đóng tin đang mở. */
+async function syncDemandDropNotice(
+  prisma: PrismaServiceType,
+  notifications: NotificationsService,
+  key: { productionInvoiceId: bigint; materialId: bigint },
+  drops: DemandDrop[],
+  open: OpenDemandDrop | undefined,
+  actorUserId?: string | null,
+): Promise<void> {
+  if (drops.length > 0) {
+    await notifyPurchaseDemandDropped(
+      prisma,
+      notifications,
+      { ...key, drops },
+      { open, actorUserId },
+    );
+  } else if (open) {
+    await resolvePurchaseMaterialNotices(
+      notifications,
+      key.productionInvoiceId,
+      [key.materialId],
+      ['PURCHASE_DEMAND_DROPPED'],
+    );
+  }
 }
 
 export async function emitPurchaseRecomputeNotifications(
@@ -581,18 +749,21 @@ export async function emitPurchaseRecomputeNotifications(
   actorUserId?: string | null,
 ): Promise<void> {
   // Tin cũ hết đúng thì đóng: vật tư không còn "nhu cầu giảm" dưới số đã ký; vật tư không còn dòng nào phải nhập lại số mua.
-  // Tin chung cho cả vật tư: 1 quy cách còn giảm thì chưa đóng.
-  const dropped = new Set(events.filter((ev) => ev.demandDropped).map((ev) => ev.materialId));
-  const open = await findOpenNotices(prisma, productionInvoiceId, {
-    PURCHASE_DEMAND_DROPPED: events.map((ev) => ev.materialId).filter((id) => !dropped.has(id)),
-    PURCHASE_ORDER_QTY_RESET: events.filter((ev) => ev.needQty === 0).map((ev) => ev.materialId),
-  });
-  for (const [type, ids] of open) {
-    const materialIds =
-      type === 'PURCHASE_ORDER_QTY_RESET'
-        ? await withoutUnsignedLines(prisma, productionInvoiceId, ids)
-        : ids;
-    await resolvePurchaseMaterialNotices(notifications, productionInvoiceId, materialIds, [type]);
+  const resetDone = events.filter((ev) => ev.needQty === 0).map((ev) => ev.materialId);
+  const open = await findOpenNotices(prisma, productionInvoiceId, [
+    ...(events.length > 0 ? (['PURCHASE_DEMAND_DROPPED'] as const) : []),
+    ...(resetDone.length > 0 ? (['PURCHASE_ORDER_QTY_RESET'] as const) : []),
+  ]);
+  const openReset = resetDone.filter((id) =>
+    open.has(noticeKey('PURCHASE_ORDER_QTY_RESET', productionInvoiceId, id)),
+  );
+  if (openReset.length > 0) {
+    await resolvePurchaseMaterialNotices(
+      notifications,
+      productionInvoiceId,
+      await withoutUnsignedLines(prisma, productionInvoiceId, openReset),
+      ['PURCHASE_ORDER_QTY_RESET'],
+    );
   }
   for (const ev of events) {
     if (ev.orderQtyReset) {
@@ -610,12 +781,112 @@ export async function emitPurchaseRecomputeNotifications(
       );
     }
   }
-  for (const drop of demandDropsByMaterial(events)) {
-    await notifyPurchaseDemandDropped(
+  for (const materialId of new Set(events.map((ev) => ev.materialId))) {
+    const notice = open.get(noticeKey('PURCHASE_DEMAND_DROPPED', productionInvoiceId, materialId));
+    const drops = events.flatMap((ev): DemandDrop[] => {
+      if (ev.materialId !== materialId) return [];
+      const was = notice && noticedDrops(notice).find((d) => sameSpec(d, ev));
+      const drop = ev.demandDropped
+        ? {
+            spec: ev.spec,
+            ...ev.demandDropped,
+            lines: withSignedNeed(ev.signedLines, was?.lines),
+          }
+        : stillDropped(ev, was);
+      return drop ? [drop] : [];
+    });
+    await syncDemandDropNotice(
       prisma,
       notifications,
-      { productionInvoiceId, ...drop },
+      { productionInvoiceId, materialId },
+      drops,
+      notice,
       actorUserId,
+    );
+  }
+}
+
+/**
+ * Xét lại tin "nhu cầu giảm" đang mở theo các dòng ĐANG ký của vật tư (25/12/2026), sau khi có dòng vào / rời nhóm đã ký (duyệt đơn,
+ * Thay phiếu, Đóng phần thiếu, nhận đủ hàng): hết thừa thì đóng, còn thừa thì ghi số mới. Số cần trong tin gồm cả hàng đã nhận của các
+ * dòng ghi trong tin, dòng nào đã rời nhóm thì trừ phần của nó - gọi lại bao nhiêu lần cũng ra cùng số. Best-effort: lỗi thì ghi log,
+ * để nguyên tin.
+ */
+export async function refreshDemandDropNotices(
+  prisma: PrismaServiceType,
+  notifications: NotificationsService,
+  productionInvoiceId: bigint,
+  materialIds: readonly bigint[],
+): Promise<void> {
+  const open = await findOpenNotices(prisma, productionInvoiceId, ['PURCHASE_DEMAND_DROPPED']);
+  const notices = [...new Set(materialIds)].flatMap((materialId) => {
+    const notice = open.get(noticeKey('PURCHASE_DEMAND_DROPPED', productionInvoiceId, materialId));
+    return notice ? [{ materialId, notice, was: noticedDrops(notice) }] : [];
+  });
+  if (notices.length === 0) return;
+  try {
+    const noticed = notices.flatMap(({ was }) => was.flatMap((d) => d.lines ?? []));
+    const rows = await prisma.purchaseProposalItem.findMany({
+      where: {
+        OR: [
+          { id: { in: noticed.map((l) => BigInt(l.id)) } },
+          {
+            materialId: { in: notices.map((n) => n.materialId) },
+            sharedPool: false,
+            proposal: { productionInvoiceId },
+            status: PurchaseProposalStatus.PURCHASING,
+          },
+        ],
+      },
+      select: {
+        id: true,
+        materialId: true,
+        spec: true,
+        status: true,
+        buyQty: true,
+        orderQty: true,
+        receivedQty: true,
+      },
+      orderBy: { id: 'asc' },
+    });
+    for (const { materialId, notice, was } of notices) {
+      const drops = was.flatMap((d): DemandDrop[] => {
+        const signed = rows.filter(
+          (r) =>
+            r.status === PurchaseProposalStatus.PURCHASING &&
+            r.materialId === materialId &&
+            sameSpec(r, d),
+        );
+        const left = rows.filter(
+          (r) =>
+            r.status !== PurchaseProposalStatus.PURCHASING &&
+            d.lines?.some((l) => l.id === r.id.toString()),
+        );
+        const received = left.reduce((sum, r) => sum + r.receivedQty.toNumber(), 0);
+        const neededQty = round4(Math.max(0, d.neededQty - received));
+        const lines = signed.map((r) => ({
+          id: r.id.toString(),
+          buyQty: r.buyQty.toNumber(),
+          orderQty: r.orderQty?.toNumber() ?? null,
+        }));
+        const signedQty = signedTotal(lines);
+        if (signedQty <= neededQty + EPS) return [];
+        const need = lines.map(({ id, buyQty }) => ({ id, need: buyQty }));
+        return [
+          { spec: d.spec, neededQty, signedQty, lines: d.lines && withSignedNeed(need, d.lines) },
+        ];
+      });
+      await syncDemandDropNotice(
+        prisma,
+        notifications,
+        { productionInvoiceId, materialId },
+        drops,
+        notice,
+      );
+    }
+  } catch (error) {
+    logger.error(
+      `Failed to refresh demand-drop notices (PI ${productionInvoiceId}): ${(error as Error).message}`,
     );
   }
 }

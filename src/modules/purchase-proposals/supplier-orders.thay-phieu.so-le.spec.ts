@@ -170,6 +170,16 @@ describe('SupplierOrdersService.revise - trả phần chênh làm tròn cũ (Tha
     expect(resetsOrderQtyOf11()).toBe(true);
   });
 
+  it('25/12/2026: số cần vừa được nâng quá số trước khi làm tròn (0,1 -> 0,4): cũng về null, không ghi số mua thấp hơn số cần', async () => {
+    prisma.supplierOrder.findUnique.mockResolvedValue(
+      approvedOrder([item(10n, 0.95, null), item(11n, 0.4, 1.05)]),
+    );
+
+    await service.revise('90', 'Gỡ dòng A', 'buyer-1', ['PURCHASER']);
+
+    expect(resetsOrderQtyOf11()).toBe(true);
+  });
+
   it('người mua đã sửa tay orderQty (khác after trong audit): giữ nguyên, không ghi orderQty', async () => {
     prisma.supplierOrder.findUnique.mockResolvedValue(
       approvedOrder([item(10n, 0.95, null), item(11n, 0.1, 3)]),

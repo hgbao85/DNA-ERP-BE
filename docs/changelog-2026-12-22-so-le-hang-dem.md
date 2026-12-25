@@ -209,9 +209,72 @@ cảnh báo) và báo 4 lỗi. Đã sửa, test viết trước và đỏ đúng
   - Sửa cách viết hoặc điền thêm quy cách nệm trong định mức SAU khi đã ký: máy coi là quy cách khác và mua đủ lại, người mua nhận tin
     "nhu cầu giảm" của quy cách cũ để chỉnh.
   - Huỷ SKU mà vật tư (hoặc quy cách) chỉ SKU đó dùng: dòng mua về 0 nhưng phần tồn đang giữ chỉ nhả khi cả lệnh Kết thúc.
-  - Nút đó không hạ số cần của dòng đã ký (chỉ báo người mua "nhu cầu giảm"); huỷ SKU và nạp lại định mức mới hạ.
+  - Nút đó không hạ số cần của dòng đã ký (chỉ báo người mua "nhu cầu giảm"); huỷ SKU, nạp lại định mức và Thay phiếu (25/12) mới hạ.
   - Phần hao không được giữ chỗ: 2 lệnh đều đã đủ nhu cầu gốc, chỉ thiếu phần hao thì có thể cùng trông vào một phần tồn dư, không mua lại.
 - Không migration, không biến môi trường mới.
+
+## Dòng mua hết nhu cầu rời đơn thì đóng luôn (25/12)
+
+- **Lỗi (gốc có từ 23/11):** dòng mua đã ký bị hạ "Cần mua" về 0 (huỷ SKU, đổi quy cách nệm) vẫn giữ số đã ký ở "Số mua". Người mua làm
+  theo tin báo, "Thay phiếu" rồi gỡ dòng hoặc huỷ đơn, thì dòng quay lại "Vật tư chờ vào đơn" với Cần mua 0, Số mua cũ, và lập đơn lại
+  được: đặt thừa cả lô.
+- **BE:**
+  - Gỡ dòng / huỷ đơn: dòng có Cần mua bằng 0 đóng luôn, trong cùng lượt ghi và cùng khoá. Dòng còn cần mua vẫn quay về chờ lập đơn với số
+    mua người mua đã nhập. Đóng tin "n vật tư cần mua" khi đề xuất không còn dòng chờ. Nhật ký của 2 thao tác này ghi cùng lượt và kèm
+    các dòng vừa đóng.
+  - Lập đơn: từ chối dòng Cần mua 0, nêu mã vật tư.
+  - Sửa số mua: Cần mua 0 thì không nhận số mua 0. Trước đây lưu được rồi ký thì dòng "Đang mua" số 0 kẹt lại, kho không nhận được, "Đóng
+    phần thiếu" cũng từ chối.
+  - Sắt cây, duyệt phương án cắt: dòng chưa ký Cần mua 0 mà còn số đã đặt đang gánh một phần kế hoạch thì ghi phần đó vào "Cần mua". Để 0 thì
+    người mua gỡ dòng, lệnh thiếu sắt.
+- **FE:** hộp "Huỷ đơn" và hướng dẫn Mua hàng ghi thêm luật này.
+- Không migration, không biến môi trường mới.
+- **Kiểm tra:** test tái hiện chạy đỏ trước khi sửa; tích hợp 7 bộ / 213 ca (tệp mới `dong-mua-het-nhu-cau.integration.spec.ts` 7 ca), đơn
+  vị liên quan 53 bộ / 1.511 ca, FE đạt. Bấm trên app thử: gỡ dòng, huỷ đơn lẫn dòng còn cần, nhập số mua 0, 375 px.
+- Giới hạn đã biết (có từ trước, chưa sửa): dòng đã ký chỉ bị hạ một phần (cần 5, đã ký 100) mà gỡ khỏi đơn thì "Số mua" vẫn là 100 kèm
+  nhãn "Mua dư", người mua phải tự sửa. Chờ quản lý trả lời có bỏ số cũ hay không.
+
+## Thay phiếu tính lại số cần, huỷ SKU cuối hạ dòng mua, Lịch sử đủ dòng (25/12)
+
+- **3 lỗi có từ trước:**
+  - Nhu cầu giảm ở lượt tính thường (kể cả nút "Tạo lại dòng mua ngoài sắt") chỉ báo người mua, dòng đã ký giữ số cần cũ. Người mua làm theo
+    tin, Thay phiếu rồi gỡ dòng, thì dòng quay lại "Vật tư chờ vào đơn" với cả lô cũ.
+  - Huỷ SKU khi mọi SKU còn lại đã Kết thúc: dòng mua của SKU huỷ không được hạ.
+  - Dòng Cần mua 0 mà giữ đơn, nhận đủ hàng: không hiện ở "Lịch sử đã mua".
+- **BE, Thay phiếu:** tính lại "Cần mua" của các dòng sắp mở lại TRƯỚC khi đơn về chờ duyệt, cả tăng lẫn giảm; "Số mua" giữ như phiếu đã ký.
+  Hàng đang về ở đơn khác được trừ. Cần nhiều hơn số đã ký thì phần hơn thành dòng mua mới. Phiếu in lại ghi định mức / tồn của lượt vừa
+  tính. Không tính lại: sắt cây (chỉ tính khi duyệt phương án cắt), vật tư mua chung cho xưởng, lệnh mà mọi SKU đã Kết thúc. Tính lỗi thì vẫn
+  Thay phiếu được, Admin nhận tin để bấm "Tạo lại". Kho nhận hết hàng đúng lúc đó thì báo lỗi, đơn giữ phiếu ký.
+- **BE, hàng đang về được giữ cho lệnh:** lượt tính lại coi hàng đang về là đủ cho lệnh (kể cả phần đặt dư, phần của SKU đã huỷ) thì ghi luôn phần
+  đó vào "Cần mua" của dòng đã ký; "Số mua" không đổi. Trước đây Kho nhận hàng chỉ giữ cho lệnh tới "Cần mua", phần còn lại vào tồn chung cho
+  lệnh khác lấy. Ví dụ: ký đơn A 60, đơn B 40, huỷ 1 SKU còn cần 25, Thay phiếu đơn A thì đơn B nay ghi cần 25 (trước là 0). Kho nhận hàng
+  đúng lúc lượt tính đang chạy thì nhận theo "Cần mua" mới. Sắt cây chưa áp phần này (xem Giới hạn đã biết).
+- **BE, huỷ SKU khi SKU còn lại đã Kết thúc:** dòng mua ngoài sắt hạ về phần của SKU đã xong (dòng đã ký giữ số đã đặt), không mua thêm, không
+  giữ chỗ lại. Lỗi thì ghi chú huỷ nói rõ "chưa hạ xong", Admin nhận tin và nút "Tạo lại" ở lệnh đó hạ nốt.
+- **BE, thông báo:**
+  - Tin "nhu cầu giảm" còn mở khi nhà cung cấp vẫn đang giao nhiều hơn phần còn thiếu, tới khi nhu cầu về lại số cần lúc ký. Trước đây lượt
+    tính kế tiếp đóng mất tin khi người mua chưa làm việc với nhà cung cấp. Nệm nhiều quy cách thì xét từng quy cách. Áp cả sắt cây.
+  - Thay phiếu, ký lại, "Đóng phần thiếu" hoặc nhận đủ hàng xong thì xét lại tin này theo các dòng còn đang ký: hết thừa thì đóng, còn thừa
+    thì ghi số mới. Tin nhớ số cần lúc ký của từng dòng mua, nên 1 phiếu nhận đủ nhiều dòng vẫn ra đúng số. Mục đang chờ gom vào tin sáng của
+    Giám đốc cũng đổi theo.
+  - Số trong tin chỉ được sửa tại chỗ khi phần thừa không tăng, không bật lại "chưa đọc". Phần thừa tăng thêm, hoặc vật tư vừa giao cho
+    người mua khác, thì mới gửi lại.
+  - Tin "n vật tư cần mua" chỉ đếm dòng còn chờ người mua (trước đây đếm cả dòng đã ký), hết dòng chờ thì tự đóng, kể cả khi dòng chờ cuối
+    cùng là hàng mua chung của xưởng.
+  - Tin Admin "dòng mua ngoài sắt tính chưa xong" nói rõ số mua có thể thiếu hoặc còn thừa.
+- **FE:** "Lịch sử đã mua" hiện mọi dòng đã nhận hàng; nhận ít hơn số đặt thì ghi thêm "đã nhận X". Hộp Thay phiếu viết lại thành 3 ý, màn hình chờ
+  tối đa 3 phút. Hướng dẫn Mua hàng cập nhật theo.
+- Không migration, không biến môi trường mới.
+- **Kiểm tra:** test đơn vị liên quan 205 bộ / 5.359 ca đạt; test tích hợp trên DB test 22 bộ, 559/562 ca đạt. 3 ca đỏ đều có từ trước (đỏ từ
+  18-19/12): `n1-nhom1` 1 ca, `pull-1912-phieu-sat-trung` 2 ca. Ca của 3 lỗi chính chạy đỏ trên code cũ trước khi sửa; vài ca phần tin ở
+  lượt sửa cuối chỉ chạy trên code mới. Build, eslint, prettier sạch. FE:
+  tsc, eslint, 18 ca vitest đạt; bấm thử hộp Thay phiếu và Lịch sử đã mua ở màn rộng và 375 px.
+- Giới hạn đã biết (có từ trước, chưa sửa):
+  - Huỷ SKU đã xuất vật tư tiêu hao: phần đã xuất cho SKU huỷ vẫn được tính là "đã có" cho SKU còn chạy, nên có thể mua thiếu.
+  - Bước chạy bù sau khi máy chủ khởi động lại không hạ dòng mua của SKU huỷ, Admin bấm "Tạo lại".
+  - Trang Tệp đính kèm (Admin) ghi số 0 cho dòng Cần mua 0 đã nhận hàng.
+  - Sắt cây: nhu cầu tăng mà phần đặt dư đã che (cần 40, đặt 50, nay cần 48) thì "Cần mua" chưa tăng theo, Kho nhận 50 chỉ giữ cho lệnh 40;
+    xuất sắt cho lệnh bị chặn ở 40 tới lần duyệt phương án cắt sau.
 
 ## Ghi chú deploy
 
@@ -226,6 +289,8 @@ cảnh báo) và báo 4 lỗi. Đã sửa, test viết trước và đỏ đúng
 - Bản sửa 23/12 (góp ý IT phía kho): không migration. Đơn đã duyệt theo cách cũ có vật tư về 2 kho (phần chênh dồn về 1 kho) vẫn lẻ ở
   từng kho: kho nhận vượt có lý do hoặc "Đóng phần thiếu", hoặc Thay phiếu rồi duyệt lại (tính theo cách mới). Đơn nháp đã in phiếu xin
   ký trước bản sửa thì in lại (số tổng có thể đổi, vd 2.477 → 2.478).
+- Bản sửa 25/12 (dòng hết nhu cầu): trước deploy đếm (chỉ đọc) dòng mua chưa ký, chưa vào đơn, Cần mua 0. Có dòng nào thì Admin bấm "Tạo
+  lại dòng mua ngoài sắt" ở lệnh đó để đóng (sắt cây và lệnh đã Kết thúc thì phải đóng tay). Bản sao dữ liệu thử ở máy: 0.
 
 ## Chưa làm (việc riêng)
 

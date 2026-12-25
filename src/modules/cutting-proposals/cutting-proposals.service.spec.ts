@@ -3427,6 +3427,7 @@ describe('CuttingProposalsService', () => {
     /** Dòng đề xuất mua đã tồn tại của PI - nguồn tính "đang về" (chỉ dòng PURCHASING, như câu truy vấn thật lọc). */
     const mockExistingPurchaseItems = (
       items: {
+        id?: bigint;
         materialId: bigint;
         status: PurchaseProposalStatus;
         buyQty: number;
@@ -3443,6 +3444,7 @@ describe('CuttingProposalsService', () => {
               ? items
                   .filter((i) => !args.where?.status || i.status === args.where.status)
                   .map((i) => ({
+                    id: i.id ?? 5000n,
                     materialId: i.materialId,
                     status: i.status,
                     buyQty: { toNumber: () => i.buyQty },
@@ -3814,7 +3816,12 @@ describe('CuttingProposalsService', () => {
         mockGrossLines([{ materialId: 30n, buyBars: opts.gross }], 5900);
         if (opts.heldOfLine) mockReservations([{ lengthMm: 5900, held: opts.heldOfLine }]);
         mockExistingPurchaseItems(
-          opts.existing.map((e) => ({ materialId: 30n, receivedQty: 0, ...e })),
+          opts.existing.map((e, i) => ({
+            id: 5000n + BigInt(i),
+            materialId: 30n,
+            receivedQty: 0,
+            ...e,
+          })),
         );
         mockOpenPurchaseProposal({
           id: 900n,
@@ -3981,6 +3988,30 @@ describe('CuttingProposalsService', () => {
         );
       });
 
+      it('đã hạ số cần về 40 lúc huỷ SKU, NCC vẫn giao 110: duyệt phương án sau vẫn giữ tin nhu cầu giảm', async () => {
+        Object.assign(prisma, {
+          notification: {
+            findMany: jest.fn().mockResolvedValue([
+              {
+                dedupeKey: 'PURCHASE_DEMAND_DROPPED:50:30',
+                data: { neededQty: 40, signedQty: 110 },
+              },
+            ]),
+          },
+        });
+        const signed = { status: PurchaseProposalStatus.PURCHASING, buyQty: 40, orderQty: 110 };
+        await setupApprove({
+          gross: 40,
+          existing: [signed],
+          proposalItems: [{ id: 5000n, ...signed }],
+        });
+
+        expect(notificationsService.resolveByDedupeKey).not.toHaveBeenCalledWith(
+          'PURCHASE_DEMAND_DROPPED',
+          expect.anything(),
+        );
+      });
+
       it('chỉ còn dòng đã nhận đủ (PURCHASED) nhận vượt: KHÔNG báo nhu cầu giảm', async () => {
         await setupApprove({
           gross: 40,
@@ -4071,6 +4102,35 @@ describe('CuttingProposalsService', () => {
           data: expect.objectContaining({ buyQty: 100 }) as unknown,
         });
       });
+
+      // 25/12/2026: dòng cần 0 rời đơn là đóng luôn, nên phần kế hoạch nó đang gánh phải nằm ở số cần, nếu không người mua gỡ là thiếu sắt.
+      it.each([
+        { need: 100, first: 70, carried: 30 },
+        { need: 20, first: 0, carried: 20 },
+        { need: 0, first: 0, carried: null },
+      ])(
+        'dòng chưa ký cần 0, đã đặt 30 và phải mua $need: dòng đó gánh $carried thì ghi vào số cần',
+        async ({ need, first, carried }) => {
+          await setupApprove({
+            gross: need,
+            existing: [
+              { status: PurchaseProposalStatus.NEW, buyQty: 100 },
+              { status: PurchaseProposalStatus.NEW, buyQty: 0, orderQty: 30 },
+            ],
+            proposalItems: [
+              { id: 5000n, status: PurchaseProposalStatus.NEW, buyQty: 100 },
+              { id: 5001n, status: PurchaseProposalStatus.NEW, buyQty: 0, orderQty: 30 },
+            ],
+          });
+
+          const writes = (
+            prisma.purchaseProposalItem.update.mock.calls as [
+              { where: { id: bigint }; data: { buyQty: number } },
+            ][]
+          ).map(([a]) => [a.where.id, a.data.buyQty]);
+          expect(writes).toEqual([...(carried === null ? [] : [[5001n, carried]]), [5000n, first]]);
+        },
+      );
     });
 
     // 04/12/2026: mỗi cây sắt của lệnh nằm đúng 1 ngăn - đã xuất / đang giữ / đang về / tồn tự do / phải mua.

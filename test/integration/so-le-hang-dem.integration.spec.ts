@@ -268,7 +268,7 @@ describe('Số lẻ hàng đếm 22/12 (service + Postgres thật)', () => {
     it('P1-AC8: Thay phiếu rồi duyệt lại không nhân đôi; gỡ 1 dòng rồi duyệt thì chỉ bù phần lẻ còn thiếu', async () => {
       const mat = await L.mkMaterial('AC8', 'Cái');
       const supplier = await S.mkSupplier();
-      const [a, b, c] = await S.mkLines(mat, [10.4, 10.4, 10.4]);
+      const [a, b, c] = await S.mkLines(mat, [10.4, 10.4, 10.4], { needed: true });
       const orderId = await S.mkOrder(supplier.id, [a, b, c]);
       await S.approve(orderId);
       expect((await S.row(c)).orderQty).toBeCloseTo(11.2, 4); // 10,4 + 0,8 -> tổng 32
@@ -295,7 +295,7 @@ describe('Số lẻ hàng đếm 22/12 (service + Postgres thật)', () => {
     it('P1-AC8 (Thay phiếu chồng): A 0,95 + B 0,1 duyệt -> B 1,05; Thay phiếu gỡ A, duyệt lại -> B tổng hiệu lực 1, không phải 2; audit ghi trong transaction duyệt', async () => {
       const mat = await L.mkMaterial('AC8CHONG', 'Cái');
       const supplier = await S.mkSupplier();
-      const [a, b] = await S.mkLines(mat, [0.95, 0.1]);
+      const [a, b] = await S.mkLines(mat, [0.95, 0.1], { needed: true });
       const orderId = await S.mkOrder(supplier.id, [a, b]);
       await S.approve(orderId);
       expect((await S.row(a)).orderQty).toBeNull();
@@ -320,7 +320,7 @@ describe('Số lẻ hàng đếm 22/12 (service + Postgres thật)', () => {
     it('P1-AC8 (Thay phiếu chồng, số tay): người mua sửa tay số mua của B sau Thay phiếu thì duyệt lại giữ số tay', async () => {
       const mat = await L.mkMaterial('AC8TAY', 'Cái');
       const supplier = await S.mkSupplier();
-      const [a, b] = await S.mkLines(mat, [0.95, 0.1]);
+      const [a, b] = await S.mkLines(mat, [0.95, 0.1], { needed: true });
       const orderId = await S.mkOrder(supplier.id, [a, b]);
       await S.approve(orderId);
       expect((await S.row(b)).orderQty).toBeCloseTo(1.05, 4);

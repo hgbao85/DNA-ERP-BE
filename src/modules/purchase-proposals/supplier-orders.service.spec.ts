@@ -54,7 +54,9 @@ describe('SupplierOrdersService (bản v8 mục 4.10 - đơn đặt hàng NCC)',
     applyBossApproveTx: jest.Mock;
     finishBossApprove: jest.Mock;
     notifyIfFullyPurchased: jest.Mock;
+    refreshDemandDrops: jest.Mock;
     afterSupplierOrderRevised: jest.Mock;
+    afterUnneededLinesClosed: jest.Mock;
   };
 
   const supplier = { id: 7n, name: 'Kim Phát', isActive: true, deletedAt: null };
@@ -98,9 +100,11 @@ describe('SupplierOrdersService (bản v8 mục 4.10 - đơn đặt hàng NCC)',
   });
 
   const recomputeAfterShortClose = jest.fn();
+  const recomputeBeforeRevise = jest.fn();
 
   beforeEach(() => {
     recomputeAfterShortClose.mockReset().mockResolvedValue(undefined);
+    recomputeBeforeRevise.mockReset().mockResolvedValue(undefined);
     prisma = {
       supplier: { findUnique: jest.fn().mockResolvedValue(supplier), findMany: jest.fn() },
       purchaseProposalItem: {
@@ -158,7 +162,9 @@ describe('SupplierOrdersService (bản v8 mục 4.10 - đơn đặt hàng NCC)',
       applyBossApproveTx: jest.fn().mockResolvedValue(undefined),
       finishBossApprove: jest.fn().mockResolvedValue({}),
       notifyIfFullyPurchased: jest.fn().mockResolvedValue(undefined),
+      refreshDemandDrops: jest.fn().mockResolvedValue(undefined),
       afterSupplierOrderRevised: jest.fn().mockResolvedValue(undefined),
+      afterUnneededLinesClosed: jest.fn().mockResolvedValue(undefined),
     };
     const cls = { isActive: jest.fn().mockReturnValue(false), get: jest.fn(), getId: jest.fn() };
     service = new SupplierOrdersService(
@@ -170,7 +176,7 @@ describe('SupplierOrdersService (bản v8 mục 4.10 - đơn đặt hàng NCC)',
         list: jest.fn().mockResolvedValue([...DEFAULT_COUNTABLE_UNITS]),
         invalidate: jest.fn(),
       } as unknown as CountableUnitsService,
-      { recomputeAfterShortClose } as unknown as ProductionInvoicesService,
+      { recomputeAfterShortClose, recomputeBeforeRevise } as unknown as ProductionInvoicesService,
     );
   });
 
@@ -188,6 +194,7 @@ describe('SupplierOrdersService (bản v8 mục 4.10 - đơn đặt hàng NCC)',
           id: { in: [400n] },
           supplierOrderId: null,
           status: { in: expect.any(Array) as unknown },
+          buyQty: { gt: 0 },
         },
         data: { supplierOrderId: 90n },
       });
@@ -452,6 +459,103 @@ describe('SupplierOrdersService (bản v8 mục 4.10 - đơn đặt hàng NCC)',
       });
     });
 
+    // 25/12/2026: dòng đã ký bị hạ cần mua về 0, Thay phiếu rồi gỡ / huỷ đơn thì trước đây quay lại danh sách chờ với số mua cũ.
+    describe('dòng hết nhu cầu (cần mua 0) rời đơn', () => {
+      const unneeded = (overrides: Record<string, unknown> = {}) =>
+        pendingItem({ buyQty: decimal(0), orderQty: decimal(1053.57), ...overrides });
+      const closed = (ids: bigint[]) => ({
+        where: { id: { in: ids }, supplierOrderId: null, buyQty: 0 },
+        data: {
+          status: PurchaseProposalStatus.PURCHASED,
+          purchasedAt: expect.any(Date) as unknown,
+          orderQty: null,
+        },
+      });
+      const closeCalls = () =>
+        (
+          prisma.purchaseProposalItem.updateMany.mock.calls as [{ data: { status?: unknown } }][]
+        ).filter(([args]) => args.data.status !== undefined);
+
+      it('gỡ dòng: đóng dòng, tính lại trạng thái đề xuất, đóng tin "cần mua"', async () => {
+        prisma.purchaseProposalItem.findMany.mockResolvedValue([unneeded()]);
+        await service.removeItem('90', '400', 'buyer-1', ['PURCHASER']);
+
+        expect(prisma.purchaseProposalItem.updateMany).toHaveBeenCalledWith(closed([400n]));
+        expect(prisma.purchaseProposal.update).toHaveBeenCalledWith(
+          expect.objectContaining({ where: { id: 300n } }),
+        );
+        expect(proposals.afterUnneededLinesClosed).toHaveBeenCalledWith([300n], 'buyer-1');
+        expect(JSON.stringify(prisma.auditLog.create.mock.calls)).toContain(
+          '"closedItemIds":["400"]',
+        );
+      });
+
+      it('huỷ đơn: chỉ đóng dòng cần 0, dòng còn cần giữ số mua', async () => {
+        const items = [
+          unneeded({ id: 400n, proposalId: 300n }),
+          pendingItem({ id: 401n, proposalId: 301n, orderQty: decimal(9) }),
+        ];
+        prisma.supplierOrder.findUnique.mockResolvedValue(order({ items }));
+        prisma.purchaseProposalItem.findMany.mockResolvedValue(items);
+        await service.cancel('90', 'Đổi NCC', 'buyer-1', ['PURCHASER']);
+
+        expect(closeCalls()).toEqual([[closed([400n])]]);
+        expect(proposals.afterUnneededLinesClosed).toHaveBeenCalledWith([300n], 'buyer-1');
+      });
+
+      // Lượt mua gộp tồn chung ghi trạng thái đề xuất theo id tăng dần; huỷ đơn ghi ngược thứ tự thì hai bên chờ nhau.
+      it('huỷ đơn nhiều đề xuất: ghi trạng thái đề xuất theo id tăng dần', async () => {
+        const items = [
+          unneeded({ id: 400n, proposalId: 302n }),
+          unneeded({ id: 401n, proposalId: 301n }),
+        ];
+        prisma.supplierOrder.findUnique.mockResolvedValue(order({ items }));
+        prisma.purchaseProposalItem.findMany.mockResolvedValue(items);
+        await service.cancel('90', 'Đổi NCC', 'buyer-1', ['PURCHASER']);
+
+        const calls = prisma.purchaseProposal.update.mock.calls as [{ where: { id: bigint } }][];
+        expect(calls.map(([args]) => args.where.id)).toEqual([301n, 302n]);
+      });
+
+      it('nhật ký ghi trong cùng transaction: ghi lỗi thì cả lượt gỡ / huỷ không thành', async () => {
+        let inTx = false;
+        const auditInTx: boolean[] = [];
+        prisma.$transaction.mockImplementation(async (cb: (tx: unknown) => Promise<unknown>) => {
+          inTx = true;
+          try {
+            return await cb(prisma);
+          } finally {
+            inTx = false;
+          }
+        });
+        prisma.auditLog.create.mockImplementation(() => {
+          auditInTx.push(inTx);
+          return Promise.resolve({});
+        });
+        await service.removeItem('90', '400', 'buyer-1', ['PURCHASER']);
+        await service.cancel('90', 'Đổi NCC', 'buyer-1', ['PURCHASER']);
+
+        expect(auditInTx).toEqual([true, true]);
+      });
+
+      it('dòng còn cần mua: gỡ / huỷ như cũ, không đóng, không đụng tin', async () => {
+        await service.removeItem('90', '400', 'buyer-1', ['PURCHASER']);
+        await service.cancel('90', 'Đổi NCC', 'buyer-1', ['PURCHASER']);
+
+        expect(closeCalls()).toEqual([]);
+        expect(prisma.purchaseProposal.update).not.toHaveBeenCalled();
+        expect(proposals.afterUnneededLinesClosed).not.toHaveBeenCalled();
+      });
+
+      it('lập đơn: từ chối dòng cần 0, nêu mã vật tư', async () => {
+        prisma.purchaseProposalItem.findMany.mockResolvedValue([unneeded()]);
+        await expect(
+          service.create({ supplierId: '7', itemIds: ['400'] }, 'buyer-1', ['PURCHASER']),
+        ).rejects.toThrow(/KHI-CO2 không còn cần mua/);
+        expect(prisma.supplierOrder.create).not.toHaveBeenCalled();
+      });
+    });
+
     it('409 nếu đơn vừa được duyệt ở nơi khác lúc đang khoá', async () => {
       prisma.$queryRaw.mockResolvedValueOnce([{ status: SupplierOrderStatus.APPROVED }]);
       await expect(service.cancel('90', 'x', 'buyer-1', ['PURCHASER'])).rejects.toThrow(
@@ -535,6 +639,42 @@ describe('SupplierOrdersService (bản v8 mục 4.10 - đơn đặt hàng NCC)',
       });
     });
 
+    it('25/12/2026: tính lại số cần của dòng ngoài sắt sắp mở lại TRƯỚC khi đổi trạng thái, rồi đọc lại đơn', async () => {
+      const signed = { status: PurchaseProposalStatus.PURCHASING };
+      prisma.supplierOrder.findUnique.mockResolvedValue(
+        approved([
+          pendingItem({ ...signed, id: 400n }),
+          pendingItem({ ...signed, id: 401n, receivedQty: decimal(2) }),
+          pendingItem({ ...signed, id: 402n, stockLengthMm: 6000 }),
+          pendingItem({ ...signed, id: 403n, sharedPool: true }),
+        ]),
+      );
+      prisma.purchaseProposalItem.findMany.mockResolvedValue([{ id: 400n }]);
+
+      await service.revise('90', 'x', 'buyer-1', ['PURCHASER']);
+
+      expect(recomputeBeforeRevise.mock.calls).toEqual([
+        [[{ itemId: 400n, productionInvoiceId: 50n, materialId: 30n }]],
+      ]);
+      const [recomputed] = recomputeBeforeRevise.mock.invocationCallOrder;
+      expect(recomputed).toBeLessThan(prisma.$transaction.mock.invocationCallOrder[0]);
+      const [first, second] = prisma.supplierOrder.findUnique.mock.invocationCallOrder;
+      expect(first).toBeLessThan(recomputed);
+      expect(second).toBeGreaterThan(recomputed);
+    });
+
+    it('25/12/2026: Kho nhận hết trong lúc tính lại số cần: báo lỗi trong transaction để đơn giữ phiếu ký', async () => {
+      prisma.supplierOrder.findUnique.mockResolvedValue(
+        approved([pendingItem({ id: 400n, status: PurchaseProposalStatus.PURCHASING })]),
+      );
+      prisma.purchaseProposalItem.findMany.mockResolvedValue([]);
+      await expect(service.revise('90', 'x', 'buyer-1', ['PURCHASER'])).rejects.toThrow(
+        'Mọi vật tư trong đơn đã nhận hàng',
+      );
+      expect(recomputeBeforeRevise).toHaveBeenCalledTimes(1);
+      expect(proposals.afterSupplierOrderRevised).not.toHaveBeenCalled();
+    });
+
     it('đơn chưa ký thì không cần thay phiếu; mọi dòng đã nhận thì không còn gì để thay', async () => {
       await expect(service.revise('90', 'x', 'buyer-1', ['PURCHASER'])).rejects.toThrow(
         ConflictException,
@@ -548,6 +688,7 @@ describe('SupplierOrdersService (bản v8 mục 4.10 - đơn đặt hàng NCC)',
       await expect(service.revise('90', 'x', 'buyer-1', ['PURCHASER'])).rejects.toThrow(
         ConflictException,
       );
+      expect(recomputeBeforeRevise).not.toHaveBeenCalled();
     });
 
     it('sau thay phiếu: dòng đã nhận một phần không gỡ được, không huỷ được cả đơn', async () => {
@@ -716,6 +857,11 @@ describe('SupplierOrdersService (bản v8 mục 4.10 - đơn đặt hàng NCC)',
         Math.max(...prisma.purchaseProposal.update.mock.invocationCallOrder),
       );
       expect(recomputed).toBeLessThan(proposals.notifyIfFullyPurchased.mock.invocationCallOrder[0]);
+      // Tin "nhu cầu giảm" xét lại cho mọi dòng vừa đóng, kể cả sắt cây (không được tính lại).
+      const [[closed]] = proposals.refreshDemandDrops.mock.calls as [
+        [{ productionInvoiceId: bigint | null }[]],
+      ];
+      expect(closed.map((l) => l.productionInvoiceId)).toEqual([50n, 51n, null]);
     });
 
     it('ghi nhật ký cùng lượt đóng: lỗi thì cả lượt không đóng, không có chuyện đã đóng mà sót bước tính lại', async () => {

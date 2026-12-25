@@ -563,8 +563,7 @@ describe('Thông báo / số đỏ mức Cao 04/12 (integration, real Postgres)'
       await notifyPurchaseDemandDropped(h.prisma, notifications, {
         productionInvoiceId: s.world.piId,
         materialId: s.matA,
-        neededQty: 2,
-        signedQty: 5,
+        drops: [{ neededQty: 2, signedQty: 5 }],
       });
       const dropped = await idByKey(
         'PURCHASE_DEMAND_DROPPED',
@@ -594,8 +593,7 @@ describe('Thông báo / số đỏ mức Cao 04/12 (integration, real Postgres)'
         await notifyPurchaseDemandDropped(h.prisma, notifications, {
           productionInvoiceId: world.piId,
           materialId: m,
-          neededQty: 2,
-          signedQty: 5,
+          drops: [{ neededQty: 2, signedQty: 5 }],
         });
       }
       const kIn = `PURCHASE_DEMAND_DROPPED:${world.piId}:${matIn}`;

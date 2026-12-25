@@ -386,6 +386,7 @@ describe('StockReservationsService', () => {
       warehouseId: bigint,
       quantity: number,
       consumedQty: number,
+      status = 'ACTIVE',
     ) => ({
       id,
       refType,
@@ -393,6 +394,26 @@ describe('StockReservationsService', () => {
       warehouseId,
       quantity: decimal(quantity),
       consumedQty: decimal(consumedQty),
+      status,
+    });
+
+    it('dòng đã nhả lúc Kết thúc (RELEASED): phần đã xuất vẫn tính là đã có, không co, không tính đang chuyển', async () => {
+      prisma.warehouse.findMany.mockResolvedValue([
+        { id: 800n, kind: 'PHOI', workshopId: 2n },
+        { id: 801n, kind: 'PHOI', workshopId: 1n },
+      ]);
+      prisma.$queryRaw.mockResolvedValue([
+        row(900n, 'CONSUMABLE_MATERIAL_PURCHASE', '7', 800n, 50, 15, 'RELEASED'),
+        row(901n, 'PRODUCTION_INVOICE', '7', 801n, 60, 5, 'RELEASED'),
+      ]);
+
+      const result = await service.releaseOwnHoldsForRecompute(
+        prisma as unknown as PrismaTx,
+        input,
+      );
+
+      expect(prisma.stockReservation.update).not.toHaveBeenCalled();
+      expect(result).toEqual({ ownConsumedQty: 20, sourceConsumedQty: 15, inTransitQty: 0 });
     });
 
     it('chưa có dòng nào - no-op, đã tiêu = 0', async () => {

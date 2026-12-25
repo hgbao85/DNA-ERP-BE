@@ -80,6 +80,7 @@ describe('PurchaseReceiptsService.receive - số lẻ hàng đếm (P3 nhận)',
     loadReceiveLines: jest.Mock;
     applyItemReceipt: jest.Mock;
     afterItemReceipt: jest.Mock;
+    refreshDemandDrops: jest.Mock;
     resolveReceiptRejected: jest.Mock;
   };
 
@@ -107,6 +108,7 @@ describe('PurchaseReceiptsService.receive - số lẻ hàng đếm (P3 nhận)',
         Promise.resolve({ id: input.line.item.id }),
       ),
       afterItemReceipt: jest.fn().mockResolvedValue(undefined),
+      refreshDemandDrops: jest.fn().mockResolvedValue(undefined),
       resolveReceiptRejected: jest.fn().mockResolvedValue(undefined),
     };
     const countableUnits = {
@@ -128,7 +130,13 @@ describe('PurchaseReceiptsService.receive - số lẻ hàng đếm (P3 nhận)',
   const setup = (l: ReceiveLine) => {
     proposals.loadReceiveLines.mockResolvedValue([l]);
     prisma.purchaseProposalItem.findMany.mockResolvedValue([
-      { id: l.item.id, receivedQty: l.item.receivedQty, status: l.item.status },
+      {
+        id: l.item.id,
+        buyQty: l.item.buyQty,
+        orderQty: l.item.orderQty,
+        receivedQty: l.item.receivedQty,
+        status: l.item.status,
+      },
     ]);
   };
   const receive = (dto: { unitRateQty: number; deliveredQty: number; supplierUnitQty?: number }) =>

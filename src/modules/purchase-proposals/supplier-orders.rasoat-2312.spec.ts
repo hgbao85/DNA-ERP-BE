@@ -46,6 +46,7 @@ describe('SupplierOrdersService - rà soát 23/12 (lỗi 1, 2, 4)', () => {
     applyBossApproveTx: jest.Mock;
     finishBossApprove: jest.Mock;
     notifyIfFullyPurchased: jest.Mock;
+    refreshDemandDrops: jest.Mock;
   };
 
   const supplier = { id: 7n, name: 'Kim Phát', isActive: true, deletedAt: null };
@@ -148,6 +149,7 @@ describe('SupplierOrdersService - rà soát 23/12 (lỗi 1, 2, 4)', () => {
       applyBossApproveTx: jest.fn().mockResolvedValue(undefined),
       finishBossApprove: jest.fn().mockResolvedValue({}),
       notifyIfFullyPurchased: jest.fn().mockResolvedValue(undefined),
+      refreshDemandDrops: jest.fn().mockResolvedValue(undefined),
     };
     const countable = {
       list: jest.fn().mockResolvedValue([...DEFAULT_COUNTABLE_UNITS]),

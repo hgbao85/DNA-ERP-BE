@@ -1014,7 +1014,7 @@ describe('MaterialYieldRecipePurchaseService', () => {
       expect(await run(c)).toMatchObject(NOTHING);
     });
 
-    it.each<[string, Ctx, number]>([
+    it.each<[string, Ctx, number, object[]?]>([
       ['hụt 0,73', { need: 100, stock: 99.27 }, 1],
       ['tồn tự do 10, lệnh khác giữ 40,27', { need: 100, stock: 50.27, held: 40.27 }, 90],
       [
@@ -1023,9 +1023,11 @@ describe('MaterialYieldRecipePurchaseService', () => {
         3,
       ],
       [
-        'nhu cầu lên 160, đã đặt 150',
+        'nhu cầu lên 160, đã đặt 150 (cần 100, mua dư 50)',
         { need: 160, stock: 40.27, signed: [{ buy: 100, order: 150, received: 40.27 }] },
         10,
+        // Phần mua dư nay là phần lệnh cần: ghi vào số cần để hàng về được giữ cho lệnh.
+        [{ buyQty: 150 }],
       ],
       [
         'vật tư giữ số lẻ, hao 5%, đang có 7',
@@ -1043,8 +1045,8 @@ describe('MaterialYieldRecipePurchaseService', () => {
         1.05,
       ],
       ['tồn âm', { need: 100, stock: -5 }, 100],
-    ])('thiếu thật: %s -> mua đúng phần thiếu', async (_name, c, expected) => {
-      expect(await run(c)).toMatchObject({ created: [expected], updates: [], dropped: 0 });
+    ])('thiếu thật: %s -> mua đúng phần thiếu', async (_name, c, expected, updates = []) => {
+      expect(await run(c)).toMatchObject({ created: [expected], updates, dropped: 0 });
     });
 
     it('nhu cầu giảm thật: báo 1 lần, hạ dòng đã ký về nhu cầu mới nhưng không dưới số đã nhận', async () => {

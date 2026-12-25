@@ -369,6 +369,41 @@ describe('ProductionInvoicesService.retryProductionOrder - mua ngoài sắt', ()
       });
     });
 
+    describe('có SKU đã huỷ: làm bù lượt hạ dòng mua lúc huỷ bị lỗi', () => {
+      beforeEach(() => {
+        prisma.productionOrder.count.mockImplementation(
+          ({ where }: { where: { status: unknown } }) =>
+            Promise.resolve(where.status === 'CANCELLED' ? 1 : 0),
+        );
+      });
+
+      it('hạ phần của SKU huỷ (không mua thêm), 409 nói đã hạ', async () => {
+        await expect(service.retryProductionOrder('7', '20', 'admin-1')).rejects.toThrow(
+          'đã hạ phần mua của SKU huỷ',
+        );
+        const lowering = { lowerSignedOnDrop: true, lowerOnly: true };
+        expect(pieceSvc.computeAndUpsertProposals).toHaveBeenCalledWith('7', lowering);
+        expect(consumableSvc.computeAndUpsertProposals).toHaveBeenCalledWith('7', lowering);
+        expect(recipeSvc.computeAndUpsertProposals).toHaveBeenCalledWith('7', {
+          ...lowering,
+          dropUnneeded: true,
+        });
+        expect(recipeSvc.recomputeSharedPoolForCancelledInvoice).toHaveBeenCalledWith(7n);
+      });
+
+      it('hạ vẫn lỗi: 409 nêu nguồn lỗi, giữ tin lỗi, không nói là đã hạ', async () => {
+        consumableSvc.computeAndUpsertProposals.mockRejectedValue(new Error('boom-raw'));
+        const err = (await service
+          .retryProductionOrder('7', '20', 'admin-1')
+          .catch((e: unknown) => e)) as Error;
+        expect(err).toBeInstanceOf(ConflictException);
+        expect(err.message).toMatch(/tiêu hao/);
+        expect(err.message).not.toMatch(/đã hạ|boom-raw/);
+        expect(notificationsService.resolveByDedupeKey).not.toHaveBeenCalled();
+        expect(notificationsService.resolve).not.toHaveBeenCalled();
+      });
+    });
+
     it('hạ phần mua chung lỗi: giữ tin lỗi, 409 chỉ chỗ bấm lại', async () => {
       recipeSvc.recomputeSharedPoolForCancelledInvoice.mockRejectedValue(new Error('boom-raw'));
       const err = await service.retryProductionOrder('7', '20', 'admin-1').catch((e: unknown) => e);
@@ -454,6 +489,38 @@ describe('ProductionInvoicesService.retryProductionOrder - mua ngoài sắt', ()
       }
       // Chỉ tính vài vật tư nên không đủ căn cứ đóng tin "tạo dòng mua lỗi" của cả lệnh.
       expect(notificationsService.resolve).not.toHaveBeenCalled();
+    });
+
+    it('recomputeBeforeRevise ("Thay phiếu"): chỉ hạ đúng các dòng của đơn, lượt 2 của đơn gộp cũng vậy', async () => {
+      stillBuying(7n);
+      const lines = [
+        { itemId: 71n, productionInvoiceId: 7n, materialId: 500n },
+        { itemId: 91n, productionInvoiceId: 9n, materialId: 500n },
+      ];
+      await service.recomputeBeforeRevise(lines);
+      const opts = {
+        shortClosedMaterialIds: [500n],
+        reopenItemIds: [71n, 91n],
+      };
+      expect(consumableSvc.computeAndUpsertProposals.mock.calls).toEqual([
+        ['7', opts],
+        ['9', opts],
+        ['7', opts],
+      ]);
+      // Tìm lệnh cần lượt 2: tính cả dòng đã ký đang phải hạ, không chỉ dòng chưa ký.
+      const [[{ where }]] = buying.mock.calls as [[{ where: { OR: object[] } }]];
+      expect(where.OR).toContainEqual({ id: { in: [71n, 91n] } });
+    });
+
+    it('recomputeBeforeRevise lỗi: báo Admin, không ném (không chặn Thay phiếu)', async () => {
+      consumableSvc.computeAndUpsertProposals.mockRejectedValue(new Error('boom-raw'));
+      await expect(
+        service.recomputeBeforeRevise([{ itemId: 71n, productionInvoiceId: 7n, materialId: 500n }]),
+      ).resolves.toBeUndefined();
+      expect(notificationsService.emit).toHaveBeenCalledWith(
+        'NON_STEEL_PURCHASE_FAILED',
+        expect.anything(),
+      );
     });
 
     const calledPis = () =>

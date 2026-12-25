@@ -20,7 +20,10 @@ import { parseBigIntId } from '../../common/utils/parse-bigint-id.util';
 import { PRISMA_SERVICE, PrismaServiceType, PrismaTx } from '../../prisma/prisma.service';
 import { cancelEmptiedDraftOrders } from '../purchase-proposals/supplier-order-cleanup.util';
 import { recomputeProposalStatus } from '../purchase-proposals/purchase-proposal-status.util';
-import { notifyPurchaseProposalCreated } from '../purchase-proposals/purchase-proposal-notify.util';
+import {
+  closeFinishedProposalNotices,
+  notifyPurchaseProposalCreated,
+} from '../purchase-proposals/purchase-proposal-notify.util';
 import { effectiveOrderQty } from '../purchase-proposals/purchase-order-qty.util';
 import { SHARED_POOL_PURCHASE_FAILED_KEY } from '../notifications/notification-types';
 import { NotificationsService } from '../notifications/notifications.service';
@@ -148,10 +151,6 @@ export class MaterialYieldRecipePurchaseService {
 
   async computeAndUpsertProposals(
     productionInvoiceId: string,
-    /**
-     * lowerSignedOnDrop - huỷ lệnh theo SKU (23/11/2026): hạ buyQty dòng đã ký xuống nhu cầu mới, xem planSignedLowering.
-     * shortClosedMaterialIds - xem NonSteelRecomputeOptions.
-     */
     opts: NonSteelRecomputeOptions = {},
   ): Promise<MaterialYieldRecipePurchaseResultDto[]> {
     // Lỗi C (07/12/2026): MUA GỘP cho tồn chung chốt, pat chạy TRƯỚC phần theo lệnh - phần theo lệnh trả [] sớm khi lệnh không
@@ -159,10 +158,12 @@ export class MaterialYieldRecipePurchaseService {
     // phần theo lệnh: chạy xong phần theo lệnh rồi mới ném lại để đường báo lỗi sẵn có (NON_STEEL_PURCHASE_FAILED) thấy.
     let sharedPoolError: Error | undefined;
     try {
-      await this.computeSharedPoolForPi(
-        parseBigIntId(productionInvoiceId),
-        opts.shortClosedMaterialIds,
-      );
+      if (!opts.lowerOnly) {
+        await this.computeSharedPoolForPi(
+          parseBigIntId(productionInvoiceId),
+          opts.shortClosedMaterialIds,
+        );
+      }
     } catch (error) {
       sharedPoolError = error instanceof Error ? error : new Error(String(error));
     }
@@ -437,6 +438,9 @@ export class MaterialYieldRecipePurchaseService {
     let createdProposalId: bigint | null = null;
     const touched = new Set<bigint>();
     const resets: SharedPoolOrderQtyReset[] = [];
+    // Đề xuất / đơn nháp bị đụng của MỌI vật tư, cập nhật 1 lần ở cuối theo id tăng dần: 2 lượt chạy cùng lúc cập nhật ngay từng
+    // vật tư thì khoá đề xuất ngược thứ tự nhau và chờ nhau mãi (24/12/2026).
+    const changed: SharedPoolTouched = { proposalIds: new Set(), draftOrderIds: [] };
     await this.prisma.$transaction(async (tx) => {
       await lockBusinessKey(tx, `purchase-proposal-merge:${piId}`);
       const found = await findOpenProposalForRecompute(tx, piId);
@@ -472,9 +476,6 @@ export class MaterialYieldRecipePurchaseService {
       });
       const codeOf = new Map(materials.map((m) => [m.id.toString(), m.code]));
 
-      // Đề xuất / đơn nháp bị đụng của MỌI vật tư, cập nhật 1 lần ở cuối theo id tăng dần: 2 lượt chạy cùng lúc cập nhật ngay từng
-      // vật tư thì khoá đề xuất ngược thứ tự nhau và chờ nhau mãi (24/12/2026).
-      const changed: SharedPoolTouched = { proposalIds: new Set(), draftOrderIds: [] };
       for (const inputId of inputIds) {
         const perRecipe: SharedRecipeNeed[] = [];
         for (const recipe of recipes.filter((r) => r.inputMaterialId === inputId)) {
@@ -590,6 +591,11 @@ export class MaterialYieldRecipePurchaseService {
     // Số mua của người mua bị đặt lại (nhu cầu giảm xuống dưới số mua) -> báo nhập lại, cùng loại tin các nguồn mua khác dùng.
     for (const r of resets) {
       await notifyPurchaseOrderQtyReset(this.prisma, this.notifications, r);
+    }
+    if (changed.proposalIds.size > 0) {
+      await closeFinishedProposalNotices(this.prisma, this.notifications, {
+        id: { in: [...changed.proposalIds] },
+      });
     }
     return { results, touchedProposalIds: [...touched], createdProposalId };
   }
@@ -945,6 +951,7 @@ export class MaterialYieldRecipePurchaseService {
           appliedWastePct: wastePct,
           requiredQty: required,
         });
+        if (opts.lowerOnly) continue;
         await this.stockReservationsService.reserveOrAdjust(tx, {
           warehouseId,
           materialId,
@@ -957,6 +964,7 @@ export class MaterialYieldRecipePurchaseService {
 
       // Đề xuất "còn mở" (khác PURCHASED) đã tìm + khoá ở đầu transaction (`found`) - cùng idiom 3 service kia.
       if (!found) {
+        if (opts.lowerOnly) return;
         if (opts.shortClosedMaterialIds && computed.every((c) => c.buyQty === 0)) return;
         const lines = computed.filter((c) => c.buyQty > 0 || !isIdle(c.materialIdStr));
         if (lines.length === 0) return;
@@ -999,7 +1007,14 @@ export class MaterialYieldRecipePurchaseService {
             ...opts,
             wholeUnits: yieldBuysWholeUnits(materialById.get(c.materialIdStr)!.purchaseRoundUp),
           });
-          await applySignedLowering(tx, plan.signedLower);
+          await applySignedLowering(tx, plan.signedLower, {
+            lines: group,
+            computed: {
+              actualStock: c.actualStock,
+              appliedWastePct: c.appliedWastePct,
+              requiredQty: c.requiredQty,
+            },
+          });
           detachedOrderIds.push(...(await applyOtherUnsignedWrites(tx, plan.otherUpdates, group)));
           if (plan.update) {
             const updateItemId = plan.update.itemId;
@@ -1085,7 +1100,7 @@ export class MaterialYieldRecipePurchaseService {
       piBigId,
       recomputeEvents,
     );
-    if (createdProposal || !opts.shortClosedMaterialIds) {
+    if ((createdProposal || !opts.shortClosedMaterialIds) && !opts.lowerOnly) {
       await notifyPurchaseProposalCreated(this.prisma, this.notifications, proposal.id);
     }
 
