@@ -4,6 +4,7 @@ import { NestFactory } from '@nestjs/core';
 import { NestExpressApplication } from '@nestjs/platform-express';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import { Logger as PinoLogger } from 'nestjs-pino';
+import compression from 'compression';
 import helmet from 'helmet';
 import { AppModule } from './app.module';
 import { validationExceptionFactory } from './common/pipes/validation-exception.factory';
@@ -25,11 +26,21 @@ async function bootstrap(): Promise<void> {
 
   const corsOrigin = configService.get('cors.origin', { infer: true });
   app.use(helmet());
+  // Nén trả về từ 1 KB (rà màn 23/12; brotli nếu trình duyệt nhận, không thì gzip): JSON danh sách còn 1/10 - 1/70 (Đồng bộ
+  // Phôi - Hàn 1.270 KB -> 18 KB, danh sách SKU 614 KB -> 40 KB). Socket.IO không đi qua đây.
+  app.use(compression({ threshold: 1024 }));
   const allowedOrigins: boolean | string[] =
     corsOrigin === '*' ? true : corsOrigin.split(',').map((origin) => origin.trim());
   // exposedHeaders: FE (khác origin) phải ĐỌC được `Retry-After` của ThrottlerGuard (429) để biết chờ bao lâu rồi tự thử lại
   // (26/11/2026) - mặc định trình duyệt giấu mọi header ngoài danh sách CORS-safelisted.
-  app.enableCors({ origin: allowedOrigins, credentials: true, exposedHeaders: ['Retry-After'] });
+  // maxAge (rà màn 23/12): trình duyệt nhớ kết quả hỏi trước (OPTIONS) 2 giờ - mặc định chỉ 5 giây nên trên bản FE / BE khác
+  // tên miền gần như mọi lần gọi kèm token phải thêm 1 chuyến OPTIONS. Chrome giới hạn tối đa 7.200 giây.
+  app.enableCors({
+    origin: allowedOrigins,
+    credentials: true,
+    exposedHeaders: ['Retry-After'],
+    maxAge: 7200,
+  });
   // Socket.IO dùng cùng danh sách origin với REST - xem realtime-io.adapter.ts.
   const redisUrl = configService.get('realtime.redisUrl', { infer: true });
   app.useWebSocketAdapter(new RealtimeIoAdapter(app, allowedOrigins, redisUrl));

@@ -73,6 +73,7 @@ import {
   buildCutBlockMessage,
   buildPhoiNeedIndex,
   buildStepBlockMessage,
+  PlanSurplusRow,
   computePhoiStep,
   phoiOrderKey,
   pickPhoiBlock,
@@ -233,6 +234,13 @@ type StepQcRow = {
   scrapQty: number;
   qcReview: { stepBundle: { productionOrderId: bigint | null; step: ProcessStep } | null };
 };
+/** Cấu hình tề đầu / lưỡi cưa của 2 máy dùng cho cân bằng sắt (SystemConfig id 1; null = chưa có dòng). */
+type SteelBalanceConfig = {
+  solverTrimStartMm: number;
+  solverBladeWidthMm: { toNumber(): number };
+  solverMctdTrimStartMm: number;
+  solverMctdBladeWidthMm: { toNumber(): number };
+} | null;
 /** Dữ liệu tính tiến độ CẮT của 1 PI (đã chia sẵn theo PI bởi loadPhoiInputs). */
 type CutInputs = BaseInputs & {
   /** Máy cắt của phương án đã duyệt, theo loại sắt (2026-10-23): quyết định dùng tề đầu/lưỡi của máy nào để
@@ -2539,11 +2547,57 @@ export class SteelIssuesService {
       return result;
     }
 
+    // Rà màn 23/12 (N+1): dò phương án đã duyệt (loadPlanSurplus) 1 lần cho MỌI lệnh của cả lô rồi chia theo lệnh -
+    // cách gán đoạn dư chỉ phụ thuộc phạm vi phủ của phương án, tập lệnh truyền vào chỉ dùng để lọc, nên dòng của
+    // mỗi lệnh y hệt khi gọi riêng từng PI. Gọi gộp lỗi -> để từng PI tự nạp như cũ (không mất cả lô).
+    let surplusByOrder: Map<string, PlanSurplusRow[]> | null = null;
+    try {
+      const allOrderIds = new Map<string, bigint>();
+      for (const src of [inputs.cut, inputs.step]) {
+        for (const v of src.values())
+          for (const o of v.orders) allOrderIds.set(o.id.toString(), o.id);
+      }
+      const rows = await loadPlanSurplus(this.prisma, [...allOrderIds.values()]);
+      surplusByOrder = new Map();
+      for (const r of rows) {
+        const k = r.productionOrderId.toString();
+        const list = surplusByOrder.get(k);
+        if (list) list.push(r);
+        else surplusByOrder.set(k, [r]);
+      }
+    } catch (err) {
+      this.logger.error(
+        'getPhoiProgressBatch: dò đoạn dư gộp lỗi - từng PI tự nạp',
+        err instanceof Error ? err.stack : String(err),
+      );
+    }
+    const surplusOf = (orders: { id: bigint }[]): PlanSurplusRow[] | undefined => {
+      if (!surplusByOrder) return undefined;
+      const out: PlanSurplusRow[] = [];
+      for (const o of orders) out.push(...(surplusByOrder.get(o.id.toString()) ?? []));
+      return out;
+    };
+    // Cấu hình cân bằng sắt: đọc 1 lần (lỗi -> để từng PI tự đọc như cũ).
+    let config: SteelBalanceConfig | undefined;
+    try {
+      config = await this.loadSteelBalanceConfig();
+    } catch (err) {
+      this.logger.error(
+        'getPhoiProgressBatch: đọc cấu hình gộp lỗi - từng PI tự đọc',
+        err instanceof Error ? err.stack : String(err),
+      );
+    }
+
     for (const id of existingIds) {
       const key = id.toString();
       try {
         const cutInputs = inputs.cut.get(key);
-        const items = cutInputs ? await this.computeCutProgress(cutInputs) : [];
+        const items = cutInputs
+          ? await this.computeCutProgress(cutInputs, {
+              planSurplus: surplusOf(cutInputs.orders),
+              config,
+            })
+          : [];
         const stepInputs = inputs.step.get(key);
         if (stepInputs) {
           const steps = new Set<ProcessStep>();
@@ -2551,7 +2605,11 @@ export class SteelIssuesService {
             for (const st of pb.processSteps) if (st !== ProcessStep.CAT) steps.add(st);
           }
           for (const step of steps) {
-            for (const it of await this.computeStepProgress(stepInputs, step)) {
+            for (const it of await this.computeStepProgress(
+              stepInputs,
+              step,
+              surplusOf(stepInputs.orders),
+            )) {
               const target = items.find((m) => m.materialId === it.materialId);
               if (target) {
                 target.steps.push(new PhoiStepProgressDto({ step, segments: it.segments }));
@@ -2890,7 +2948,24 @@ export class SteelIssuesService {
     return inputs ? this.computeCutProgress(inputs) : [];
   }
 
-  private async computeCutProgress(inputs: CutInputs): Promise<PhoiProgressItemResponseDto[]> {
+  /** Cấu hình tề đầu / lưỡi cưa cho cân bằng sắt (đọc 1 lần cho cả lô ở getPhoiProgressBatch). */
+  private loadSteelBalanceConfig() {
+    return this.prisma.systemConfig.findUnique({
+      where: { id: 1 },
+      select: {
+        solverTrimStartMm: true,
+        solverBladeWidthMm: true,
+        solverMctdTrimStartMm: true,
+        solverMctdBladeWidthMm: true,
+      },
+    });
+  }
+
+  private async computeCutProgress(
+    inputs: CutInputs,
+    // Rà màn 23/12 (N+1): lô nhiều PI truyền sẵn đoạn dư + cấu hình; không truyền = tự đọc như cũ.
+    preloaded?: { planSurplus?: PlanSurplusRow[]; config?: SteelBalanceConfig },
+  ): Promise<PhoiProgressItemResponseDto[]> {
     const byMaterial = await this.buildPhoiProgress(
       {
         orders: inputs.orders,
@@ -2903,6 +2978,7 @@ export class SteelIssuesService {
         stepQc: inputs.stepQcSegments,
       },
       PROCESS_CAT,
+      preloaded?.planSurplus,
     );
     await this.attachSteelBalance(
       byMaterial,
@@ -2910,6 +2986,7 @@ export class SteelIssuesService {
       inputs.machineByMaterial,
       inputs.reservations,
       inputs.returnedMmByMaterial,
+      preloaded?.config,
     );
     return [...byMaterial.values()].sort((a, b) => a.materialCode.localeCompare(b.materialCode));
   }
@@ -2931,6 +3008,7 @@ export class SteelIssuesService {
       stepQc: StepQcRow[];
     },
     step: PhoiStep,
+    preloadedPlanSurplus?: PlanSurplusRow[],
   ): Promise<Map<string, PhoiProgressItemResponseDto>> {
     const { orders, bomPieces, pieceBoms, issues } = data;
     const byMaterial = new Map<string, PhoiProgressItemResponseDto>();
@@ -2942,10 +3020,12 @@ export class SteelIssuesService {
       orders.filter((o) => !o.cutContinued).map((o) => o.id.toString()),
     );
     const continuedKeys = new Set(orders.filter((o) => o.cutContinued).map((o) => o.id.toString()));
-    const planSurplus = await loadPlanSurplus(
-      this.prisma,
-      orders.map((o) => o.id),
-    );
+    const planSurplus =
+      preloadedPlanSurplus ??
+      (await loadPlanSurplus(
+        this.prisma,
+        orders.map((o) => o.id),
+      ));
     const index = buildPhoiNeedIndex({
       orders,
       planSurplus,
@@ -3163,16 +3243,11 @@ export class SteelIssuesService {
     machineByMaterial: Map<string, SolverMachine>,
     reservations: CutInputs['reservations'] = [],
     returnedMmByMaterial: Map<string, number> = new Map(),
+    // Rà màn 23/12 (N+1): lô nhiều PI đọc cấu hình 1 lần rồi truyền vào; không truyền = tự đọc như cũ.
+    preloadedConfig?: SteelBalanceConfig,
   ): Promise<void> {
-    const config = await this.prisma.systemConfig.findUnique({
-      where: { id: 1 },
-      select: {
-        solverTrimStartMm: true,
-        solverBladeWidthMm: true,
-        solverMctdTrimStartMm: true,
-        solverMctdBladeWidthMm: true,
-      },
-    });
+    const config =
+      preloadedConfig !== undefined ? preloadedConfig : await this.loadSteelBalanceConfig();
     for (const item of byMaterial.values()) {
       // Tề đầu/lưỡi theo MÁY của phương án (2026-10-23): MC Tự động có cặp riêng (mặc định 0 / 2,5 mm), dùng
       // cặp của MC Laser sẽ lệch cân bằng sắt vào - đoạn ra. Không có máy ghi nhận = MC Laser.
@@ -3271,6 +3346,8 @@ export class SteelIssuesService {
   private async computeStepProgress(
     inputs: StepInputs,
     step: ProcessStep,
+    // Rà màn 23/12 (N+1): lô nhiều PI truyền sẵn dòng đoạn dư của PI này; không truyền = tự đọc như cũ.
+    planSurplus?: PlanSurplusRow[],
   ): Promise<PhoiProgressItemResponseDto[]> {
     const byMaterial = await this.buildPhoiProgress(
       {
@@ -3284,6 +3361,7 @@ export class SteelIssuesService {
         stepQc: inputs.qcSegments,
       },
       step,
+      planSurplus,
     );
     return [...byMaterial.values()].sort((a, b) => a.materialCode.localeCompare(b.materialCode));
   }

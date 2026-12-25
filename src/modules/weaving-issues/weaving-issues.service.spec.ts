@@ -38,6 +38,7 @@ describe('WeavingIssuesService', () => {
       findUniqueOrThrow: jest.Mock;
       findUnique: jest.Mock;
       findFirst: jest.Mock;
+      findMany: jest.Mock;
     };
     productionBatch: { aggregate: jest.Mock; findMany: jest.Mock };
     issueSlipLine: { aggregate: jest.Mock; findMany: jest.Mock };
@@ -74,6 +75,11 @@ describe('WeavingIssuesService', () => {
     productionInvoiceItemId: 21n,
     productionInvoiceItem: { salesOrder: { orderCode: 'PO-31' } },
     mfgProduct: { name: 'Ghế xoay demo' },
+  };
+  // Lệnh có dòng PI thuộc PI 500 (như dữ liệu thật): getIssuePlanBatch nạp sẵn xưởng của PI nên các ca batch cần trường này để phủ đường tra xưởng.
+  const orderInPi = {
+    ...order,
+    productionInvoiceItem: { ...order.productionInvoiceItem, productionInvoiceId: 500n },
   };
   const piece = { id: 20n, code: 'MANH-DAN', name: 'Mảnh Đan', isWoven: true };
   const weavingPoint = { id: 40n, code: 'DIEM-A', fullName: 'Điểm đan A', isActive: true };
@@ -140,6 +146,8 @@ describe('WeavingIssuesService', () => {
         findUnique: jest.fn().mockResolvedValue({ productionInvoiceId: 500n }),
         // Xưởng của lệnh (WorkshopWarehouseResolver) - mặc định chưa gắn xưởng.
         findFirst: jest.fn().mockResolvedValue(null),
+        // Nạp gộp xưởng của nhiều PI (preloadWorkshopOfPis) - mặc định không PI nào gắn xưởng, khớp findFirst.
+        findMany: jest.fn().mockResolvedValue([]),
       },
       productionBatch: {
         aggregate: jest.fn().mockResolvedValue({ _sum: { reportedQty: null } }),
@@ -1201,8 +1209,8 @@ describe('WeavingIssuesService', () => {
     });
 
     it('getIssuePlanBatch: 2 lệnh CÙNG SKU/revision khác dây nhận đúng dây của riêng mình', async () => {
-      const orderA = { ...order, id: 1n, wireMaterialId: 60n, cushionMaterialId: null };
-      const orderB = { ...order, id: 2n, wireMaterialId: 61n, cushionMaterialId: null };
+      const orderA = { ...orderInPi, id: 1n, wireMaterialId: 60n, cushionMaterialId: null };
+      const orderB = { ...orderInPi, id: 2n, wireMaterialId: 61n, cushionMaterialId: null };
       prisma.productionOrder.findMany.mockResolvedValue([orderA, orderB]);
 
       const result = await service.getIssuePlanBatch(['1', '2']);
@@ -1238,7 +1246,7 @@ describe('WeavingIssuesService', () => {
     });
 
     it('mọi id truyền vào đều pre-seed [] kể cả khi order không có mảnh đan nào', async () => {
-      prisma.productionOrder.findMany.mockResolvedValue([order]);
+      prisma.productionOrder.findMany.mockResolvedValue([orderInPi]);
       prisma.bomPiece.findMany.mockResolvedValue([]);
 
       const result = await service.getIssuePlanBatch(['1', '2']);
@@ -1247,7 +1255,7 @@ describe('WeavingIssuesService', () => {
     });
 
     it('loại bỏ mảnh không thuộc công đoạn Đan (isWoven=false), khớp hành vi getIssuePlan', async () => {
-      prisma.productionOrder.findMany.mockResolvedValue([order]);
+      prisma.productionOrder.findMany.mockResolvedValue([orderInPi]);
       prisma.bomPiece.findMany.mockResolvedValue([{ ...bomPieceRow, isWoven: false, piece }]);
 
       const result = await service.getIssuePlanBatch(['1']);
@@ -1256,8 +1264,8 @@ describe('WeavingIssuesService', () => {
     });
 
     it('2 order khác nhau CÙNG bomRevisionId - dùng chung 1 query bomPiece nhưng KHÔNG lẫn issue/receipt của nhau', async () => {
-      const order2 = { ...order, id: 2n, poNumber: 'PO-32-1', quantity: 5 };
-      prisma.productionOrder.findMany.mockResolvedValue([order, order2]);
+      const order2 = { ...orderInPi, id: 2n, poNumber: 'PO-32-1', quantity: 5 };
+      prisma.productionOrder.findMany.mockResolvedValue([orderInPi, order2]);
       prisma.bomPiece.findMany.mockResolvedValue([{ ...bomPieceRow, piece }]);
       prisma.weavingIssue.findMany.mockResolvedValue([
         { productionOrderId: 1n, pieceId: 20n, weavingPointId: 40n, qty: 15, weavingPoint },
@@ -1282,8 +1290,8 @@ describe('WeavingIssuesService', () => {
     });
 
     it('2026-09-12: canIssueQty tính RIÊNG theo từng (productionOrderId, pieceId) - 2 lệnh sản xuất khác nhau CÙNG dùng chung 1 tên mảnh (pieceId=20) KHÔNG được gộp số đã nhận/đã xuất của nhau', async () => {
-      const order2 = { ...order, id: 2n, poNumber: 'PO-32-1', quantity: 5 };
-      prisma.productionOrder.findMany.mockResolvedValue([order, order2]);
+      const order2 = { ...orderInPi, id: 2n, poNumber: 'PO-32-1', quantity: 5 };
+      prisma.productionOrder.findMany.mockResolvedValue([orderInPi, order2]);
       prisma.bomPiece.findMany.mockResolvedValue([{ ...bomPieceRow, piece }]);
       prisma.bomPiece.findMany.mockResolvedValue([
         { ...bomPieceRow, needsHan: true, needsSon: true, piece },
@@ -1316,7 +1324,7 @@ describe('WeavingIssuesService', () => {
 
     it('allocations group đúng theo từng điểm đan trong 1 order của batch, khớp getIssuePlan', async () => {
       const pointB = { id: 41n, code: 'DIEM-B', fullName: 'Điểm đan B', isActive: true };
-      prisma.productionOrder.findMany.mockResolvedValue([order]);
+      prisma.productionOrder.findMany.mockResolvedValue([orderInPi]);
       prisma.bomPiece.findMany.mockResolvedValue([{ ...bomPieceRow, piece }]);
       prisma.weavingIssue.findMany.mockResolvedValue([
         { productionOrderId: 1n, pieceId: 20n, weavingPointId: 40n, qty: 15, weavingPoint },

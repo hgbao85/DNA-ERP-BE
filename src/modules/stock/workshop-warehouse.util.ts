@@ -53,6 +53,10 @@ export class WorkshopWarehouseResolver {
   private readonly workshopOfPi = new Map<string, bigint | null>();
   private readonly byKindWorkshop = new Map<string, WarehouseLike | null>();
   private readonly supplyInfo = new Map<string, WorkshopSupplyInfo>();
+  // Nhớ theo từng bộ tra (không dùng chung giữa các request): xưởng có kho Sơn, kho dùng chung theo loại, kho gốc.
+  private readonly hasPaintByWorkshop = new Map<string, boolean>();
+  private readonly sharedKindWarehouse = new Map<WarehouseKind, WarehouseLike | null>();
+  private rootWarehouse: WarehouseLike | null | undefined;
 
   constructor(private readonly db: Db) {}
 
@@ -137,6 +141,40 @@ export class WorkshopWarehouseResolver {
     return this.workshopOfPi.get(key) ?? null;
   }
 
+  /**
+   * Nạp sẵn xưởng của nhiều PI bằng 1 truy vấn (cùng điều kiện `workshopIdOfPi`); PI không có dòng gán xưởng -> null.
+   * PI có dòng thuộc từ 2 xưởng trở lên (dữ liệu cũ, xem production-invoices.service.ts quanh "SKU khác xưởng") KHÔNG nạp sẵn,
+   * để `workshopIdOfPi` tự tra y như đường 1 lệnh (QA review 23/12) - không tự chọn 1 xưởng khác cách cũ.
+   */
+  async preloadWorkshopOfPis(productionInvoiceIds: readonly bigint[]): Promise<void> {
+    const missing = [...new Set(productionInvoiceIds.map((id) => id.toString()))].filter(
+      (k) => !this.workshopOfPi.has(k),
+    );
+    if (missing.length === 0) return;
+    const rows = await this.db.productionInvoiceItem.findMany({
+      where: {
+        productionInvoiceId: { in: missing.map((k) => BigInt(k)) },
+        workshopId: { not: null },
+      },
+      select: { productionInvoiceId: true, workshopId: true },
+    });
+    const workshopsOf = new Map<string, Set<string>>();
+    const firstOf = new Map<string, bigint>();
+    for (const r of rows) {
+      if (r.productionInvoiceId == null || r.workshopId == null) continue;
+      const k = r.productionInvoiceId.toString();
+      const set = workshopsOf.get(k) ?? new Set<string>();
+      set.add(r.workshopId.toString());
+      workshopsOf.set(k, set);
+      if (!firstOf.has(k)) firstOf.set(k, r.workshopId);
+    }
+    for (const k of missing) {
+      const set = workshopsOf.get(k);
+      if (set && set.size > 1) continue;
+      this.workshopOfPi.set(k, firstOf.get(k) ?? null);
+    }
+  }
+
   private async findKindOf(kind: WarehouseKind, workshopId: bigint): Promise<WarehouseLike | null> {
     const key = `${kind}:${workshopId}`;
     if (!this.byKindWorkshop.has(key)) {
@@ -208,29 +246,41 @@ export class WorkshopWarehouseResolver {
     if (isWorkshopBoundKind(kind)) {
       let ws = workshopId;
       if (ws == null) {
-        const root = await this.db.warehouse.findUnique({
-          where: { code: 'phoi-son-han' },
-          select: WAREHOUSE_SELECT,
-        });
-        ws = root?.workshopId ?? null;
+        if (this.rootWarehouse === undefined) {
+          this.rootWarehouse = await this.db.warehouse.findUnique({
+            where: { code: 'phoi-son-han' },
+            select: WAREHOUSE_SELECT,
+          });
+        }
+        ws = this.rootWarehouse?.workshopId ?? null;
       }
       return ws == null ? null : this.findKindOf(kind, ws);
     }
-    return this.db.warehouse.findFirst({
-      where: { kind, deletedAt: null, isActive: true },
-      orderBy: { id: 'asc' },
-      select: WAREHOUSE_SELECT,
-    });
+    if (!this.sharedKindWarehouse.has(kind)) {
+      this.sharedKindWarehouse.set(
+        kind,
+        await this.db.warehouse.findFirst({
+          where: { kind, deletedAt: null, isActive: true },
+          orderBy: { id: 'asc' },
+          select: WAREHOUSE_SELECT,
+        }),
+      );
+    }
+    return this.sharedKindWarehouse.get(kind) ?? null;
   }
 
   /** Xưởng có kho Sơn riêng không (Phú An có, Phước An sơn ở Phú An). */
   async workshopHasPaint(workshopId: bigint | null): Promise<boolean> {
     if (workshopId == null) return true;
-    const w = await this.db.warehouse.findFirst({
-      where: { kind: WarehouseKind.SON, workshopId, deletedAt: null },
-      select: { id: true },
-    });
-    return w != null;
+    const key = workshopId.toString();
+    if (!this.hasPaintByWorkshop.has(key)) {
+      const w = await this.db.warehouse.findFirst({
+        where: { kind: WarehouseKind.SON, workshopId, deletedAt: null },
+        select: { id: true },
+      });
+      this.hasPaintByWorkshop.set(key, w != null);
+    }
+    return this.hasPaintByWorkshop.get(key) ?? false;
   }
 
   /** Kho Phôi của 1 xưởng (Đợt 8 của người A dùng để trừ tồn sắt khi tính số cây cần mua; phôi/mảnh của lệnh ghi ở đây). */

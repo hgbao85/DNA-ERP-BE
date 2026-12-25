@@ -3734,6 +3734,8 @@ model SegmentReservationLog {
   reservation SegmentReservation @relation(fields: [reservationId], references: [id], onDelete: Cascade)
 
   @@index([reservationId, createdAt])
+  /// Rà màn 23/12: đoạn dư theo phương án (`loadPlanSurplus`) lọc theo refType = 'CUTTING_PROPOSAL' + refId - trước đó quét cả bảng.
+  @@index([refType, refId])
   @@map("segment_reservation_logs")
 }
 

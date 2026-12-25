@@ -165,6 +165,44 @@ describe('BossOverviewService', () => {
     expect(o.materialsDue?.deadlineToday).toBe(1);
   });
 
+  it('2 lần gọi cùng lúc khi cache còn trống: Bảng mốc / vật tư chỉ tính 1 lần (chờ chung, rà màn 23/12)', async () => {
+    let releaseBoard!: (v: { rows: [] }) => void;
+    let releaseDue!: (v: { rows: []; today: string }) => void;
+    board.getBoard.mockReturnValue(new Promise((r) => (releaseBoard = r)));
+    due.listAllRows.mockReturnValue(new Promise((r) => (releaseDue = r)));
+
+    const first = service.getOverview(NOW);
+    const second = service.getOverview(new Date(NOW.getTime() + 300));
+    releaseBoard({ rows: [] });
+    releaseDue({ rows: [], today: '2026-12-10' });
+    const [a, b] = await Promise.all([first, second]);
+
+    expect(board.getBoard).toHaveBeenCalledTimes(1);
+    expect(due.listAllRows).toHaveBeenCalledTimes(1);
+    expect(a.delivery).toEqual(b.delivery);
+    expect(a.materialsDue).toEqual(b.materialsDue);
+    // Việc chờ duyệt vẫn đọc sống cho từng lần gọi.
+    expect(prisma.planForm.count).toHaveBeenCalledTimes(2);
+  });
+
+  it('lần tính đang chờ chung bị lỗi: cả 2 lần gọi nhận null, lần sau tính lại', async () => {
+    let failBoard!: (e: Error) => void;
+    board.getBoard
+      .mockReturnValueOnce(new Promise((_, rej) => (failBoard = rej)))
+      .mockResolvedValue({ rows: [] });
+
+    const first = service.getOverview(NOW);
+    const second = service.getOverview(NOW);
+    failBoard(new Error('lỗi tạm'));
+    const [a, b] = await Promise.all([first, second]);
+
+    expect(board.getBoard).toHaveBeenCalledTimes(1);
+    expect(a.delivery).toBeNull();
+    expect(b.delivery).toBeNull();
+    expect((await service.getOverview(NOW)).delivery).not.toBeNull();
+    expect(board.getBoard).toHaveBeenCalledTimes(2);
+  });
+
   it('lỗi không được nhớ vào cache: lần sau thử lại', async () => {
     board.getBoard.mockRejectedValueOnce(new Error('lỗi tạm')).mockResolvedValue({ rows: [] });
 

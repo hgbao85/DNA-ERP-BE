@@ -628,10 +628,14 @@ export class ProductionInvoicesService implements OnModuleInit {
       where,
       sortOrderBy(query, ['id', 'code', 'createdAt', 'updatedAt'], { id: query.sortOrder }),
     );
+    // Gom mfgProductId của mọi lệnh con trong trang -> 1 truy vấn thay vì 1 lần / PI.
+    const activeRevisionByProduct = await this.productionOrdersService.fetchActiveBomRevisionIds([
+      ...new Set(result.data.flatMap((pi) => this.orderMfgProductIdsOf(pi))),
+    ]);
     return {
       data: await Promise.all(
         result.data.map(async (pi) => {
-          const dto = await this.toResponseDtoWithProposalStatus(pi);
+          const dto = await this.toResponseDtoWithProposalStatus(pi, activeRevisionByProduct);
           dto.canManage = this.canManagePi(scope, pi.items);
           return dto;
         }),
@@ -4852,6 +4856,13 @@ export class ProductionInvoicesService implements OnModuleInit {
     }
   }
 
+  /** mfgProductId của các lệnh con đã sinh của PI (nguồn tra bản định mức đang dùng - xem toResponseDtoWithProposalStatus). */
+  private orderMfgProductIdsOf(pi: PIWithProposalStatus): bigint[] {
+    return pi.items
+      .map((it) => it.productionOrder?.mfgProductId)
+      .filter((id): id is bigint => id != null);
+  }
+
   /**
    * findAll/findOne only - dựng DTO như toResponseDto() rồi gắn thêm trạng thái phương án cắt MỚI
    * NHẤT của từng SKU (dùng để FE hiện "Đang tính... (đã chạy X phút)" trên màn Lệnh sản xuất mới).
@@ -4859,8 +4870,10 @@ export class ProductionInvoicesService implements OnModuleInit {
    * Đợt gộp (PI.isMerged) dùng CHUNG 1 phương án cho cả PI (proposal.productionInvoiceId); PI
    * thường mỗi SKU tự có phương án riêng qua ProductionOrder của chính nó.
    */
+
   private async toResponseDtoWithProposalStatus(
     pi: PIWithProposalStatus,
+    activeRevisionByProductIn?: Map<string, bigint>,
   ): Promise<ProductionInvoiceResponseDto> {
     const dto = this.toResponseDto(pi);
     dto.cuttingRecheckedByName = pi.cuttingRecheckedBy
@@ -4897,11 +4910,10 @@ export class ProductionInvoicesService implements OnModuleInit {
     // hết `private`). mfgProductId lấy từ chính ProductionOrder đã include sẵn, không phải từ
     // PIItemWithRefs.mfgProduct (2 nguồn khác nhau - SKU có thể đổi mfgProduct sau khi
     // ProductionOrder đã ghim, hiếm nhưng đúng nguồn phải là cái ProductionOrder đang xét).
-    const orderMfgProductIds = pi.items
-      .map((it) => it.productionOrder?.mfgProductId)
-      .filter((id): id is bigint => id != null);
+    // findAll đã gom cả trang và truyền sẵn map (1 truy vấn cho cả trang); findOne không truyền thì tự gọi.
     const activeRevisionByProduct =
-      await this.productionOrdersService.fetchActiveBomRevisionIds(orderMfgProductIds);
+      activeRevisionByProductIn ??
+      (await this.productionOrdersService.fetchActiveBomRevisionIds(this.orderMfgProductIdsOf(pi)));
 
     dto.items.forEach((itemDto, i) => {
       const productionOrder = pi.items[i].productionOrder;

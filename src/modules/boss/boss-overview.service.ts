@@ -34,6 +34,10 @@ export class BossOverviewService {
   private readonly logger = new Logger(BossOverviewService.name);
   private deliveryCache: Cached<BossDelivery> | null = null;
   private materialsCache: Cached<BossMaterialsDue> | null = null;
+  // Lần tính đang chạy (rà màn 23/12): Bảng mốc ~1.500 truy vấn / lần; 2 lần gọi lúc cache còn trống (FE mở màn) chờ chung
+  // 1 lần tính thay vì cùng tính. Xong (được hay lỗi) thì xoá, lỗi không nhớ vào cache.
+  private deliveryInflight: Promise<BossDelivery | null> | null = null;
+  private materialsInflight: Promise<BossMaterialsDue | null> | null = null;
 
   constructor(
     @Inject(PRISMA_SERVICE) private readonly prisma: PrismaServiceType,
@@ -80,11 +84,20 @@ export class BossOverviewService {
     };
   }
 
-  private async loadDelivery(now: Date): Promise<BossDelivery | null> {
+  private loadDelivery(now: Date): Promise<BossDelivery | null> {
     const hit = this.deliveryCache;
     if (hit && now.getTime() - hit.at >= 0 && now.getTime() - hit.at < BOSS_OVERVIEW_CACHE_MS) {
-      return hit.value;
+      return Promise.resolve(hit.value);
     }
+    if (!this.deliveryInflight) {
+      this.deliveryInflight = this.computeDelivery(now).finally(() => {
+        this.deliveryInflight = null;
+      });
+    }
+    return this.deliveryInflight;
+  }
+
+  private async computeDelivery(now: Date): Promise<BossDelivery | null> {
     try {
       const board = await this.milestoneBoard.getBoard(now);
       const value = BossOverviewService.summarizeDelivery(board.rows);
@@ -96,11 +109,20 @@ export class BossOverviewService {
     }
   }
 
-  private async loadMaterialsDue(now: Date): Promise<BossMaterialsDue | null> {
+  private loadMaterialsDue(now: Date): Promise<BossMaterialsDue | null> {
     const hit = this.materialsCache;
     if (hit && now.getTime() - hit.at >= 0 && now.getTime() - hit.at < BOSS_OVERVIEW_CACHE_MS) {
-      return hit.value;
+      return Promise.resolve(hit.value);
     }
+    if (!this.materialsInflight) {
+      this.materialsInflight = this.computeMaterialsDue(now).finally(() => {
+        this.materialsInflight = null;
+      });
+    }
+    return this.materialsInflight;
+  }
+
+  private async computeMaterialsDue(now: Date): Promise<BossMaterialsDue | null> {
     try {
       const { rows } = await this.materialsDue.listAllRows(now, false);
       const value = BossOverviewService.summarizeMaterialsDue(rows);

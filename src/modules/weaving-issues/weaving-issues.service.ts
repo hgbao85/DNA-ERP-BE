@@ -422,14 +422,21 @@ export class WeavingIssuesService {
     db: PrismaTx | PrismaServiceType,
     order: { productionInvoiceItemId: bigint },
     bp: { needsHan: boolean; needsSon: boolean },
+    shared?: { resolver?: WorkshopWarehouseResolver; piId?: bigint | null },
   ): Promise<{ warehouse: { id: bigint; code: string }; finalStage: MfgStage } | null> {
     const finalStage = !bp.needsHan ? MfgStage.PHOI : bp.needsSon ? MfgStage.SON : MfgStage.HAN;
-    const item = await db.productionInvoiceItem.findUnique({
-      where: { id: order.productionInvoiceItemId },
-      select: { productionInvoiceId: true },
-    });
-    const resolver = new WorkshopWarehouseResolver(db);
-    let workshopId = await resolver.workshopIdOfPi(item?.productionInvoiceId);
+    // Đường lô: đã biết PI (nạp sẵn ở truy vấn lệnh) thì khỏi đọc lại dòng PI.
+    const piId =
+      shared?.piId !== undefined
+        ? shared.piId
+        : (
+            await db.productionInvoiceItem.findUnique({
+              where: { id: order.productionInvoiceItemId },
+              select: { productionInvoiceId: true },
+            })
+          )?.productionInvoiceId;
+    const resolver = shared?.resolver ?? new WorkshopWarehouseResolver(db);
+    let workshopId = await resolver.workshopIdOfPi(piId);
     if (finalStage === MfgStage.SON && !(await resolver.workshopHasPaint(workshopId))) {
       workshopId = null;
     }
@@ -1259,10 +1266,16 @@ export class WeavingIssuesService {
         productionInvoiceItemId: true,
         wireMaterialId: true,
         cushionMaterialId: true,
+        productionInvoiceItem: { select: { productionInvoiceId: true } },
       },
     });
     const revisionIds = [...new Set(orders.map((o) => o.bomRevisionId))];
     const orderIds = orders.map((o) => o.id);
+    // 1 bộ tra chung cho cả lô; xưởng của mọi PI nạp 1 lần.
+    const resolver = new WorkshopWarehouseResolver(this.prisma);
+    await resolver.preloadWorkshopOfPis(
+      orders.flatMap((o) => o.productionInvoiceItem?.productionInvoiceId ?? []),
+    );
 
     const [
       bomPieces,
@@ -1402,9 +1415,17 @@ export class WeavingIssuesService {
           });
         });
 
-        const sourceKey = `${order.id}:${bp.needsHan}:${bp.needsSon}`;
+        const piId = order.productionInvoiceItem?.productionInvoiceId ?? null;
+        // Kho nguồn chỉ phụ thuộc (PI, cần Hàn, cần Sơn); PI không tìm thấy (null) thì tra theo lệnh như cũ.
+        const sourceKey =
+          piId == null
+            ? `order:${order.id}:${bp.needsHan}:${bp.needsSon}`
+            : `${piId}:${bp.needsHan}:${bp.needsSon}`;
         if (!sourceMemo.has(sourceKey)) {
-          sourceMemo.set(sourceKey, await this.weavingSourceOf(this.prisma, order, bp));
+          sourceMemo.set(
+            sourceKey,
+            await this.weavingSourceOf(this.prisma, order, bp, { resolver, piId }),
+          );
         }
         const source = sourceMemo.get(sourceKey) ?? null;
         const finalStage = source?.finalStage ?? (bp.needsSon ? MfgStage.SON : MfgStage.HAN);
