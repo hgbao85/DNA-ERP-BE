@@ -685,14 +685,17 @@ async function withoutUnsignedLines(
   }
 }
 
-/** Các dòng đang ký kèm số cần lúc ký: huỷ SKU hạ luôn `buyQty` nên giữ số cao nhất đã ghi trong tin. */
+/**
+ * Các dòng đang ký kèm số cần lúc ký. `buyQty` của dòng đã ký còn bị hạ (huỷ SKU) hoặc nâng (nhu cầu tăng trong phần đặt dư), nên dòng
+ * đã ghi trong tin thì giữ số trong tin; Thay phiếu đưa dòng ra khỏi tin, ký lại mới ghi số mới.
+ */
 const withSignedNeed = (
   signed: readonly DemandDropLine[] = [],
   was: readonly DemandDropLine[] = [],
 ): DemandDropLine[] =>
   signed.map(({ id, need }) => ({
     id,
-    need: Math.max(need, was.find((l) => l.id === id)?.need ?? 0),
+    need: was.find((l) => l.id === id)?.need ?? need,
   }));
 
 /**
@@ -721,17 +724,11 @@ async function syncDemandDropNotice(
   notifications: NotificationsService,
   key: { productionInvoiceId: bigint; materialId: bigint },
   drops: DemandDrop[],
-  open: OpenDemandDrop | undefined,
-  actorUserId?: string | null,
+  opts: { open?: OpenDemandDrop; onlyIfOpen?: boolean; actorUserId?: string | null },
 ): Promise<void> {
   if (drops.length > 0) {
-    await notifyPurchaseDemandDropped(
-      prisma,
-      notifications,
-      { ...key, drops },
-      { open, actorUserId },
-    );
-  } else if (open) {
+    await notifyPurchaseDemandDropped(prisma, notifications, { ...key, drops }, opts);
+  } else if (opts.open) {
     await resolvePurchaseMaterialNotices(
       notifications,
       key.productionInvoiceId,
@@ -795,22 +792,19 @@ export async function emitPurchaseRecomputeNotifications(
         : stillDropped(ev, was);
       return drop ? [drop] : [];
     });
-    await syncDemandDropNotice(
-      prisma,
-      notifications,
-      { productionInvoiceId, materialId },
-      drops,
-      notice,
+    await syncDemandDropNotice(prisma, notifications, { productionInvoiceId, materialId }, drops, {
+      open: notice,
       actorUserId,
-    );
+    });
   }
 }
 
 /**
  * Xét lại tin "nhu cầu giảm" đang mở theo các dòng ĐANG ký của vật tư (25/12/2026), sau khi có dòng vào / rời nhóm đã ký (duyệt đơn,
  * Thay phiếu, Đóng phần thiếu, nhận đủ hàng): hết thừa thì đóng, còn thừa thì ghi số mới. Số cần trong tin gồm cả hàng đã nhận của các
- * dòng ghi trong tin, dòng nào đã rời nhóm thì trừ phần của nó - gọi lại bao nhiêu lần cũng ra cùng số. Best-effort: lỗi thì ghi log,
- * để nguyên tin.
+ * dòng ghi trong tin, dòng nào đã rời nhóm thì trừ phần của nó - gọi lại bao nhiêu lần cũng ra cùng số. Tin gửi trước 25/12/2026
+ * không ghi dòng nên không biết phải trừ gì: để nguyên tới lượt tính lại, chỉ đóng khi không còn dòng nào đang ký. Best-effort: lỗi thì
+ * ghi log, để nguyên tin.
  */
 export async function refreshDemandDropNotices(
   prisma: PrismaServiceType,
@@ -849,39 +843,47 @@ export async function refreshDemandDropNotices(
       },
       orderBy: { id: 'asc' },
     });
+    const receivedOf = (lines: typeof rows): number =>
+      lines.reduce((sum, r) => sum + r.receivedQty.toNumber(), 0);
     for (const { materialId, notice, was } of notices) {
+      const signedRows = rows.filter(
+        (r) => r.status === PurchaseProposalStatus.PURCHASING && r.materialId === materialId,
+      );
+      if (signedRows.length > 0 && was.some((d) => !d.lines)) continue;
       const drops = was.flatMap((d): DemandDrop[] => {
-        const signed = rows.filter(
-          (r) =>
-            r.status === PurchaseProposalStatus.PURCHASING &&
-            r.materialId === materialId &&
-            sameSpec(r, d),
-        );
+        const signed = signedRows.filter((r) => sameSpec(r, d));
         const left = rows.filter(
           (r) =>
             r.status !== PurchaseProposalStatus.PURCHASING &&
             d.lines?.some((l) => l.id === r.id.toString()),
         );
-        const received = left.reduce((sum, r) => sum + r.receivedQty.toNumber(), 0);
-        const neededQty = round4(Math.max(0, d.neededQty - received));
-        const lines = signed.map((r) => ({
-          id: r.id.toString(),
-          buyQty: r.buyQty.toNumber(),
-          orderQty: r.orderQty?.toNumber() ?? null,
-        }));
-        const signedQty = signedTotal(lines);
-        if (signedQty <= neededQty + EPS) return [];
-        const need = lines.map(({ id, buyQty }) => ({ id, need: buyQty }));
-        return [
-          { spec: d.spec, neededQty, signedQty, lines: d.lines && withSignedNeed(need, d.lines) },
-        ];
+        const neededQty = round4(Math.max(0, d.neededQty - receivedOf(left)));
+        const signedQty = signedTotal(
+          signed.map((r) => ({
+            buyQty: r.buyQty.toNumber(),
+            orderQty: r.orderQty?.toNumber() ?? null,
+          })),
+        );
+        const lines = withSignedNeed(
+          signed.map((r) => ({ id: r.id.toString(), need: r.buyQty.toNumber() })),
+          d.lines,
+        );
+        // Còn thiếu ít nhất bằng số cần lúc ký chưa về: phần thừa chỉ là người mua mua tròn lên (xem stillDropped).
+        const short = neededQty - receivedOf(signed);
+        const signedShort = lines.reduce(
+          (sum, l, i) => sum + Math.max(0, l.need - signed[i].receivedQty.toNumber()),
+          0,
+        );
+        const roundedUpOnly = short > EPS && short >= signedShort - EPS;
+        if (signedQty <= neededQty + EPS || roundedUpOnly) return [];
+        return [{ spec: d.spec, neededQty, signedQty, lines }];
       });
       await syncDemandDropNotice(
         prisma,
         notifications,
         { productionInvoiceId, materialId },
         drops,
-        notice,
+        { open: notice, onlyIfOpen: true },
       );
     }
   } catch (error) {

@@ -2486,7 +2486,11 @@ describe('PurchaseProposalsService', () => {
       prisma.notification.findMany.mockResolvedValue(
         keys.map((k) => ({
           dedupeKey: `PURCHASE_DEMAND_DROPPED:${k}`,
-          data: { neededQty: 25, signedQty: 40 },
+          data: {
+            neededQty: 25,
+            signedQty: 40,
+            drops: [{ neededQty: 25, signedQty: 40, lines: [{ id: '400', need: 40 }] }],
+          },
         })),
       );
 

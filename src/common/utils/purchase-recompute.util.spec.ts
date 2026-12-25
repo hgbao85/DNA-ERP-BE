@@ -535,6 +535,26 @@ describe('emitPurchaseRecomputeNotifications - đóng "nhu cầu giảm" cũ', (
       ]);
     });
 
+    it('nhu cầu tăng làm 2 lần, lần đầu đã nâng số cần của dòng đã ký: về đúng tổng lúc ký thì vẫn đóng', async () => {
+      const notice = { neededQty: 50, signedQty: 200 };
+      const lines = [
+        { id: '1', need: 20 },
+        { id: '2', need: 100 },
+      ];
+      const signed = [item(1, S.PURCHASING, 80, 100), item(2, S.PURCHASING, 30, 100)];
+      const tang = mkOpen({ ...notice, drops: [{ ...notice, lines }] });
+      await run(tang, [eventFromPlan(5n, planPurchaseRecompute(signed, 110))]);
+      const [[, , saved]] = tang.notifications.updateOpenContent.mock.calls as [
+        string,
+        string,
+        { drops: object[] },
+      ][];
+      expect(saved.drops).toEqual([expect.objectContaining({ neededQty: 110, lines })]);
+      const du = mkOpen({ ...notice, drops: [{ ...notice, lines }] });
+      await run(du, [eventFromPlan(5n, planPurchaseRecompute(signed, 120))]);
+      expect(du.notifications.resolveByDedupeKey).toHaveBeenCalledTimes(1);
+    });
+
     it('1 đơn nhận đủ rời nhóm đã ký, phần thừa không tăng: chỉ sửa số, không bật lại chưa đọc', async () => {
       const m = mkOpen({ neededQty: 150, signedQty: 200 });
       await run(m, [ev(item(2, S.PURCHASING, 100), 50)]);
@@ -665,25 +685,61 @@ describe('emitPurchaseRecomputeNotifications - đóng "nhu cầu giảm" cũ', (
         expect(m.notifications.resolveByDedupeKey).toHaveBeenCalledTimes(1);
       });
 
-      it('còn thừa thì ghi số mới, vừa đủ hoặc hết dòng thì đóng; tin cũ chỉ có tổng, nệm nhiều quy cách', async () => {
-        const du = await refresh([row(1, 100)], { neededQty: 100, signedQty: 150 });
+      it('còn thừa thì ghi số mới, vừa đủ hoặc hết dòng thì đóng; nệm xét riêng từng quy cách', async () => {
+        const du = await refresh([row(1, 100)], drop(100, 150, [1, 100], [2, 50]));
         expect(du.notifications.resolveByDedupeKey.mock.calls).toEqual([
           ['PURCHASE_DEMAND_DROPPED', 'PURCHASE_DEMAND_DROPPED:7:5'],
         ]);
-        const thua = await refresh([row(1, 100)], { neededQty: 60, signedQty: 150 });
+        const thua = await refresh([row(1, 100)], drop(60, 150, [1, 100], [2, 50]));
         expect(thua.notifications.resolveByDedupeKey).not.toHaveBeenCalled();
         expect(fixedNumbers(thua)).toEqual([['Nệm', 60, 100]]);
-        const het = await refresh([], { neededQty: 0, signedQty: 150 });
+        const het = await refresh([], drop(0, 150, [1, 150]));
         expect(het.notifications.resolveByDedupeKey).toHaveBeenCalledTimes(1);
-        const nem = await refresh([row(1, 10, { spec: 'B' }), row(2, 30, { spec: 'C' })], {
+        const nem = await refresh([row(2, 10, { spec: 'B' }), row(3, 30, { spec: 'C' })], {
           neededQty: 13,
           signedQty: 20,
           drops: [
-            { spec: 'A', neededQty: 5, signedQty: 10 },
-            { spec: 'B', neededQty: 8, signedQty: 10 },
+            { spec: 'A', neededQty: 5, signedQty: 10, lines: [{ id: '1', need: 10 }] },
+            { spec: 'B', neededQty: 8, signedQty: 10, lines: [{ id: '2', need: 10 }] },
           ],
         });
         expect(fixedNumbers(nem)).toEqual([['Nệm (quy cách B)', 8, 10]]);
+      });
+
+      it('nhu cầu đã đủ số cần lúc ký của các dòng còn lại, phần dư chỉ là mua tròn: đóng', async () => {
+        const B = row(2, 50, { order: 100 });
+        const m = await refresh([full(1, 100, 85), B], drop(140, 200, [1, 100], [2, 50]));
+        expect(m.notifications.resolveByDedupeKey).toHaveBeenCalledTimes(1);
+        // Dòng 1 đã nhận 60, quá số cần lúc ký 40: lệnh chỉ còn thiếu 6 mà NCC còn giao 48 nên vẫn phải báo.
+        const vuot = await refresh(
+          [row(1, 40, { order: 100, received: 60 }), row(2, 10, { received: 2 })],
+          drop(68, 110, [1, 40], [2, 10]),
+        );
+        expect(vuot.notifications.resolveByDedupeKey).not.toHaveBeenCalled();
+        // Hết thiếu rồi thì hàng đang về đều thừa: còn phải làm việc với NCC.
+        const het = await refresh([row(2, 0, { order: 60 })], drop(0, 60, [2, 0]));
+        expect(het.notifications.resolveByDedupeKey).not.toHaveBeenCalled();
+      });
+
+      it('tin gửi trước 25/12 chỉ có tổng, không biết gồm dòng nào: để nguyên tới lượt tính lại, hết dòng đang ký mới đóng', async () => {
+        const cu = { neededQty: 120, signedQty: 200 };
+        const con = await refresh([row(2, 100, { spec: '1m6' })], cu);
+        expect(con.notifications.resolveByDedupeKey).not.toHaveBeenCalled();
+        expect(con.notifications.emit).not.toHaveBeenCalled();
+        expect(con.notifications.updateOpenContent).not.toHaveBeenCalled();
+        const het = await refresh([full(1, 100), full(2, 100)], cu);
+        expect(het.notifications.resolveByDedupeKey).toHaveBeenCalledTimes(1);
+      });
+
+      it('tin vừa bị lượt khác đóng trong lúc đang xét: không mở lại', async () => {
+        const m = mkOpen(drop(60, 120, [1, 20], [2, 100]));
+        m.notifications.updateOpenContent.mockResolvedValue(false);
+        await refreshOn(m, [full(1, 20), row(2, 100)]);
+        expect(m.notifications.emit).not.toHaveBeenCalled();
+        const tang = mkOpen(drop(26, 40, [2, 40]));
+        tang.notifications.updateOpenContent.mockResolvedValue(false);
+        await refreshOn(tang, [row(1, 0, { order: 60 }), row(2, 26, { order: 40 })]);
+        expect(tang.notifications.emit).not.toHaveBeenCalled();
       });
     });
   });

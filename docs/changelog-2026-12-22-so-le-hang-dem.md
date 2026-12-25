@@ -256,7 +256,9 @@ cảnh báo) và báo 4 lỗi. Đã sửa, test viết trước và đỏ đúng
     tính kế tiếp đóng mất tin khi người mua chưa làm việc với nhà cung cấp. Nệm nhiều quy cách thì xét từng quy cách. Áp cả sắt cây.
   - Thay phiếu, ký lại, "Đóng phần thiếu" hoặc nhận đủ hàng xong thì xét lại tin này theo các dòng còn đang ký: hết thừa thì đóng, còn thừa
     thì ghi số mới. Tin nhớ số cần lúc ký của từng dòng mua, nên 1 phiếu nhận đủ nhiều dòng vẫn ra đúng số. Mục đang chờ gom vào tin sáng của
-    Giám đốc cũng đổi theo.
+    Giám đốc cũng đổi theo. Lượt khác vừa đóng tin thì không mở lại.
+  - Tin gửi trước 25/12 chỉ ghi tổng, không ghi dòng nào: nhận hàng hay Thay phiếu đều để nguyên tin, lượt tính lại sau (sắt cây: lần duyệt
+    phương án cắt sau) mới ghi số mới; hết dòng đang ký thì đóng.
   - Số trong tin chỉ được sửa tại chỗ khi phần thừa không tăng, không bật lại "chưa đọc". Phần thừa tăng thêm, hoặc vật tư vừa giao cho
     người mua khác, thì mới gửi lại.
   - Tin "n vật tư cần mua" chỉ đếm dòng còn chờ người mua (trước đây đếm cả dòng đã ký), hết dòng chờ thì tự đóng, kể cả khi dòng chờ cuối
@@ -265,7 +267,7 @@ cảnh báo) và báo 4 lỗi. Đã sửa, test viết trước và đỏ đúng
 - **FE:** "Lịch sử đã mua" hiện mọi dòng đã nhận hàng; nhận ít hơn số đặt thì ghi thêm "đã nhận X". Hộp Thay phiếu viết lại thành 3 ý, màn hình chờ
   tối đa 3 phút. Hướng dẫn Mua hàng cập nhật theo.
 - Không migration, không biến môi trường mới.
-- **Kiểm tra:** test đơn vị liên quan 205 bộ / 5.359 ca đạt; test tích hợp trên DB test 22 bộ, 559/562 ca đạt. 3 ca đỏ đều có từ trước (đỏ từ
+- **Kiểm tra:** test đơn vị liên quan 205 bộ / 5.363 ca đạt; test tích hợp trên DB test 22 bộ, 559/562 ca đạt. 3 ca đỏ đều có từ trước (đỏ từ
   18-19/12): `n1-nhom1` 1 ca, `pull-1912-phieu-sat-trung` 2 ca. Ca của 3 lỗi chính chạy đỏ trên code cũ trước khi sửa; vài ca phần tin ở
   lượt sửa cuối chỉ chạy trên code mới. Build, eslint, prettier sạch. FE:
   tsc, eslint, 18 ca vitest đạt; bấm thử hộp Thay phiếu và Lịch sử đã mua ở màn rộng và 375 px.
@@ -275,6 +277,12 @@ cảnh báo) và báo 4 lỗi. Đã sửa, test viết trước và đỏ đúng
   - Trang Tệp đính kèm (Admin) ghi số 0 cho dòng Cần mua 0 đã nhận hàng.
   - Sắt cây: nhu cầu tăng mà phần đặt dư đã che (cần 40, đặt 50, nay cần 48) thì "Cần mua" chưa tăng theo, Kho nhận 50 chỉ giữ cho lệnh 40;
     xuất sắt cho lệnh bị chặn ở 40 tới lần duyệt phương án cắt sau.
+  - Vật tư tiêu hao có ô "Làm tròn khi mua" = có: nhận quy đổi ra số lẻ rồi tính lại thì có thể sinh thêm dòng mua dưới 1 đơn vị, ký thì
+    mua thừa 1. Ô để trống thì không bị.
+  - Hai lượt cùng ghi tin "nhu cầu giảm" sát nhau thì tin có thể hiện số cũ tới lượt tính lại sau. Số mua không bị ảnh hưởng.
+- Giới hạn của bản này: nhu cầu tăng trong phần đặt dư rồi giảm về đúng mức lúc ký (ký cần 100, đặt 200, lên 150, về 100) thì vẫn báo "nhu cầu
+  giảm" vì máy chỉ nhớ số cần 150. Tin đúng số, chỉ thừa. Sắt cây: Kho nhận quá số cần lúc ký rồi duyệt lại phương án cắt thì tin có thể
+  tự đóng dù nhà cung cấp còn giao thừa.
 
 ## Ghi chú deploy
 

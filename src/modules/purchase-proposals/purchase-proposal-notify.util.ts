@@ -160,7 +160,7 @@ export const noticedDrops = ({ drops, neededQty, signedQty = 0 }: OpenDemandDrop
  * các luồng tính lại vật tư khác). Không sửa gì - chỉ báo người mua phụ trách vật tư + Giám đốc. Gọi SAU khi transaction tính lại
  * đã commit (best-effort, lỗi chỉ ghi log). Cùng (lệnh, vật tư) gộp vào 1 thông báo (dedupe), nhiều quy cách nệm cũng 1 tin.
  * `open`: phần đã lưu của tin đang mở (25/12/2026) - số và người mua không đổi thì thôi; phần thừa không tăng thì chỉ sửa số trong
- * tin, không bật lại "chưa đọc".
+ * tin, không bật lại "chưa đọc". `onlyIfOpen`: chỉ xét lại tin sẵn có - lượt khác vừa đóng tin thì không mở lại.
  */
 export async function notifyPurchaseDemandDropped(
   prisma: PrismaServiceType,
@@ -170,7 +170,11 @@ export async function notifyPurchaseDemandDropped(
     materialId: bigint;
     drops: DemandDrop[];
   },
-  { open, actorUserId }: { open?: OpenDemandDrop; actorUserId?: string | null } = {},
+  {
+    open,
+    onlyIfOpen = false,
+    actorUserId,
+  }: { open?: OpenDemandDrop; onlyIfOpen?: boolean; actorUserId?: string | null } = {},
 ): Promise<void> {
   const { drops } = input;
   const neededQty = round4(drops.reduce((sum, d) => sum + d.neededQty, 0));
@@ -231,12 +235,14 @@ export async function notifyPurchaseDemandDropped(
     const dedupeKey = `PURCHASE_DEMAND_DROPPED:${input.productionInvoiceId}:${input.materialId}`;
     const surplus = (d: DemandDrop): number => round4(d.signedQty - d.neededQty);
     const more = known.some(({ now, was }) => !was || surplus(now) > surplus(was));
-    if (
-      sameBuyer &&
-      !more &&
-      (await notifications.updateOpenContent('PURCHASE_DEMAND_DROPPED', dedupeKey, params))
-    ) {
-      return;
+    const inPlace = sameBuyer && !more;
+    if (inPlace || onlyIfOpen) {
+      const updated = await notifications.updateOpenContent(
+        'PURCHASE_DEMAND_DROPPED',
+        dedupeKey,
+        params,
+      );
+      if (updated ? inPlace : onlyIfOpen) return;
     }
     await notifications.emit('PURCHASE_DEMAND_DROPPED', {
       entityId: input.productionInvoiceId.toString(),
