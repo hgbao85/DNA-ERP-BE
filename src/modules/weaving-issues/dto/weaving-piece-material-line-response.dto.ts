@@ -20,6 +20,8 @@ export class WeavingPieceMaterialLineResponseDto {
   @Expose() @ApiProperty() onHandQty!: number;
   /// Vật tư tính theo đơn vị đếm (22/12/2026): ô cấp kèm chỉ nhận số nguyên.
   @Expose() @ApiProperty() countable!: boolean;
+  /// Số đơn vị trong 1 hộp (26/12/2026). Có số này thì `issuedQty` là số đã cấp cho CẢ LỆNH (hộp dùng chung các mảnh).
+  @Expose() @ApiPropertyOptional({ nullable: true }) issuePackQty?: number | null;
 
   constructor(partial: Partial<WeavingPieceMaterialLineResponseDto>) {
     Object.assign(this, partial);

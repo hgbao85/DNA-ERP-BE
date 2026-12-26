@@ -1195,6 +1195,85 @@ describe('IssueSlipsService - phiếu xuất XK (Đợt 6, bản v8 YC4)', () =>
         }),
       ]);
     });
+
+    it('cấp theo hộp (26/12/2026): gộp mảnh của lệnh thành 1 dòng, trừ hộp dư của chuyến khác', async () => {
+      prisma.issueSlip.findMany.mockResolvedValue([
+        pieceSlip({
+          status: IssueSlipStatus.DRAFT,
+          pairedBy: [
+            {
+              code: 'XK-261109-002',
+              status: IssueSlipStatus.DRAFT,
+              lines: [{ productionOrderId: 70n, pieceId: 20n, materialId: 60n, qty: dec(5) }],
+            },
+          ],
+        }),
+      ]);
+      prisma.productionOrder.findMany.mockResolvedValue([
+        {
+          id: 70n,
+          bomRevisionId: 3n,
+          wireMaterialId: null,
+          cushionMaterialId: null,
+          poNumber: 'PO-1',
+          mfgProduct: { factoryCode: 'GP-1' },
+          productionInvoiceItem: {
+            lsxCode: 'MY-313',
+            productionInvoiceId: 500n,
+            productionInvoice: { code: 'PI-1' },
+          },
+        },
+      ]);
+      prisma.bomOption = { findMany: jest.fn().mockResolvedValue([]) };
+      const line = (materialId: string, code: string, qtyPerPiece: number) => ({
+        materialId,
+        materialCode: code,
+        materialName: code,
+        materialSpec: null,
+        materialUnit: 'kg',
+        qtyPerPiece,
+        issuedQty: 0,
+        onHandQty: 100,
+      });
+      const nail = {
+        wire: [],
+        nail: [line('61', 'DINH', 100)],
+        plasticButton: [],
+        finishedComponent: [],
+      };
+      weaving.getWovenMaterialLinesByPiece.mockResolvedValue(new Map([['3:20', nail]]));
+      prisma.material.findMany = jest
+        .fn()
+        .mockResolvedValue([{ id: 61n, issuePackQty: 3358, warehouse: { code: 'vat-tu-tp' } }]);
+      // Chuyến trước (phiếu 4) cần 1.000, đã cấp 1 hộp -> dư 2.358, đủ cho phiếu 9 (cần 1.000).
+      const lineRow = (slipId: bigint) => ({
+        slipId,
+        productionOrderId: 70n,
+        pieceId: 20n,
+        qty: dec(10),
+      });
+      const issuedTo = (qty: number) => [
+        { productionOrderId: 70n, materialId: 61n, qty: dec(qty), slip: { pairedSlipId: 4n } },
+      ];
+      prisma.issueSlipLine.findMany = jest
+        .fn()
+        .mockResolvedValueOnce([lineRow(4n), lineRow(9n)])
+        .mockResolvedValueOnce(issuedTo(3358));
+      await expect(service.getWeavingMaterialDemand('vat-tu-tp')).resolves.toEqual([]);
+
+      prisma.issueSlipLine.findMany
+        .mockResolvedValueOnce([lineRow(4n), lineRow(9n)])
+        .mockResolvedValueOnce(issuedTo(1200));
+      const [d] = await service.getWeavingMaterialDemand('vat-tu-tp');
+      expect(d.lines).toEqual([
+        expect.objectContaining({
+          issuePackQty: 3358,
+          demandQty: 1000,
+          coveredQty: 200,
+          remainingQty: 800,
+        }),
+      ]);
+    });
   });
 
   // Xuất đóng gói và xuất vật tư TP cho Phôi cũng đi phiếu XK có ảnh ký (route xuất thẳng đã gỡ).
