@@ -1,5 +1,10 @@
 import { BomOptionKind } from '../../generated/prisma/client';
-import { BomOptionRow, excludedMaterialIds, loadBomOptionExclusions } from './bom-option.util';
+import {
+  BomOptionRow,
+  NO_CUSHION_MATERIAL_CODE,
+  excludedMaterialIds,
+  loadBomOptionExclusions,
+} from './bom-option.util';
 import { accessoryPlanForOrder } from '../accessory-issues/accessory-plan.util';
 import { accumulateConsumableRequired } from '../production-invoices/non-steel-demand.util';
 
@@ -109,6 +114,70 @@ describe('bom-option.util', () => {
  * Vải sofa (12/12/2026): vải khai ở mảnh gỗ (mỗi màu 1 dòng "Gỗ / vải / mút") là tick CUSHION của bản định mức - dòng đơn chọn 1 màu,
  * màu kia bị loại ở CẢ kế hoạch xuất phụ kiện lẫn nhu cầu mua (2 nơi dùng chung excludedMaterialIds).
  */
+describe('"Không nệm" và bao bì theo nệm (26/12/2026, I62 / I63)', () => {
+  const NONE = 500n;
+  const base = { bomRevisionId: 30n, wireMaterialId: null };
+  const orders = [
+    { id: 1n, ...base, cushionMaterialId: 90n },
+    { id: 2n, ...base, cushionMaterialId: NONE },
+    { id: 3n, ...base, cushionMaterialId: null },
+  ];
+  const optionRows = [
+    { ...option(30n, CUSHION, 90n), material: { code: 'VTK-1155' } },
+    { ...option(30n, CUSHION, NONE), material: { code: NO_CUSHION_MATERIAL_CODE } },
+  ];
+  const packaging = [
+    { bomRevisionId: 30n, materialId: 701n, withCushion: true },
+    { bomRevisionId: 30n, materialId: 702n, withCushion: false },
+  ];
+  const client = (options: unknown[], rows: unknown[]) => ({
+    bomOption: { findMany: jest.fn().mockResolvedValue(options) },
+    bomAccessoryItem: { findMany: jest.fn().mockResolvedValue(rows) },
+  });
+
+  it('có nệm: bỏ thùng không nệm; không nệm: bỏ nệm + thùng có nệm; chưa chọn: không bỏ gì', async () => {
+    const r = await loadBomOptionExclusions(client(optionRows, packaging) as never, orders);
+    expect([...r.get('1')!].sort()).toEqual(['500', '702']);
+    expect([...r.get('2')!].sort()).toEqual(['701', '90']);
+    expect([...r.get('3')!]).toEqual([]);
+  });
+
+  it('nhu cầu mua: mỗi lệnh chỉ cộng đúng nệm + đúng thùng của mình', async () => {
+    const dec = (n: number) => ({ toNumber: () => n });
+    const line = (materialId: bigint, q = 1) => ({
+      bomRevisionId: 30n,
+      materialId,
+      qtyPerUnit: dec(q),
+    });
+    const excluded = await loadBomOptionExclusions(client(optionRows, packaging) as never, orders);
+    const r = accumulateConsumableRequired(
+      [
+        { ...orders[0], quantity: 100 },
+        { ...orders[1], quantity: 40 },
+      ] as never,
+      {
+        bomPieces: [],
+        pieceMaterialItems: [],
+        consumableBoms: [],
+        accessoryItems: [line(90n), line(701n), line(702n), line(800n, 2)],
+      } as never,
+      excluded,
+    );
+    expect(Object.fromEntries(r.requiredByMaterial)).toEqual({
+      90: 100,
+      701: 100,
+      702: 40,
+      800: 280,
+    });
+  });
+
+  it('SKU không có tick "Không nệm": không đọc bao bì (chạy y như trước)', async () => {
+    const c = client([optionRows[0]], packaging);
+    await loadBomOptionExclusions(c as never, orders);
+    expect(c.bomAccessoryItem.findMany).not.toHaveBeenCalled();
+  });
+});
+
 describe('vải sofa theo dòng đơn - đi qua excludedMaterialIds', () => {
   const options = [option(20n, CUSHION, 71n), option(20n, CUSHION, 72n)];
   const order = {

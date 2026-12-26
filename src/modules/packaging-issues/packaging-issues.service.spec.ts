@@ -39,6 +39,7 @@ describe('PackagingIssuesService', () => {
     productionInvoiceItem: { findUniqueOrThrow: jest.Mock };
     material: { findUnique: jest.Mock };
     bomAccessoryItem: { findFirst: jest.Mock; findMany: jest.Mock };
+    bomOption: { findMany: jest.Mock };
     bomPiece: { findMany: jest.Mock };
     transferCheckResult: { groupBy: jest.Mock };
     warehouse: { findUniqueOrThrow: jest.Mock; findUnique: jest.Mock };
@@ -132,6 +133,7 @@ describe('PackagingIssuesService', () => {
         findFirst: jest.fn().mockResolvedValue(accessoryRow),
         findMany: jest.fn().mockResolvedValue([{ ...accessoryRow, material }]),
       },
+      bomOption: { findMany: jest.fn().mockResolvedValue([]) },
       // mockImplementation lọc theo where.bomRevisionId thật (thay vì trả tĩnh mọi mảnh của mọi
       // revision) - cần thiết vì resolveCheckedUnits() gọi với 1 bomRevisionId (equality) còn
       // getBulkPlan() gọi với { in: [...] }; trả tĩnh sẽ lẫn mảnh của order khác vào phép Math.min().
@@ -686,6 +688,43 @@ describe('PackagingIssuesService', () => {
       await expect(
         service.create('1', { ...dto, issuedQty: 1 }, 'user-1', null),
       ).resolves.toBeDefined();
+    });
+  });
+
+  describe('thùng có nệm / không nệm (26/12/2026)', () => {
+    const boxWith = { ...accessoryRow, withCushion: true, material };
+    const boxWithout = {
+      ...accessoryRow,
+      id: 2n,
+      materialId: 31n,
+      withCushion: false,
+      material: { ...material, id: 31n, code: 'THUNG-KN' },
+    };
+    const noCushionOrder = { ...order, wireMaterialId: null, cushionMaterialId: 500n };
+    beforeEach(() => {
+      prisma.bomOption.findMany.mockResolvedValue([
+        { bomRevisionId: 5n, kind: 'CUSHION', materialId: 90n, material: { code: 'NEM' } },
+        { bomRevisionId: 5n, kind: 'CUSHION', materialId: 500n, material: { code: 'KHONG-NEM' } },
+      ]);
+      prisma.bomAccessoryItem.findMany.mockResolvedValue([boxWith, boxWithout]);
+    });
+
+    it('kế hoạch xuất: lệnh "Không nệm" chỉ thấy thùng không nệm, lệnh có nệm chỉ thấy thùng có nệm', async () => {
+      prisma.productionOrder.findMany.mockResolvedValue([noCushionOrder]);
+      expect((await service.getBulkPlan(['1'])).map((r) => r.materialCode)).toEqual(['THUNG-KN']);
+      prisma.productionOrder.findMany.mockResolvedValue([
+        { ...noCushionOrder, cushionMaterialId: 90n },
+      ]);
+      expect((await service.getBulkPlan(['1'])).map((r) => r.materialCode)).toEqual(['TEM-01']);
+    });
+
+    it('xuất nhầm thùng có nệm cho lệnh "Không nệm" bị chặn', async () => {
+      prisma.productionOrder.findUnique.mockResolvedValue(noCushionOrder);
+      prisma.bomAccessoryItem.findFirst.mockResolvedValue(boxWith);
+      await expect(
+        service.create('1', { materialId: '30', issuedQty: 1 }, 'user-1', null),
+      ).rejects.toThrow(/chỉ dùng cho hàng có nệm/);
+      expect(prisma.packagingIssue.create).not.toHaveBeenCalled();
     });
   });
 

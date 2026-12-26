@@ -111,6 +111,7 @@ describe('PackagingIssuesService - số lẻ hàng đếm (P3-AC8)', () => {
         findUniqueOrThrow: jest.fn().mockResolvedValue({ productionInvoiceId: 500n }),
       },
       material: { findUnique: jest.fn(() => Promise.resolve(material)) },
+      bomOption: { findMany: jest.fn().mockResolvedValue([]) },
       bomAccessoryItem: {
         findFirst: jest.fn(() => Promise.resolve(accessoryRow())),
         findMany: jest.fn(() => Promise.resolve([{ ...accessoryRow(), material }])),

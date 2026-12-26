@@ -30,6 +30,7 @@ import { parseBigIntId } from '../../common/utils/parse-bigint-id.util';
 import { paginate } from '../../common/utils/paginate.util';
 import { sortOrderBy } from '../../common/utils/sort-order-by.util';
 import { PRISMA_SERVICE, PrismaServiceType } from '../../prisma/prisma.service';
+import { NO_CUSHION_MATERIAL_CODE } from '../bom-revisions/bom-option.util';
 import { StockLedgerService } from '../stock/stock-ledger.service';
 import { CloudinaryService } from '../uploads/cloudinary.service';
 import { BulkUpdateWasteDto } from './dto/bulk-update-waste.dto';
@@ -360,6 +361,7 @@ export class MaterialsService {
   async update(id: string, dto: UpdateMaterialDto): Promise<MaterialResponseDto> {
     const bigId = parseBigIntId(id);
     const previous = await this.findOneOrThrow(id);
+    this.assertNotNoCushion(previous.code);
 
     // .trim() cùng lý do đã áp cho create() - '   ' là truthy trong JS, không trim thì ghi
     // thẳng chuỗi trắng đè lên code cũ khi PATCH.
@@ -517,9 +519,18 @@ export class MaterialsService {
     return { updated: otherIds.length, skippedSteel: steelIds.length };
   }
 
+  /** "Không nệm" là lựa chọn của phần mềm (tra theo mã), không phải vật tư thật: đổi mã / phân loại / xoá là hỏng việc chọn nệm. */
+  private assertNotNoCushion(code: string): void {
+    if (code !== NO_CUSHION_MATERIAL_CODE) return;
+    throw new ConflictException(
+      '"Không nệm" là lựa chọn có sẵn của phần mềm (Sales chọn khi lên đơn hàng không kèm nệm) - không sửa / xoá được',
+    );
+  }
+
   async remove(id: string): Promise<void> {
     const bigId = parseBigIntId(id);
     const material = await this.findOneOrThrow(id);
+    this.assertNotNoCushion(material.code);
 
     // Vật tư còn nằm trong định mức -> báo rõ SKU/mảnh nào, thay vì để FK chặn rồi rơi xuống
     // AllExceptionsFilter thành "Invalid reference to a related record" không ai hiểu.

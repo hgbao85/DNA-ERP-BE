@@ -234,6 +234,11 @@ export class QuotaMaterialLineDto {
   @IsString()
   @MaxLength(200)
   spec?: string;
+
+  @ApiPropertyOptional({ description: 'Xem QuotaDetailLineDto.withCushion', nullable: true })
+  @IsOptional()
+  @IsBoolean()
+  withCushion?: boolean | null;
 }
 
 /** 3 nhóm định mức chi tiết - Sơn/Phụ kiện/Bao bì đều nhập/duyệt chung 1 lần (1 account, 1
@@ -263,6 +268,16 @@ export class QuotaDetailLineDto {
   @IsString()
   @MaxLength(200)
   spec?: string;
+
+  @ApiPropertyOptional({
+    nullable: true,
+    description:
+      'Chỉ cho dòng Bao bì của SKU có tick "Không nệm": true = chỉ dùng khi đơn chọn có nệm, false = chỉ dùng khi đơn chọn ' +
+      '"Không nệm". Bỏ trống / null = luôn dùng.',
+  })
+  @IsOptional()
+  @IsBoolean()
+  withCushion?: boolean | null;
 }
 
 /**
