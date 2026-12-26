@@ -437,8 +437,8 @@ export const DATA_HEALTH_CHECKS: DataHealthCheck[] = [
     title: 'PI đã Kết thúc còn đơn mua đang nhận dở',
     severity: 'MEDIUM',
     description:
-      'Mọi lệnh của PI đã "Kết thúc" nhưng còn dòng đề xuất mua đang nhận (PURCHASING). Hàng về sau đó có thể làm lỗi lượt nhận hàng (giữ chỗ của PI đã nhả).',
-    hint: 'Hỏi Mua hàng: còn nhận tiếp không? Không thì đóng dòng mua; còn thì báo kỹ thuật trước khi nhận.',
+      'Mọi lệnh của PI đã "Kết thúc" nhưng còn dòng đề xuất mua đang nhận (PURCHASING). Hàng về sau đó vào tồn chung, không giữ cho PI này nữa.',
+    hint: 'Hỏi Mua hàng: còn nhận tiếp không? Không thì đóng dòng mua; còn thì cứ nhận như thường.',
     columns: [
       { key: 'pi', label: 'PI' },
       { key: 'vat_tu', label: 'Vật tư' },
