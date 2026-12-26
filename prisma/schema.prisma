@@ -674,6 +674,9 @@ model Material {
   /// docs/LICH_SU_TRAO_DOI_CLAUDE_den_10-10-2026.md (08/10 05:11): "sắt la" không được làm tròn
   /// nguyên.
   purchaseRoundUp           Boolean?
+  /// Số đơn vị trong 1 hộp khi cấp kèm đan (26/12/2026, vd đinh F10: 3358 cây / hộp). Có số này thì trần cấp kèm tính theo CẢ LỆNH và
+  /// làm tròn lên hộp chẵn; định mức, tồn, mua vẫn theo đơn vị gốc. NULL = cấp theo từng mảnh như thường.
+  issuePackQty              Int?
   imageUrl                  String?
   isActive                  Boolean             @default(true)
   deletedAt                 DateTime?

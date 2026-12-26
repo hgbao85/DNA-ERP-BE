@@ -18,7 +18,7 @@ import {
 } from '../../generated/prisma/client';
 import { MATERIAL_GROUP_SYSTEM_KEYS } from '../../common/constants/material-group-system-keys.constant';
 import { CountableUnitsService } from '../../common/countable-units/countable-units.service';
-import { assertWholeQty, fmtVnQty } from '../../common/utils/count-qty.util';
+import { allocatePackCoverage, assertWholeQty, fmtVnQty } from '../../common/utils/count-qty.util';
 import {
   DEFAULT_COUNTABLE_UNITS,
   isSteelBarMaterial,
@@ -110,7 +110,7 @@ const SLIP_INCLUDE = {
   lines: {
     orderBy: { id: 'asc' },
     include: {
-      material: { select: { code: true, name: true, unit: true } },
+      material: { select: { code: true, name: true, unit: true, issuePackQty: true } },
       piece: { select: { code: true, name: true } },
       // Pallet Sơn (24/11/2026): pallet nguồn của dòng xuất đan - in / tra cứu.
       palletLoads: { select: { pallet: { select: { code: true } } }, orderBy: { palletId: 'asc' } },
@@ -328,6 +328,7 @@ export class IssueSlipsService {
         await this.assertSlipQuotasInTx(tx, checked);
         const steelOnSlip = new Map<string, number>();
         const otherOnSlip = new Map<string, number>();
+        const packOnSlip = new Map<string, number>();
         for (const c of checked) {
           if (c.steel) {
             const k = `${c.steel.warehouse.id}:${c.steel.materialId}:${c.steel.barLengthMm}`;
@@ -359,7 +360,11 @@ export class IssueSlipsService {
             otherOnSlip.set(k, (otherOnSlip.get(k) ?? 0) + c.accessory.issuedQty);
           }
           if (c.weavingMaterial) {
-            await this.weaving.assertMaterialCapInTx(tx, c.weavingMaterial, null);
+            const m = c.weavingMaterial;
+            const k = `${m.order.id}:${m.materialId}`;
+            const before = m.packQty ? (packOnSlip.get(k) ?? 0) : 0;
+            await this.weaving.assertMaterialCapInTx(tx, m, null, before);
+            packOnSlip.set(k, before + m.qty);
             await this.weaving.assertMaterialStockForSlip(tx, c.weavingMaterial);
           }
         }
@@ -422,7 +427,7 @@ export class IssueSlipsService {
     );
     this.publish(slipId, 'CREATED', userId);
     if (header) {
-      await this.syncWeavingMaterialNotice(header.pairedSlipId ?? slipId);
+      await this.syncWeavingNotices(header.pairedSlipId ?? slipId);
       this.publishWeaving(slipId, userId);
     }
     return this.findOne(slipId.toString());
@@ -876,6 +881,7 @@ export class IssueSlipsService {
               id: true,
               unit: true,
               purchaseRoundUp: true,
+              issuePackQty: true,
               warehouse: { select: { code: true } },
               steelSubGroup: true,
               materialGroup: { select: { systemKey: true } },
@@ -904,6 +910,10 @@ export class IssueSlipsService {
       ]),
     );
 
+    const packOf = new Map<string, number>();
+    for (const m of materials) if (m.issuePackQty) packOf.set(m.id.toString(), m.issuePackQty);
+    const packCovered = await this.packCoverageBySlip(orderById, linesByPiece, packOf);
+
     const out = new Map<
       string,
       {
@@ -923,6 +933,9 @@ export class IssueSlipsService {
         remainingQty: number;
         onHandQty: number;
         countable: boolean;
+        /** Cấp theo hộp (26/12/2026): số đơn vị / hộp; dòng này gộp mọi mảnh của lệnh trên phiếu. */
+        issuePackQty: number | null;
+        pieces: { name: string; qty: number }[];
       }[]
     >();
     for (const slip of slips) {
@@ -933,7 +946,8 @@ export class IssueSlipsService {
           covered.set(k, (covered.get(k) ?? 0) + l.qty.toNumber());
         }
       }
-      const rows = [];
+      const rows: NonNullable<ReturnType<typeof out.get>> = [];
+      const packRows = new Map<string, (typeof rows)[number]>();
       for (const l of slip.lines) {
         if (l.kind !== IssueSlipLineKind.WEAVING_PIECE || !l.productionOrderId || !l.pieceId)
           continue;
@@ -946,10 +960,22 @@ export class IssueSlipsService {
         for (const m of [...v.wire, ...v.nail, ...v.plasticButton, ...v.finishedComponent]) {
           if (excluded.has(m.materialId)) continue;
           const demandQty = round4(m.qtyPerPiece * pieceQty);
+          const packQty = packOf.get(m.materialId) ?? null;
+          const packKey = `${l.productionOrderId}:${m.materialId}`;
+          const pieceRef = { name: l.piece?.name ?? '', qty: pieceQty };
+          const packRow = packQty ? packRows.get(packKey) : undefined;
+          if (packRow) {
+            packRow.demandQty = round4(packRow.demandQty + demandQty);
+            packRow.remainingQty = round4(Math.max(0, packRow.demandQty - packRow.coveredQty));
+            if (packRow.pieceId !== l.pieceId.toString()) packRow.pieces.push(pieceRef);
+            continue;
+          }
           const coveredQty = round4(
-            covered.get(`${l.productionOrderId}:${l.pieceId}:${m.materialId}`) ?? 0,
+            packQty
+              ? (packCovered.get(`${slip.id}:${packKey}`) ?? 0)
+              : (covered.get(`${l.productionOrderId}:${l.pieceId}:${m.materialId}`) ?? 0),
           );
-          rows.push({
+          const row = {
             productionOrderId: l.productionOrderId.toString(),
             pieceId: l.pieceId.toString(),
             pieceCode: l.piece?.code ?? '',
@@ -966,12 +992,118 @@ export class IssueSlipsService {
             remainingQty: round4(Math.max(0, demandQty - coveredQty)),
             onHandQty: m.onHandQty,
             countable: countableOf.get(m.materialId) ?? false,
-          });
+            issuePackQty: packQty,
+            pieces: [pieceRef],
+          };
+          rows.push(row);
+          if (packQty) packRows.set(packKey, row);
         }
       }
       out.set(slip.id.toString(), rows);
     }
     return out;
+  }
+
+  /**
+   * Vật tư cấp theo hộp (26/12/2026): phần đã cấp của từng phiếu mảnh, khoá "phiếu:lệnh:vật tư". Đọc MỌI phiếu còn hiệu lực của lệnh
+   * (không chỉ phiếu đang hỏi) vì hộp cấp cho chuyến trước còn dư thì dùng cho chuyến sau.
+   */
+  private async packCoverageBySlip(
+    orderById: Map<string, { id: bigint; bomRevisionId: bigint }>,
+    linesByPiece: Awaited<ReturnType<WeavingIssuesService['getWovenMaterialLinesByPiece']>>,
+    packOf: Map<string, number>,
+  ): Promise<Map<string, number>> {
+    const out = new Map<string, number>();
+    if (packOf.size === 0 || orderById.size === 0) return out;
+    const orderIds = [...orderById.values()].map((o) => o.id);
+    const slip = { status: { in: [IssueSlipStatus.DRAFT, IssueSlipStatus.ISSUED] } };
+    const [pieceLines, materialLines] = await Promise.all([
+      this.prisma.issueSlipLine.findMany({
+        where: { kind: IssueSlipLineKind.WEAVING_PIECE, productionOrderId: { in: orderIds }, slip },
+        select: { slipId: true, productionOrderId: true, pieceId: true, qty: true },
+        orderBy: [{ slipId: 'asc' }, { id: 'asc' }],
+      }),
+      this.prisma.issueSlipLine.findMany({
+        where: {
+          kind: IssueSlipLineKind.WEAVING_MATERIAL,
+          productionOrderId: { in: orderIds },
+          materialId: { in: [...packOf.keys()].map(BigInt) },
+          slip,
+        },
+        select: {
+          productionOrderId: true,
+          materialId: true,
+          qty: true,
+          slip: { select: { pairedSlipId: true } },
+        },
+      }),
+    ]);
+    // "lệnh:vật tư" -> (phiếu mảnh -> nhu cầu), giữ thứ tự phiếu lập trước.
+    const demands = new Map<string, Map<string, number>>();
+    for (const l of pieceLines) {
+      const order = orderById.get(l.productionOrderId!.toString());
+      const v = order && linesByPiece.get(`${order.bomRevisionId}:${l.pieceId}`);
+      if (!v) continue;
+      for (const m of [...v.wire, ...v.nail, ...v.plasticButton, ...v.finishedComponent]) {
+        if (!packOf.has(m.materialId)) continue;
+        const key = `${l.productionOrderId}:${m.materialId}`;
+        const bySlip = demands.get(key) ?? new Map<string, number>();
+        const slipKey = l.slipId.toString();
+        bySlip.set(slipKey, round4((bySlip.get(slipKey) ?? 0) + m.qtyPerPiece * l.qty.toNumber()));
+        demands.set(key, bySlip);
+      }
+    }
+    for (const [key, bySlip] of demands) {
+      const issued = materialLines
+        .filter((l) => `${l.productionOrderId}:${l.materialId}` === key)
+        .map((l) => ({
+          slipId: l.slip.pairedSlipId?.toString() ?? null,
+          qty: l.qty.toNumber(),
+        }));
+      const covered = allocatePackCoverage(
+        [...bySlip].map(([slipId, qty]) => ({ slipId, qty })),
+        issued,
+      );
+      for (const [slipId, qty] of covered) out.set(`${slipId}:${key}`, qty);
+    }
+    return out;
+  }
+
+  /**
+   * Hộp cấp cho 1 phiếu mảnh có thể đủ luôn cho phiếu mảnh khác của cùng lệnh (26/12/2026) - cập nhật thông báo của các phiếu đó.
+   * Chỉ chạy khi phiếu có vật tư cấp theo hộp.
+   */
+  private async syncWeavingNotices(pieceSlipId: bigint): Promise<void> {
+    await this.syncWeavingMaterialNotice(pieceSlipId);
+    try {
+      const own = await this.prisma.issueSlipLine.findMany({
+        where: {
+          slipId: pieceSlipId,
+          kind: IssueSlipLineKind.WEAVING_PIECE,
+          piece: { pieceMaterialItems: { some: { material: { issuePackQty: { not: null } } } } },
+        },
+        select: { productionOrderId: true },
+      });
+      const orderIds = [...new Set(own.flatMap((l) => l.productionOrderId ?? []))];
+      if (orderIds.length === 0) return;
+      const siblings = await this.prisma.issueSlip.findMany({
+        where: {
+          id: { not: pieceSlipId },
+          status: { in: [IssueSlipStatus.DRAFT, IssueSlipStatus.ISSUED] },
+          createdAt: { gte: new Date(Date.now() - 90 * 24 * 3600 * 1000) },
+          lines: {
+            some: { kind: IssueSlipLineKind.WEAVING_PIECE, productionOrderId: { in: orderIds } },
+          },
+        },
+        select: { id: true },
+        orderBy: { id: 'asc' },
+      });
+      for (const s of siblings) await this.syncWeavingMaterialNotice(s.id);
+    } catch (error) {
+      this.logger.error(
+        `Không cập nhật được thông báo vật tư kèm đan của phiếu cùng lệnh (phiếu ${pieceSlipId}): ${(error as Error).message}`,
+      );
+    }
   }
 
   /**
@@ -1353,7 +1485,7 @@ export class IssueSlipsService {
     }
     this.publish(slip.id, 'UPDATED', userId);
     if (slip.weavingPointId) {
-      await this.syncWeavingMaterialNotice(slip.pairedSlipId ?? slip.id);
+      await this.syncWeavingNotices(slip.pairedSlipId ?? slip.id);
       this.publishWeaving(slip.id, userId);
     }
     return this.findOne(id);
@@ -2151,6 +2283,11 @@ export class IssueSlipsService {
                   : (l.material?.unit ?? ''),
           pieceId: l.pieceId?.toString() ?? null,
           pieceName: l.piece?.name ?? null,
+          // Cấp kèm đan theo hộp (26/12/2026): phiếu in ghi thêm số hộp.
+          issuePackQty:
+            l.kind === IssueSlipLineKind.WEAVING_MATERIAL
+              ? (l.material?.issuePackQty ?? null)
+              : null,
           // Pallet Sơn: pallet nguồn của dòng xuất đan (rỗng = không theo pallet).
           palletCodes: (l.palletLoads ?? []).map((x) => x.pallet.code),
           recipeId: l.recipeId?.toString() ?? null,

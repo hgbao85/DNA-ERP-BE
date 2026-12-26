@@ -1,6 +1,6 @@
 import { IsSystemUploadUrl } from '../../../common/validators/system-upload-url.validator';
 import { ApiPropertyOptional } from '@nestjs/swagger';
-import { IsBoolean, IsEnum, IsNumber, IsOptional, Max, Min } from 'class-validator';
+import { IsBoolean, IsEnum, IsInt, IsNumber, IsOptional, Max, Min } from 'class-validator';
 import { MaterialDetailKind, SteelSubGroup } from '../../../generated/prisma/client';
 
 /**
@@ -116,4 +116,15 @@ export class CreateMaterialDto {
   @IsOptional()
   @IsBoolean()
   purchaseRoundUp?: boolean | null;
+
+  @ApiPropertyOptional({
+    nullable: true,
+    description:
+      'Số đơn vị trong 1 hộp khi cấp kèm đan (vd đinh F10: 3358). Có số này thì cấp kèm tính theo cả lệnh, làm tròn lên hộp chẵn. null = không theo hộp.',
+  })
+  @IsOptional()
+  @IsInt()
+  @Min(2)
+  @Max(1_000_000)
+  issuePackQty?: number | null;
 }

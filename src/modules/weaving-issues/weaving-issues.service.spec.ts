@@ -536,6 +536,76 @@ describe('WeavingIssuesService', () => {
         ).resolves.toBeUndefined();
       });
 
+      describe('cấp theo hộp (26/12/2026)', () => {
+        const pack = (qty: number) => ({
+          ...preparedMaterial(),
+          qty,
+          plannedQty: 250,
+          packQty: 100,
+        });
+        const sums = (issued: number, draft: number) => {
+          prisma.weavingIssueMaterial.aggregate.mockResolvedValue({
+            _sum: { qty: { toNumber: () => issued } },
+          });
+          prisma.issueSlipLine.aggregate.mockResolvedValue({
+            _sum: { qty: { toNumber: () => draft } },
+          });
+        };
+
+        it('trần = định mức cả lệnh làm tròn lên hộp, đếm mọi mảnh của lệnh', async () => {
+          sums(100, 100);
+          await expect(
+            service.assertMaterialCapInTx(prisma as never, pack(100), null),
+          ).resolves.toBeUndefined();
+          await expect(
+            service.assertMaterialCapInTx(prisma as never, pack(200), null),
+          ).rejects.toThrow('= 1 hộp');
+          expect(prisma.weavingIssueMaterial.aggregate).toHaveBeenCalledWith({
+            where: { productionOrderId: 1n, materialId: 60n },
+            _sum: { qty: true },
+          });
+        });
+
+        it('đã đủ định mức thì không cấp thêm hộp nào; dòng trước trên cùng phiếu cũng tính', async () => {
+          sums(300, 0);
+          await expect(
+            service.assertMaterialCapInTx(prisma as never, pack(100), null),
+          ).rejects.toThrow(BadRequestException);
+          sums(0, 0);
+          await expect(
+            service.assertMaterialCapInTx(prisma as never, pack(100), null, 300),
+          ).rejects.toThrow(BadRequestException);
+        });
+
+        it('tồn khả dụng lẻ hộp: cho tới hộp chẵn nhưng không quá tồn thật', async () => {
+          prisma.$queryRaw.mockResolvedValue([{ qty: { toNumber: () => 180 } }]);
+          stockReservationsService.getAvailableQty.mockResolvedValue(120);
+          await expect(
+            service.assertMaterialStockForSlip(prisma as never, pack(180)),
+          ).resolves.toBeUndefined();
+          await expect(
+            service.assertMaterialStockForSlip(prisma as never, pack(200)),
+          ).rejects.toThrow('không đủ cấp kèm');
+        });
+
+        it('prepareWeavingMaterial: định mức gộp mọi mảnh đan của lệnh', async () => {
+          const [base] = (await prisma.pieceMaterialItem.findMany()) as Record<string, unknown>[];
+          prisma.pieceMaterialItem.findMany.mockResolvedValue([base, { ...base, pieceId: 21n }]);
+          prisma.material.findUnique.mockResolvedValue({
+            code: 'DAY-2LY',
+            warehouseId: 900n,
+            warehouse: { code: 'vat-tu-tp' },
+            issuePackQty: 100,
+          });
+          prisma.bomPiece.findMany.mockResolvedValue([
+            { pieceId: 20n, qtyPerUnit: 4 },
+            { pieceId: 21n, qtyPerUnit: 2 },
+          ]);
+          const p = await service.prepareWeavingMaterial('1', '20', '60', 40n, 100, 'vat-tu-tp');
+          expect(p).toEqual(expect.objectContaining({ packQty: 100, plannedQty: 90 })); // 1.5 × (4 + 2) × 10
+        });
+      });
+
       it('createMaterialIssueInTx: trừ tồn thật, ghi WeavingIssueMaterial theo lệnh/mảnh/điểm đan, trả giữ chỗ', async () => {
         prisma.$queryRaw.mockResolvedValue([{ qty: { toNumber: () => 50 } }]);
         stockReservationsService.getAvailableQty.mockResolvedValue(45);
@@ -1028,6 +1098,7 @@ describe('WeavingIssuesService', () => {
           issuedQty: 0,
           onHandQty: 0,
           countable: false, // 'm' không thuộc danh sách đơn vị đếm
+          issuePackQty: null,
         },
       ]);
       expect(result[0].nail).toEqual([
@@ -1041,6 +1112,7 @@ describe('WeavingIssuesService', () => {
           issuedQty: 0,
           onHandQty: 0,
           countable: true,
+          issuePackQty: null,
         },
       ]);
     });
@@ -1091,6 +1163,7 @@ describe('WeavingIssuesService', () => {
           issuedQty: 0,
           onHandQty: 0,
           countable: true,
+          issuePackQty: null,
         },
       ]);
     });

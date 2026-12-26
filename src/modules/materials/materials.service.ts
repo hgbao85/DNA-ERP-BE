@@ -139,6 +139,7 @@ export class MaterialsService {
             maxCuttingWastePercentage: wasteFields.maxCuttingWastePercentage,
             purchaseWastePercentage: wasteFields.purchaseWastePercentage,
             purchaseRoundUp: dto.purchaseRoundUp,
+            issuePackQty: dto.issuePackQty,
             imageUrl: dto.imageUrl,
           },
           include: MATERIAL_RELATIONS_INCLUDE,
@@ -420,6 +421,7 @@ export class MaterialsService {
         maxCuttingWastePercentage: wasteFields.maxCuttingWastePercentage,
         purchaseWastePercentage: wasteFields.purchaseWastePercentage,
         purchaseRoundUp: dto.purchaseRoundUp,
+        issuePackQty: dto.issuePackQty,
         imageUrl: dto.imageUrl,
         isActive: dto.isActive,
       },
@@ -729,6 +731,7 @@ export class MaterialsService {
       maxCuttingWastePercentage: null,
       purchaseWastePercentage: material.purchaseWastePercentage?.toNumber() ?? null,
       purchaseRoundUp: material.purchaseRoundUp ?? null,
+      issuePackQty: material.issuePackQty ?? null,
       // Hàng đếm (22/12/2026): FE nhập / hiện số nguyên. Sắt cây luôn false.
       countable: materialRoundsUp(
         {
