@@ -39,6 +39,7 @@ import {
   skuHoldbackMessage,
 } from '../stock/sku-priority.util';
 import { PRISMA_SERVICE, PrismaServiceType, PrismaTx } from '../../prisma/prisma.service';
+import { loadBomOptionExclusions, type BomChoice } from '../bom-revisions/bom-option.util';
 import { NotificationsService } from '../notifications/notifications.service';
 import { RealtimeService } from '../../realtime/realtime.service';
 import { RealtimeEntity, RealtimeEntityAction } from '../../realtime/realtime.contract';
@@ -322,7 +323,7 @@ export class PackagingIssuesService {
    */
   async remainingQuotaInTx(tx: PrismaTx, p: PreparedPackagingIssue): Promise<number> {
     const { order, materialBigId } = p;
-    const item = await this.resolveAccessoryItem(tx, order.bomRevisionId, materialBigId);
+    const item = await this.resolveAccessoryItem(tx, order, materialBigId);
     const plannedQty = round4(item.qtyPerUnit.toNumber() * order.quantity);
     const issuedSoFar = round4(await this.sumIssued(tx, order.id, materialBigId));
     const checkedUnits = await this.resolveCheckedUnits(
@@ -364,7 +365,7 @@ export class PackagingIssuesService {
         gate,
       );
 
-      const item = await this.resolveAccessoryItem(tx, order.bomRevisionId, materialBigId);
+      const item = await this.resolveAccessoryItem(tx, order, materialBigId);
       const plannedQty = round4(item.qtyPerUnit.toNumber() * order.quantity);
       const issuedSoFar = round4(await this.sumIssued(tx, order.id, materialBigId));
       const remaining = round4(plannedQty - issuedSoFar);
@@ -519,7 +520,7 @@ export class PackagingIssuesService {
     });
 
     const bomRevisionIds = [...new Set(orders.map((o) => o.bomRevisionId))];
-    const [accessoryItems, issues, bomPieces, checkedSums] = await Promise.all([
+    const [accessoryItems, issues, bomPieces, checkedSums, excludedByOrder] = await Promise.all([
       this.prisma.bomAccessoryItem.findMany({
         where: { bomRevisionId: { in: bomRevisionIds }, kind: AccessoryItemKind.PACKAGING },
         include: { material: { include: { warehouse: true } } },
@@ -534,6 +535,7 @@ export class PackagingIssuesService {
         where: { productionInvoiceItemId: { in: orders.map((o) => o.productionInvoiceItemId) } },
         _sum: { checkedQty: true },
       }),
+      loadBomOptionExclusions(this.prisma, orders),
     ]);
 
     const issuedByKey = new Map<string, number>();
@@ -580,7 +582,10 @@ export class PackagingIssuesService {
     const countableList = await this.countableList();
     const result: PackagingIssuePlanItemResponseDto[] = [];
     for (const order of orders) {
-      const items = accessoryItems.filter((a) => a.bomRevisionId === order.bomRevisionId);
+      const excluded = excludedByOrder.get(order.id.toString());
+      const items = accessoryItems.filter(
+        (a) => a.bomRevisionId === order.bomRevisionId && !excluded?.has(a.materialId.toString()),
+      );
       const checkedUnits = checkedUnitsByOrder.get(order.id.toString()) ?? 0;
       for (const item of items) {
         const key = `${order.id}:${item.materialId}`;
@@ -726,9 +731,10 @@ export class PackagingIssuesService {
 
   private async resolveAccessoryItem(
     client: PrismaServiceType | PrismaTx,
-    bomRevisionId: bigint,
+    order: BomChoice & { id: bigint },
     materialId: bigint,
   ) {
+    const { bomRevisionId } = order;
     // Bao bì không có quy cách riêng (chỉ nệm có) nên mỗi (bản định mức, vật tư) tối đa 1 dòng PACKAGING.
     const item = await client.bomAccessoryItem.findFirst({
       where: { bomRevisionId, materialId, kind: AccessoryItemKind.PACKAGING },
@@ -737,6 +743,15 @@ export class PackagingIssuesService {
       throw new NotFoundException(
         `Vật tư ${materialId} không thuộc định mức đóng gói (BomAccessoryItem kind=PACKAGING) của lệnh sản xuất này`,
       );
+    }
+    // Bao bì của bản kia (có nệm / không nệm, 26/12/2026) không thuộc lệnh này.
+    if (typeof item.withCushion === 'boolean') {
+      const excluded = (await loadBomOptionExclusions(client, [order])).get(order.id.toString());
+      if (excluded?.has(materialId.toString())) {
+        throw new BadRequestException(
+          `Bao bì này chỉ dùng cho hàng ${item.withCushion ? 'có nệm' : 'không nệm'}, lệnh này chọn ${item.withCushion ? '"Không nệm"' : 'có nệm'} - xuất đúng thùng của lệnh`,
+        );
+      }
     }
     return item;
   }
@@ -781,10 +796,14 @@ export class PackagingIssuesService {
     const [items, issued] = await Promise.all([
       tx.bomAccessoryItem.findMany({
         where: { bomRevisionId: sib.bomRevisionId, materialId, kind: AccessoryItemKind.PACKAGING },
-        select: { qtyPerUnit: true },
+        select: { qtyPerUnit: true, withCushion: true },
       }),
       this.sumIssued(tx, sib.id, materialId),
     ]);
+    if (items.some((i) => typeof i.withCushion === 'boolean')) {
+      const excluded = (await loadBomOptionExclusions(tx, [sib])).get(sib.id.toString());
+      if (excluded?.has(materialId.toString())) return 0;
+    }
     return items.reduce((s, i) => s + i.qtyPerUnit.toNumber(), 0) * sib.quantity - issued;
   }
 

@@ -666,6 +666,14 @@ describe('MaterialsService', () => {
     });
   });
 
+  it('"Không nệm" là lựa chọn của phần mềm: không sửa, không xoá được (26/12/2026)', async () => {
+    prisma.material.findUnique.mockResolvedValue({ ...existingMaterial, code: 'KHONG-NEM' });
+    await expect(service.update('1', { name: 'x' } as any)).rejects.toThrow(/không sửa \/ xoá/);
+    await expect(service.remove('1')).rejects.toThrow(/không sửa \/ xoá/);
+    expect(prisma.material.update).not.toHaveBeenCalled();
+    expect(prisma.material.delete).not.toHaveBeenCalled();
+  });
+
   describe('remove', () => {
     it('calls a real Prisma delete() - hard delete, not a manual isActive flip (soft-delete pending)', async () => {
       prisma.material.findUnique.mockResolvedValue(existingMaterial);

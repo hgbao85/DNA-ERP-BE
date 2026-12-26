@@ -1794,6 +1794,66 @@ describe('SkusService', () => {
       expect(prisma.bomOption.findMany).not.toHaveBeenCalled();
     });
 
+    describe('"Không nệm" + bao bì theo nệm (26/12/2026)', () => {
+      const mat = (id: bigint, code: string, detailKind: string) => ({
+        id,
+        code,
+        name: code,
+        materialGroupId: SYSTEM_GROUP_IDS.OTHER,
+        detailKind,
+      });
+      const none = mat(500n, 'KHONG-NEM', 'CUSHION');
+      const box = mat(80n, 'THUNG', 'PACKAGING');
+      const byId = (rows: ReturnType<typeof mat>[]) =>
+        prisma.material.findMany.mockImplementation(
+          ({ where }: { where: { id: { in: bigint[] } } }) =>
+            Promise.resolve(rows.filter((r) => where.id.in.includes(r.id))),
+        );
+      const boxLine = {
+        group: 'BAO_BI_DONG_GOI' as const,
+        materialId: '80',
+        qtyPerUnit: 1,
+        withCushion: false,
+      };
+
+      it('có tick "Không nệm": lưu dòng thùng kèm withCushion', async () => {
+        arrangeDetail();
+        byId([none, box]);
+        await service.updateDetailQuota('5', {
+          detailLines: [boxLine],
+          cushionOptions: ['500'],
+          enteredBy: 'NV PK',
+        });
+        expect(prisma.bomAccessoryItem.createMany).toHaveBeenCalledWith({
+          data: [expect.objectContaining({ materialId: 80n, withCushion: false })],
+        });
+      });
+
+      it('chưa tick "Không nệm" mà thùng đặt theo nệm: chặn', async () => {
+        arrangeDetail();
+        byId([mat(90n, 'NEM-A', 'CUSHION'), box]);
+        await expect(
+          service.updateDetailQuota('5', {
+            detailLines: [boxLine],
+            cushionOptions: ['90'],
+            enteredBy: 'NV PK',
+          }),
+        ).rejects.toThrow(/chưa tick "Không nệm"/);
+      });
+
+      it('nhập "Không nệm" thành dòng định mức: chặn', async () => {
+        arrangeDetail();
+        byId([none]);
+        await expect(
+          service.updateDetailQuota('5', {
+            detailLines: [{ group: 'VAT_TU_PHU_KIEN', materialId: '500', qtyPerUnit: 1 }],
+            cushionOptions: ['500'],
+            enteredBy: 'NV PK',
+          }),
+        ).rejects.toThrow(/chỉ để tick/);
+      });
+    });
+
     it('phụ kiện thường (không phải nệm) KHÔNG cần tick', async () => {
       arrangeDetail();
       prisma.bomOption.findMany.mockResolvedValue([]); // không tick gì

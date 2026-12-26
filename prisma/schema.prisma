@@ -1372,6 +1372,9 @@ model BomAccessoryItem {
   /// nệm nhưng mỗi SKU 1 quy cách khác nhau nên không thể nằm ở Material.spec. Đi theo xuống PurchaseProposalItem.spec.
   /// null = không có quy cách riêng (các loại phụ kiện khác vẫn lấy Material.spec).
   spec          String?
+  /// Chỉ dùng cho dòng Bao bì của SKU có lựa chọn "Không nệm" (26/12/2026): true = chỉ khi đơn chọn có nệm, false = chỉ khi đơn chọn
+  /// "Không nệm", null = luôn dùng. Lọc ở loadBomOptionExclusions.
+  withCushion   Boolean?
 
   bomRevision BomRevision @relation(fields: [bomRevisionId], references: [id])
   material    Material    @relation(fields: [materialId], references: [id])

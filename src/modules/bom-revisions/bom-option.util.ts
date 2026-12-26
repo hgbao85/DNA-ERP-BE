@@ -1,4 +1,8 @@
-import { BomOptionKind, MaterialDetailKind } from '../../generated/prisma/client';
+import {
+  AccessoryItemKind,
+  BomOptionKind,
+  MaterialDetailKind,
+} from '../../generated/prisma/client';
 import type { PrismaServiceType } from '../../prisma/prisma.service';
 
 /**
@@ -22,7 +26,38 @@ export interface BomOptionRow {
   materialId: bigint;
 }
 
-type BomOptionClient = { bomOption: PrismaServiceType['bomOption'] };
+type BomOptionClient = Pick<PrismaServiceType, 'bomOption' | 'bomAccessoryItem'>;
+
+/**
+ * Mã vật tư của lựa chọn "Không nệm" (26/12/2026, tạo ở migration 20261226150000). Tick như 1 màu vải nệm nên đơn hàng, lệnh, mua
+ * hàng và kho không cần nhánh riêng; khác màu thật ở chỗ không có dòng định mức nào (không mua, không xuất).
+ */
+export const NO_CUSHION_MATERIAL_CODE = 'KHONG-NEM';
+
+/** Dòng bao bì chỉ dùng cho bản có nệm (true) hoặc bản không nệm (false). */
+export interface CushionPackagingRow {
+  bomRevisionId: bigint;
+  materialId: bigint;
+  withCushion: boolean | null;
+}
+
+/** Bao bì phải LOẠI của 1 lệnh theo lựa chọn nệm. Lệnh chưa chọn nệm thì không loại gì (cùng quy ước excludedMaterialIds). */
+export function excludedPackagingIds(
+  rows: readonly CushionPackagingRow[],
+  noCushionId: bigint | null,
+  choice: Pick<BomChoice, 'bomRevisionId' | 'cushionMaterialId'>,
+): string[] {
+  if (choice.cushionMaterialId == null) return [];
+  const hasCushion = choice.cushionMaterialId !== noCushionId;
+  return rows
+    .filter(
+      (r) =>
+        r.bomRevisionId === choice.bomRevisionId &&
+        typeof r.withCushion === 'boolean' &&
+        r.withCushion !== hasCushion,
+    )
+    .map((r) => r.materialId.toString());
+}
 
 /**
  * Tập id vật tư phải LOẠI khỏi định mức của 1 lệnh: các loại dây/nệm đã tick nhưng lệnh không
@@ -73,10 +108,31 @@ export async function loadBomOptionExclusions(
   const revisionIds = [...new Set(orders.map((o) => o.bomRevisionId))];
   const options = await db.bomOption.findMany({
     where: { bomRevisionId: { in: revisionIds } },
-    select: { bomRevisionId: true, kind: true, materialId: true },
+    select: {
+      bomRevisionId: true,
+      kind: true,
+      materialId: true,
+      material: { select: { code: true } },
+    },
   });
+  // Bao bì theo nệm chỉ khai được khi bản định mức có tick "Không nệm" (SkusService.assertPackagingCushionRules) - không có thì khỏi đọc.
+  const noCushion = options.filter((o) => o.material?.code === NO_CUSHION_MATERIAL_CODE);
+  const packaging =
+    noCushion.length > 0
+      ? await db.bomAccessoryItem.findMany({
+          where: {
+            bomRevisionId: { in: [...new Set(noCushion.map((o) => o.bomRevisionId))] },
+            kind: AccessoryItemKind.PACKAGING,
+            withCushion: { not: null },
+          },
+          select: { bomRevisionId: true, materialId: true, withCushion: true },
+        })
+      : [];
+  const noCushionId = noCushion[0]?.materialId ?? null;
   for (const order of orders) {
-    result.set(order.id.toString(), excludedMaterialIds(options, order));
+    const excluded = excludedMaterialIds(options, order);
+    for (const id of excludedPackagingIds(packaging, noCushionId, order)) excluded.add(id);
+    result.set(order.id.toString(), excluded);
   }
   return result;
 }

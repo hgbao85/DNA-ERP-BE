@@ -50,7 +50,7 @@ import { writeAuditLog } from '../../prisma/extensions/audit-log.extension';
 import { auditEvent } from '../../common/utils/audit-event.util';
 import { SKU_HISTORY_TABLE, SkuHistoryEntryDto, SkuHistoryEvent } from './sku-history';
 import { BomRevisionsService } from '../bom-revisions/bom-revisions.service';
-import { loadWoodFabricIds } from '../bom-revisions/bom-option.util';
+import { NO_CUSHION_MATERIAL_CODE, loadWoodFabricIds } from '../bom-revisions/bom-option.util';
 import type { QuotaBranch } from '../bom-revisions/bom-revisions.service';
 import { CloudinaryService } from '../uploads/cloudinary.service';
 import { NotificationsService } from '../notifications/notifications.service';
@@ -123,6 +123,7 @@ interface QuotaLineLike {
   materialSpec?: string | null;
   materialUnit?: string;
   materialDetailKind?: string | null;
+  withCushion?: boolean | null;
   qtyPerUnit?: number;
   qtyPerPiece?: number;
   cutLengthMm?: number;
@@ -231,10 +232,17 @@ function collectQuotaEntries(manhData: unknown, detailQuota: unknown): Map<strin
   const putDetail = (lines: QuotaLineLike[] | undefined, defaultGroup: string) => {
     for (const l of lines ?? []) {
       const group = l.materialDetailKind === MaterialDetailKind.CUSHION ? 'Nệm' : defaultGroup;
-      put(`D|${group}|${l.materialId}|${l.materialSpec ?? ''}`, {
+      // Đổi "luôn dùng" <-> "chỉ khi có / không nệm" cũng là 1 thay đổi người duyệt phải thấy.
+      const rule =
+        typeof l.withCushion !== 'boolean'
+          ? ''
+          : l.withCushion
+            ? ' · chỉ khi có nệm'
+            : ' · chỉ khi không nệm';
+      put(`D|${group}|${l.materialId}|${l.materialSpec ?? ''}${rule}`, {
         branch: 'DETAIL',
         group,
-        item: materialText(l),
+        item: `${materialText(l)}${rule}`,
         unit: l.materialUnit ?? null,
         qty: Number(l.qtyPerUnit ?? 0),
       });
@@ -935,7 +943,12 @@ export class SkusService {
         const linesOf = (g: DetailLineGroup): QuotaMaterialLineDto[] =>
           dto
             .detailLines!.filter((l) => l.group === g)
-            .map((l) => ({ materialId: l.materialId, qtyPerUnit: l.qtyPerUnit, spec: l.spec }));
+            .map((l) => ({
+              materialId: l.materialId,
+              qtyPerUnit: l.qtyPerUnit,
+              spec: l.spec,
+              withCushion: l.withCushion,
+            }));
 
         // Sơn/Phụ kiện/Bao bì đều dùng chung 1 nhóm vật tư hệ thống ("Vật tư khác", OTHER) -
         // Sơn tách qua stage=SON, Phụ kiện/Bao bì tách qua AccessoryItemKind (xem
@@ -955,6 +968,12 @@ export class SkusService {
           tx,
           targetRevisionId,
           linesOf('VAT_TU_PHU_KIEN'),
+          cushionOptions,
+        );
+        await this.assertPackagingCushionRules(
+          tx,
+          targetRevisionId,
+          linesOf('BAO_BI_DONG_GOI'),
           cushionOptions,
         );
         await this.replaceConsumableLines(
@@ -2287,6 +2306,11 @@ export class SkusService {
             'Sắt (Vật tư thành phẩm)',
           );
         } else {
+          if (material.code === NO_CUSHION_MATERIAL_CODE) {
+            throw new BadRequestException(
+              '"Không nệm" chỉ để tick cho Sales chọn, không khai làm vật tư của mảnh',
+            );
+          }
           const materialGroupId = await this.resolvePieceMaterialLineGroupId(tx, line.group);
           await this.assertOrAssignMaterialGroup(
             tx,
@@ -2535,6 +2559,7 @@ export class SkusService {
         materialsById.get(materialIds[i].toString())!.detailKind === MaterialDetailKind.CUSHION
           ? it.spec?.trim() || null
           : null,
+      ...(kind === AccessoryItemKind.PACKAGING ? { withCushion: it.withCushion ?? null } : {}),
     }));
     const seen = new Set<string>();
     for (const r of rows) {
@@ -2604,6 +2629,35 @@ export class SkusService {
   }
 
   /**
+   * Bao bì "chỉ khi có nệm" / "chỉ khi không nệm" (26/12/2026) chỉ có nghĩa khi Sales chọn được "Không nệm": thiếu tick đó thì thùng
+   * của bản không nệm không bao giờ được mua mà không ai biết.
+   */
+  private async assertPackagingCushionRules(
+    tx: PrismaTx,
+    bomRevisionId: bigint,
+    packagingLines: QuotaMaterialLineDto[],
+    cushionOptions: string[] | undefined,
+  ): Promise<void> {
+    if (!packagingLines.some((l) => typeof l.withCushion === 'boolean')) return;
+    const tickedIds = cushionOptions
+      ? cushionOptions.map((id) => parseBigIntId(id))
+      : (
+          await tx.bomOption.findMany({
+            where: { bomRevisionId, kind: BomOptionKind.CUSHION },
+            select: { materialId: true },
+          })
+        ).map((o) => o.materialId);
+    const ticked = await tx.material.findMany({
+      where: { id: { in: tickedIds } },
+      select: { code: true },
+    });
+    if (ticked.some((m) => m.code === NO_CUSHION_MATERIAL_CODE)) return;
+    throw new BadRequestException(
+      'Có dòng bao bì đang đặt "Chỉ khi có nệm" / "Chỉ khi không nệm" nhưng SKU chưa tick "Không nệm" ở "Danh sách màu vải nệm SKU" - tick thêm, hoặc đổi dòng bao bì về "Luôn dùng"',
+    );
+  }
+
+  /**
    * Mọi dòng NỆM (Phụ kiện có Material.detailKind=CUSHION) PHẢI là 1 màu nệm đã tick (bom_option
    * CUSHION) - cùng quy tắc với dây, không có "nệm cố định" nằm ngoài danh sách (2026-10-24). Một màu
    * đã tick vẫn được có NHIỀU dòng nếu khác quy cách (vd nệm đôi + nệm đơn). `cushionOptions` bỏ trống
@@ -2626,6 +2680,11 @@ export class SkusService {
       .filter((m) => m.detailKind === MaterialDetailKind.CUSHION)
       .map((m) => ({ ...m, key: m.id.toString() }));
     if (cushions.length === 0) return;
+    if (cushions.some((m) => m.code === NO_CUSHION_MATERIAL_CODE)) {
+      throw new BadRequestException(
+        '"Không nệm" chỉ để tick cho Sales chọn, không nhập thành dòng định mức - xoá dòng này rồi gửi lại',
+      );
+    }
 
     const ticked = cushionOptions
       ? new Set(cushionOptions.map((id) => parseBigIntId(id).toString()))
@@ -3002,6 +3061,7 @@ export class SkusService {
       materialDetailKind: r.material.detailKind,
       materialUnit: r.material.unit,
       qtyPerUnit: r.qtyPerUnit.toNumber(),
+      withCushion: r.withCushion ?? null,
     });
     const toPieceMaterialLine = (r: (typeof pieceMaterialItems)[number]) => ({
       id: Number(r.id),
