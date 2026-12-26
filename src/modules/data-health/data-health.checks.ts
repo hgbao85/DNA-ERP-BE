@@ -1209,6 +1209,32 @@ export const DATA_HEALTH_CHECKS: DataHealthCheck[] = [
       LIMIT ${ROW_LIMIT}`,
   },
   {
+    code: 'APPROVED_SKU_NO_ORDER',
+    area: 'DON_LENH',
+    title: 'SKU đã duyệt chưa có lệnh sản xuất',
+    severity: 'HIGH',
+    description:
+      'Sếp đã duyệt SKU quá 15 phút mà bước tự tạo lệnh sản xuất chưa xong. Thiếu lệnh sản xuất thì xưởng không thấy SKU để làm, phương án cắt của cả lệnh không duyệt được và cũng không tính lại được.',
+    hint: 'Admin vào Module nghiệp vụ > Lệnh sản xuất, bấm "Tạo lại" ở dòng lệnh. Câu báo chỉ sang Cắt sắt thì vào Module nghiệp vụ > Cắt sắt, bấm "Tính lại" ở dòng của lệnh đó. Vẫn lỗi thì báo kỹ thuật kèm số lệnh và mã SKU.',
+    columns: [
+      { key: 'lenh', label: 'Lệnh' },
+      { key: 'sku', label: 'SKU' },
+      { key: 'duyet_luc', label: 'Duyệt lúc' },
+    ],
+    sql: Prisma.sql`
+      SELECT concat('item:', i.id) AS entity_key,
+        ${lenhCodeSql('i."productionInvoiceId"')} AS lenh, mp."factoryCode" AS sku,
+        to_char((i."decidedAt" AT TIME ZONE 'UTC') AT TIME ZONE 'Asia/Ho_Chi_Minh', 'DD/MM/YYYY HH24:MI') AS duyet_luc
+      FROM production_invoice_items i
+      JOIN production_invoices pi ON pi.id = i."productionInvoiceId"
+      JOIN mfg_products mp ON mp.id = i."mfgProductId"
+      WHERE i."prodApprovalStatus" = 'APPROVED' AND i."cancelledAt" IS NULL AND pi.status <> 'CANCELLED'
+        AND (i."decidedAt" IS NULL OR i."decidedAt" < (now() AT TIME ZONE 'UTC') - interval '15 minutes')
+        AND NOT EXISTS (SELECT 1 FROM production_orders o WHERE o."productionInvoiceItemId" = i.id)
+      ORDER BY i.id
+      LIMIT ${ROW_LIMIT}`,
+  },
+  {
     code: 'ACTIVE_SKU_NO_WORKSHOP_OR_FG_WAREHOUSE',
     area: 'DON_LENH',
     title: 'SKU đang chạy chưa có xưởng hoặc kho thành phẩm',

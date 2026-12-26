@@ -385,6 +385,36 @@ describe('CuttingProposalsService', () => {
       expect(prisma.cuttingProposal.create).not.toHaveBeenCalled();
     });
 
+    it('lệnh sản xuất đã Kết thúc: 409, không tính (26/12/2026)', async () => {
+      prisma.productionOrder.findUnique.mockResolvedValue({
+        poNumber: 'PO-31-1',
+        floorStage: 'FINISHED',
+      });
+
+      await expect(service.requestForOrder(1n)).rejects.toThrow(
+        'PO-31-1: lệnh sản xuất đã Kết thúc',
+      );
+      expect(prisma.cuttingProposal.create).not.toHaveBeenCalled();
+    });
+
+    it('người bấm khi lượt trước của lệnh còn tính: 409 bảo đợi (26/12/2026)', async () => {
+      prisma.productionOrder.findUnique.mockResolvedValue({
+        poNumber: 'PO-31-1',
+        floorStage: 'PENDING',
+      });
+      prisma.cuttingProposal.findMany.mockResolvedValue([{ id: 9n, requestedAt: new Date() }]);
+
+      await expect(service.requestForOrder(1n, { enforceQueueLimit: true })).rejects.toThrow(
+        'PO-31-1: phương án cắt đang được tính lại',
+      );
+      expect(prisma.cuttingProposal.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { productionOrderId: 1n, status: CuttingProposalStatus.CALCULATING },
+        }),
+      );
+      expect(prisma.cuttingProposal.create).not.toHaveBeenCalled();
+    });
+
     it('C5 16/11: 2 lời gọi cùng khoá chạy đồng thời - lời gọi thua (P2002) trả phương án đã tạo, không chạy solver lần 2', async () => {
       const existing = {
         id: 9n,
@@ -460,7 +490,13 @@ describe('CuttingProposalsService', () => {
           // Nhánh phương án cấp nhóm - null với đề xuất neo vào 1 lệnh SX như ca này.
           productionInvoice: {
             include: {
-              items: { include: { mfgProduct: true, salesOrder: { select: { orderCode: true } } } },
+              items: {
+                include: {
+                  mfgProduct: true,
+                  salesOrder: { select: { orderCode: true } },
+                  productionOrder: { select: { createdAt: true, floorStage: true } },
+                },
+              },
             },
           },
           // Ảnh chụp đầu vào của lượt tính trước PI (luồng "Solve trước").
@@ -556,6 +592,76 @@ describe('CuttingProposalsService', () => {
       await expect(service.requestForInvoice(5n)).rejects.toThrow(ConflictException);
       expect(prisma.cuttingProposal.create).not.toHaveBeenCalled();
       expect(solverClient.propose).not.toHaveBeenCalled();
+    });
+
+    it('26/12/2026: lệnh không gộp mà phương án đang neo cả lệnh (tính trước, còn nháp / lỗi) -> tính lại ở cấp lệnh', async () => {
+      prisma.productionInvoice.findUnique.mockResolvedValue({
+        code: 'PI-2026-021',
+        isMerged: false,
+      });
+      prisma.cuttingProposal.count.mockResolvedValue(1);
+      prisma.cuttingProposal.create.mockResolvedValue({
+        id: 3n,
+        productionOrderId: null,
+        productionInvoiceId: 5n,
+        status: CuttingProposalStatus.CALCULATING,
+        requestedAt: new Date(),
+        items: [],
+        productionInvoice: { code: 'PI-2026-021', items: [] },
+      });
+      solverClient.propose.mockReturnValue(new Promise(() => {}));
+
+      const result = await service.requestForInvoice(5n);
+
+      expect(result.status).toBe(CuttingProposalStatus.CALCULATING);
+      expect(prisma.cuttingProposal.count).toHaveBeenCalledWith({
+        where: {
+          productionInvoiceId: 5n,
+          status: {
+            in: [
+              CuttingProposalStatus.DRAFT,
+              CuttingProposalStatus.FAILED,
+              CuttingProposalStatus.CALCULATING,
+            ],
+          },
+        },
+      });
+    });
+
+    describe('26/12/2026: người bấm "Tính lại" khi lượt trước còn tính', () => {
+      const click = (requestedMinutesAgo: number) => {
+        prisma.cuttingProposal.findMany.mockResolvedValue([
+          { id: 9n, requestedAt: new Date(Date.now() - requestedMinutesAgo * 60_000) },
+        ]);
+        prisma.cuttingProposal.create.mockResolvedValue({
+          id: 3n,
+          productionOrderId: null,
+          productionInvoiceId: 5n,
+          status: CuttingProposalStatus.CALCULATING,
+          requestedAt: new Date(),
+          items: [],
+          productionInvoice: { code: 'PI-2026-020', items: [] },
+        });
+        solverClient.propose.mockReturnValue(new Promise(() => {}));
+      };
+
+      it('409 bảo đợi, không tạo lượt thứ hai; lượt tự động thì không chặn', async () => {
+        click(0);
+
+        await expect(service.requestForInvoice(5n, { enforceQueueLimit: true })).rejects.toThrow(
+          'đang được tính lại',
+        );
+        expect(prisma.cuttingProposal.create).not.toHaveBeenCalled();
+        await expect(service.requestForInvoice(5n)).resolves.toBeDefined();
+      });
+
+      it('lượt trước đã treo: vẫn tính lại được', async () => {
+        click(24 * 60);
+
+        await expect(
+          service.requestForInvoice(5n, { enforceQueueLimit: true }),
+        ).resolves.toBeDefined();
+      });
     });
 
     it('CHẶN (404) khi PI không tồn tại - không tạo phương án nào (L2)', async () => {
@@ -2664,7 +2770,19 @@ describe('CuttingProposalsService', () => {
         productionInvoiceId: 50n,
       });
       prisma.cuttingProposal.count.mockResolvedValue(0);
+      jest.spyOn(service, 'assertNotRecalculating').mockResolvedValue(undefined);
       approve = jest.spyOn(service, 'approve').mockResolvedValue({} as never);
+    });
+
+    it('lượt tính lại còn chạy: 409, không duyệt chen bản cũ', async () => {
+      jest
+        .spyOn(service, 'assertNotRecalculating')
+        .mockRejectedValue(new ConflictException('đang được tính lại'));
+
+      await expect(service.approveStuckAutoDraft(50n, 'admin')).rejects.toThrow(
+        'đang được tính lại',
+      );
+      expect(approve).not.toHaveBeenCalled();
     });
 
     it('duyệt phương án nháp mới nhất theo luồng cũ của lệnh và trả true', async () => {
@@ -2732,8 +2850,10 @@ describe('CuttingProposalsService', () => {
         productionOrderId: null,
         productionInvoiceId: 50n,
       });
+      prisma.cuttingProposal.findUnique.mockResolvedValue(piDraft);
       prisma.productionInvoiceItem.count.mockResolvedValue(0);
       prisma.productionInvoice.findUnique.mockResolvedValue({ code: 'PI-9' });
+      jest.spyOn(service, 'assertNotRecalculating').mockResolvedValue(undefined);
       approve = jest.spyOn(service, 'approve').mockResolvedValue({} as never);
     });
 
@@ -2800,6 +2920,23 @@ describe('CuttingProposalsService', () => {
   });
 
   describe('approve', () => {
+    // Bản cùng neo được thay khi duyệt: đã xong (kể cả lỗi) hoặc đang tính nhưng đã treo.
+    const replaceable = [
+      {
+        status: {
+          in: [
+            CuttingProposalStatus.DRAFT,
+            CuttingProposalStatus.APPROVED,
+            CuttingProposalStatus.FAILED,
+          ],
+        },
+      },
+      {
+        status: CuttingProposalStatus.CALCULATING,
+        requestedAt: { lt: expect.any(Date) as unknown },
+      },
+    ];
+
     it('rejects approving a proposal that is not DRAFT', async () => {
       prisma.cuttingProposal.findUnique.mockResolvedValue({
         id: 2n,
@@ -2924,7 +3061,7 @@ describe('CuttingProposalsService', () => {
         where: {
           productionOrderId: 1n,
           id: { not: 2n },
-          status: { in: [CuttingProposalStatus.DRAFT, CuttingProposalStatus.APPROVED] },
+          OR: replaceable,
         },
         select: { id: true },
       });
@@ -3118,7 +3255,7 @@ describe('CuttingProposalsService', () => {
         where: {
           productionInvoiceId: 7n,
           id: { not: 2n },
-          status: { in: [CuttingProposalStatus.DRAFT, CuttingProposalStatus.APPROVED] },
+          OR: replaceable,
         },
         select: { id: true },
       });
@@ -5170,7 +5307,11 @@ describe('CuttingProposalsService', () => {
             productionInvoice: {
               include: {
                 items: {
-                  include: { mfgProduct: true, salesOrder: { select: { orderCode: true } } },
+                  include: {
+                    mfgProduct: true,
+                    salesOrder: { select: { orderCode: true } },
+                    productionOrder: { select: { createdAt: true, floorStage: true } },
+                  },
                 },
               },
             },
@@ -6629,6 +6770,32 @@ describe('CuttingProposalsService', () => {
         expect(prisma.purchaseProposal.create).not.toHaveBeenCalled();
       });
 
+      it.each([
+        ['định mức', { bomRevisionId: 6n, quantity: 10 }],
+        ['số bộ', { bomRevisionId: 5n, quantity: 12 }],
+      ])(
+        '26/12/2026: CHẶN khi lệnh sản xuất khác %s lúc tính - bảo Tính lại, không giữ chỗ',
+        async (_label, order) => {
+          prisma.cuttingProposal.findUnique.mockResolvedValue(
+            proposalRow({ productionInvoiceId: 50n, lines: [] }),
+          );
+          prisma.productionOrder.count.mockResolvedValue(1);
+          prisma.productionOrder.findMany.mockResolvedValue([
+            {
+              productionInvoiceItemId: 20n,
+              mfgProduct: { factoryCode: 'SKU-1' },
+              productionInvoiceItem: { productionInvoice: { code: 'PI-50' } },
+              ...order,
+            },
+          ]);
+
+          await expect(service.approve('70', 'admin')).rejects.toThrow(
+            'PI-50: định mức hoặc số bộ của SKU SKU-1 đã đổi sau khi tính phương án cắt - vào Cắt sắt bấm Tính lại',
+          );
+          expect(stockReservationsService.reserve).not.toHaveBeenCalled();
+        },
+      );
+
       it('CHẶN khi phương án chưa gắn PI nào', async () => {
         prisma.cuttingProposal.findUnique.mockResolvedValue(proposalRow({ lines: [] }));
 
@@ -7764,20 +7931,36 @@ describe('CuttingProposalsService', () => {
 
       await expect(service.countNeedsAction()).resolves.toBe(3);
 
-      // Chỉ đọc phương án tính trước còn nháp của lệnh có SKU huỷ (26/12/2026).
+      // Chỉ đọc phương án tính trước còn nháp của lệnh có SKU huỷ hoặc đã có lệnh sản xuất (26/12/2026).
       expect(prisma.cuttingProposal.findMany.mock.calls).toEqual([
         [
           expect.objectContaining({
             where: {
               status: CuttingProposalStatus.DRAFT,
               items: { some: {} },
-              productionInvoice: { items: { some: { cancelledAt: { not: null } } } },
+              productionInvoice: {
+                items: {
+                  some: {
+                    OR: [{ cancelledAt: { not: null } }, { productionOrder: { isNot: null } }],
+                  },
+                },
+              },
             },
           }),
         ],
       ]);
       const { where } = (prisma.cuttingProposal.count.mock.calls[0] as [{ where: CountWhere }])[0];
-      expect(where.NOT).toEqual({ items: { some: {} } });
+      const done = { productionOrder: { floorStage: 'FINISHED' } };
+      expect(where.NOT).toEqual([
+        { items: { some: {} } },
+        // Lệnh đã xong (26/12/2026).
+        done,
+        {
+          productionInvoice: {
+            items: { some: {}, every: { OR: [{ cancelledAt: { not: null } }, done] } },
+          },
+        },
+      ]);
       // (30/11/2026) FAILED trừ lượt KHSX tự huỷ ("Đã huỷ"), vẫn giữ errorMessage null (Prisma `not` loại NULL).
       expect(where.OR).toContainEqual({
         status: CuttingProposalStatus.FAILED,
@@ -7808,6 +7991,108 @@ describe('CuttingProposalsService', () => {
       prisma.cuttingProposal.findMany.mockResolvedValueOnce([draft(at(9)), draft(at(7))]);
 
       await expect(service.countNeedsAction()).resolves.toBe(4);
+    });
+
+    // Huy hiệu (countNeedsAction) và nhãn từng dòng (computeDisplayStatus) phải ra cùng kết quả trên cùng phương án.
+    const MIN = 60_000;
+    const order = (ageMs: number, floorStage = 'PENDING') => ({
+      createdAt: new Date(Date.now() - ageMs),
+      floorStage,
+    });
+    const sku = (productionOrder: object | null, cancelledAt: Date | null = null) => ({
+      cancelledAt,
+      productionOrder,
+      mfgProduct: { factoryCode: 'SKU-1', name: 'Ghế' },
+      salesOrder: null,
+    });
+    const cancelledBefore = new Date(Date.now() - 180 * MIN);
+    it.each([
+      ['chưa SKU nào có lệnh (chờ Sếp)', [sku(null), sku(null)], false, null],
+      ['mới 1/2 SKU có lệnh', [sku(order(5 * MIN)), sku(null)], false, null],
+      [
+        'đủ lệnh, lệnh mới nhất dưới 60 giây',
+        [sku(order(5 * MIN)), sku(order(5_000))],
+        false,
+        null,
+      ],
+      ['đủ lệnh quá 60 giây', [sku(order(5 * MIN)), sku(order(2 * MIN))], true, null],
+      [
+        'SKU còn lại đủ lệnh, SKU kia huỷ TRƯỚC lúc tính',
+        [sku(order(5 * MIN)), sku(null, cancelledBefore)],
+        true,
+        null,
+      ],
+      ['mọi SKU đã Kết thúc', [sku(order(5 * MIN, 'FINISHED'))], 'done', null],
+      ['mọi SKU đã huỷ trước lúc tính', [sku(null, cancelledBefore)], 'done', null],
+      ['mọi SKU đã huỷ sau lúc tính', [sku(null, new Date())], 'done', null],
+      ['có SKU huỷ SAU lúc tính', [sku(null), sku(null, new Date())], true, null],
+      [
+        'có SKU huỷ SAU lúc tính, SKU còn lại đã Kết thúc',
+        [sku(order(5 * MIN, 'FINISHED')), sku(order(5 * MIN), new Date())],
+        'done',
+        null,
+      ],
+      ['vừa tạo lệnh nhưng lần duyệt vừa lỗi', [sku(order(0))], true, 'tồn kho đã đổi'],
+      ['lần duyệt lỗi nhưng còn SKU chưa có lệnh', [sku(order(0)), sku(null)], false, 'lỗi'],
+    ])('huy hiệu và nhãn khớp nhau: %s', async (_label, items, needsAction, approveError) => {
+      const row = {
+        id: 70n,
+        productionOrderId: null,
+        productionInvoiceId: 50n,
+        status: CuttingProposalStatus.DRAFT,
+        hasInfeasibleLine: false,
+        hasOverThreshold: false,
+        errorMessage: approveError,
+        requestedAt: new Date(Date.now() - 120 * MIN),
+        completedAt: new Date(Date.now() - 119 * MIN),
+        items: [
+          {
+            productionInvoiceItemId: 20n,
+            quantity: 10,
+            productionInvoiceItem: { mfgProduct: { factoryCode: 'SKU-1', name: 'Ghế' } },
+          },
+        ],
+        productionInvoice: { code: 'PI-50', items },
+      };
+      prisma.cuttingProposal.count.mockResolvedValue(0);
+      prisma.cuttingProposal.findMany.mockResolvedValueOnce([row]);
+
+      const counted = await service.countNeedsAction();
+      const dto = (
+        service as unknown as {
+          toResponseDto: (p: object) => { displayStatus: string; displayReason: string | null };
+        }
+      ).toResponseDto(row);
+
+      expect(counted).toBe(needsAction === true ? 1 : 0);
+      // Lệnh đã xong: bản chưa duyệt ẩn khỏi màn Cắt sắt như bản đã bị thay.
+      const shown = { true: 'NEEDS_ACTION', false: 'OK', done: 'SUPERSEDED' };
+      expect(dto.displayStatus).toBe(shown[`${needsAction}` as keyof typeof shown]);
+      // Lần duyệt đã lỗi: màn hiện đúng lý do đó, không bảo bấm "Tạo lại" cho ra lại cùng một lỗi.
+      if (needsAction === true && approveError) expect(dto.displayReason).toBe(approveError);
+    });
+
+    it.each([
+      [
+        'lỗi nghiệp vụ: ghi nguyên câu báo',
+        new ConflictException('PI-50: định mức đã đổi'),
+        'PI-50: định mức đã đổi',
+      ],
+      [
+        'lỗi kỹ thuật: chỉ cách làm tiếp, không lộ chi tiết',
+        new Error('Transaction closed'),
+        'bấm "Tạo lại" ở Lệnh sản xuất',
+      ],
+    ])('ghi lý do lần duyệt lỗi - %s', async (_label, error, expected) => {
+      prisma.cuttingProposal.updateMany.mockResolvedValueOnce({ count: 1 });
+
+      await service.markPreSolvedApproveFailed(70n, error, 'admin');
+
+      const { data } = (
+        prisma.cuttingProposal.updateMany.mock.calls.at(-1) as [{ data: { errorMessage: string } }]
+      )[0];
+      expect(data.errorMessage).toContain(expected);
+      expect(data.errorMessage).not.toContain('Transaction');
     });
   });
 });

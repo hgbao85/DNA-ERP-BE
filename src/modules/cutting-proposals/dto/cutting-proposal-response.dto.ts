@@ -15,7 +15,7 @@ import { CuttingProposalStatus, SolverMachine } from '../../../generated/prisma/
  * - OK: đã tự-duyệt xong (status=APPROVED), mọi vật tư đều cắt được trong ngưỡng.
  * - NEEDS_ACTION: solver lỗi kỹ thuật (FAILED), HOẶC có vật tư không cắt được/vượt ngưỡng, HOẶC
  *   nhu cầu này đã có phương án khác được duyệt trước đó (đọc `displayReason` để biết đúng lý do).
- * - SUPERSEDED: bản cũ đã bị thay thế bởi lần "Tính lại" sau - ẩn mặc định ở FE.
+ * - SUPERSEDED: bản cũ đã bị thay thế bởi lần "Tính lại" sau, HOẶC bản chưa duyệt của lệnh đã xong - ẩn mặc định ở FE.
  * - CANCELLED (30/11/2026): KHSX bấm "Huỷ lượt tính" - DB vẫn là FAILED + errorMessage = SOLVE_CANCELLED_MESSAGE
  *   (không có trạng thái DB riêng), hiện xám "Đã huỷ", KHÔNG tính là "cần xử lý".
  */

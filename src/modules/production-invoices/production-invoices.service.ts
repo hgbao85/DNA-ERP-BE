@@ -3612,6 +3612,7 @@ export class ProductionInvoicesService implements OnModuleInit {
       this.logger.error(
         `Duyệt phương án cắt ${proposalId} (tính trước) cho ${context} thất bại: ${(error as Error).message}`,
       );
+      await this.cuttingProposalsService.markPreSolvedApproveFailed(proposalId, error, actorUserId);
       // CS3 rà soát 18/11: trước đây chỉ log - lệnh đã duyệt / đã có lệnh SX nhưng phương án còn DRAFT (không giữ chỗ, không
       // dòng mua sắt), Phôi bị chặn xuất sắt mà không ai biết. Báo Admin bấm "Tạo lại" (retryProductionOrder duyệt lại đúng
       // phương án này). Best-effort như mọi thông báo ở đây.
@@ -3640,6 +3641,8 @@ export class ProductionInvoicesService implements OnModuleInit {
    * (`ProductionOrder.productionInvoiceItemId` là `@unique`) mà tính lại 3 nguồn mua ngoài sắt của cả PI
    * - FE gọi qua nút "Tạo lại dòng mua ngoài sắt" (Admin > Lệnh sản xuất). Nguồn nào còn lỗi thì 409 nêu
    * tên nguồn và giữ thông báo lỗi; mọi SKU đã Kết thúc thì 409, không tính. PI đã huỷ: xem closeOutCancelledInvoice.
+   * Phương án tính trước đã cũ (26/12/2026): vẫn tạo lệnh theo định mức đang dùng (thiếu lệnh thì "Tính lại" không chạy được), không duyệt
+   * phương án đó, 409 chỉ sang "Tính lại". Lệnh gộp không còn phương án nào thì tính một phương án cho cả lệnh khi đã đủ lệnh sản xuất.
    */
   async retryProductionOrder(
     piId: string,
@@ -3669,97 +3672,106 @@ export class ProductionInvoicesService implements OnModuleInit {
     const staleCut =
       preSolved?.status === CuttingProposalStatus.DRAFT &&
       pi.items.some((it) => it.cancelledAt != null && it.cancelledAt > preSolved.requestedAt);
+    let done = '';
     if (existingOrder) {
       if (!(await this.hasRunningOrder(pi.id))) {
         // 26/12/2026: còn SKU đã duyệt mà tạo lệnh sản xuất lỗi thì lệnh chưa xong - nêu đúng SKU, không nói "mọi SKU đã Kết thúc".
-        const approved = pi.items.filter(
-          (it) => it.cancelledAt == null && it.prodApprovalStatus === ProdApprovalStatus.APPROVED,
-        );
-        const withOrder = await this.prisma.productionOrder.findMany({
-          where: { productionInvoiceItemId: { in: approved.map((it) => it.id) } },
-          select: { productionInvoiceItemId: true },
-        });
-        const ordered = new Set(withOrder.map((o) => o.productionInvoiceItemId.toString()));
-        const missing = approved.filter((it) => !ordered.has(it.id.toString()));
-        if (missing.length > 0) {
-          throw new ConflictException(
-            `${pi.code}: SKU ${missing
-              .map((it) => it.mfgProduct.factoryCode)
-              .join(
-                ', ',
-              )} đã duyệt nhưng chưa có lệnh sản xuất - tải lại trang rồi bấm "Tạo lại" để tạo lệnh cho SKU này`,
-          );
-        }
+        await this.assertEveryApprovedSkuOrdered(pi);
         await this.refuseRetryOfFinishedInvoice(pi);
       }
-      try {
-        if (preSolved?.status === CuttingProposalStatus.DRAFT) {
-          if (staleCut) throw new ConflictException(cutBeforeCancelMessage(pi.code));
-          await this.cuttingProposalsService.approve(preSolved.id.toString(), actorUserId);
-        }
-        // 26/12/2026: đường cũ tự duyệt phương án cắt bị lỗi thì phương án còn nháp - duyệt lại ở đây.
-        await this.cuttingProposalsService.approveStuckAutoDraft(pi.id, actorUserId);
-      } catch (error) {
-        await this.rethrowAfterNonSteel(
-          pi.id,
-          `PI item ${item.id}`,
-          error,
-          'Chưa duyệt được phương án cắt sắt của lệnh - đợi một lát rồi bấm "Tạo lại" lần nữa',
-        );
-      }
-      // CS3 rà soát 18/11 + 26/12/2026: không còn phương án nào kẹt thì đóng cảnh báo "phương án cắt chưa duyệt".
-      await this.resolveApproveFailedIfClear(pi.id);
-      // 10/11/2026: bước tạo dòng mua ngoài sắt sau khi Sếp duyệt có thể đã lỗi (vd transaction quá giờ) hoặc chưa từng chạy
-      // (máy chủ khởi động lại khi phương án cắt đường cũ đang tính) - chạy lại 3 nguồn cho mọi trạng thái phương án, kể cả
-      // khi không có phương án tính trước. Tự idempotent: chỉ tính lại, không tạo dòng trùng, không đụng dòng đã ký.
-      // 25/12/2026: tin lỗi có thể từ lượt huỷ SKU / nạp lại định mức / đóng phần thiếu - phải hạ cả dòng của vật tư lệnh không còn
-      // dùng như lượt gốc, không thì tin đóng mà dòng thừa còn nguyên.
-      await this.computeNonSteelPurchaseProposals(pi.id, `PI item ${item.id}`, {
-        rethrow: true,
-        dropUnneeded: true,
-      });
+    } else {
+      const orderId = await this.createMissingOrder(pi, item, preSolved, actorUserId);
       await this.resolvePiNotifications('PRODUCTION_INVOICE_ITEM', item.id, [
         'PI_PRODUCTION_ORDER_FAILED',
       ]);
-      return this.toItemResponseDto(item);
-    }
-    // Phương án tính trước đã cũ: vẫn tạo lệnh (thiếu lệnh thì "Tính lại" không chạy được) nhưng không duyệt nó.
-    const usableDraft = preSolved?.status === CuttingProposalStatus.DRAFT && !staleCut;
-    let productionOrder: Awaited<ReturnType<ProductionOrdersService['createFromApproval']>>;
-    try {
-      let pinnedRevisionId: bigint | undefined;
-      if (usableDraft) {
-        // Cổng kiểm phương án còn đúng (gồm cả revision ACTIVE trùng revision đã tính) - thay cho kiểm
-        // BOM active bên dưới.
-        const { revisionByItemId } = await this.cuttingProposalsService.assertReadyForApproval(
-          preSolved.id,
-          pi.id,
-        );
-        pinnedRevisionId = revisionByItemId.get(item.id);
-      } else {
-        // Kiểm lại BOM active trước khi thử - trả 409 rõ ràng nếu vẫn thiếu, thay vì để
-        // createFromApproval() ném NotFoundException khó hiểu hơn.
-        await this.productionOrdersService.assertActiveBomRevisionExists(item.mfgProductId);
+      // Lệnh thường theo luồng cũ: mỗi SKU một phương án cắt, tính xong mới tính dòng mua ngoài sắt.
+      if (preSolved?.status !== CuttingProposalStatus.DRAFT && !pi.isMerged) {
+        await this.triggerPostApprovalProposals(pi.id, item.id, orderId, actorUserId);
+        return this.toItemResponseDto(item);
       }
+      done = `Đã tạo lệnh sản xuất cho SKU ${item.mfgProduct.factoryCode}. `;
+    }
+    try {
+      // 26/12/2026: phương án máy tự tính / "Tính lại" xong mà tự duyệt lỗi thì còn nháp - duyệt trước. Duyệt được thì bản tính trước
+      // của lệnh đã bị thay nên không xét nữa.
+      const recalculated = await this.cuttingProposalsService.approveStuckAutoDraft(
+        pi.id,
+        actorUserId,
+      );
+      const draft = recalculated
+        ? await this.cuttingProposalsService.findPreSolvedForInvoice(pi.id)
+        : preSolved;
+      if (draft?.status === CuttingProposalStatus.DRAFT) {
+        await this.approvePreSolvedDraft(pi, draft.id, staleCut, actorUserId);
+      } else if (pi.isMerged && !(await this.cuttingProposalsService.hasCuttingPlan(pi.id))) {
+        // 26/12/2026: phương án bị bỏ lúc lệnh còn thiếu lệnh sản xuất (nạp lại định mức, tạo lệnh lỗi) - tính cho CẢ lệnh, tính riêng SKU
+        // vừa tạo thì các SKU kia không có sắt.
+        await this.assertEveryApprovedSkuOrdered(pi);
+        await this.cuttingProposalsService.requestForInvoice(pi.id, {
+          requestedById: actorUserId,
+          onComplete: () => this.afterApprovalSteelSettled(pi.id, `merged PI ${pi.id}`),
+        });
+      }
+    } catch (error) {
+      await this.rethrowAfterNonSteel(
+        pi.id,
+        `PI item ${item.id}`,
+        error,
+        'Chưa duyệt được phương án cắt sắt của lệnh - đợi một lát rồi bấm "Tạo lại" lần nữa',
+        done,
+      );
+    }
+    // CS3 rà soát 18/11 + 26/12/2026: không còn phương án nào kẹt thì đóng cảnh báo "phương án cắt chưa duyệt".
+    await this.resolveApproveFailedIfClear(pi.id);
+    // 10/11/2026: bước tạo dòng mua ngoài sắt sau khi Sếp duyệt có thể đã lỗi (vd transaction quá giờ) hoặc chưa từng chạy
+    // (máy chủ khởi động lại khi phương án cắt đường cũ đang tính) - chạy lại 3 nguồn cho mọi trạng thái phương án, kể cả
+    // khi không có phương án tính trước. Tự idempotent: chỉ tính lại, không tạo dòng trùng, không đụng dòng đã ký.
+    // 25/12/2026: tin lỗi có thể từ lượt huỷ SKU / nạp lại định mức / đóng phần thiếu - phải hạ cả dòng của vật tư lệnh không còn
+    // dùng như lượt gốc, không thì tin đóng mà dòng thừa còn nguyên.
+    // Vừa tạo lệnh thì lượt này là lượt đầu: lỗi phải để lại tin cho Admin, không chỉ hiện trên màn.
+    await this.computeNonSteelPurchaseProposals(pi.id, `PI item ${item.id}`, {
+      rethrow: existingOrder != null,
+      dropUnneeded: true,
+    });
+    await this.workshopMove.notifyOutsourceMovesNeeded(pi.id);
+    await this.resolvePiNotifications('PRODUCTION_INVOICE_ITEM', item.id, [
+      'PI_PRODUCTION_ORDER_FAILED',
+    ]);
+    return this.toItemResponseDto(item);
+  }
+
+  /**
+   * "Tạo lại" cho SKU chưa có lệnh sản xuất: tạo lệnh theo định mức đang dùng, trả id lệnh. Phương án tính trước còn khớp hay không để
+   * approvePreSolvedDraft xét sau trên chính các lệnh đã tạo; riêng vật tư chưa có Kho thì chặn trước khi tạo.
+   */
+  private async createMissingOrder(
+    pi: { id: bigint; code: string },
+    item: Awaited<ReturnType<ProductionInvoicesService['findItemOrThrow']>>,
+    preSolved: { id: bigint; status: CuttingProposalStatus } | null,
+    actorUserId: string,
+  ): Promise<bigint> {
+    try {
+      if (preSolved?.status === CuttingProposalStatus.DRAFT) {
+        await this.cuttingProposalsService.assertPlanMaterialsHaveWarehouse(preSolved.id);
+      }
+      // Kiểm lại BOM active trước khi thử - trả 409 rõ ràng nếu vẫn thiếu, thay vì để
+      // createFromApproval() ném NotFoundException khó hiểu hơn.
+      await this.productionOrdersService.assertActiveBomRevisionExists(item.mfgProductId);
       await this.productionOrdersService.assertChoiceMatchesRevision(
         item.mfgProductId,
-        pinnedRevisionId,
+        undefined,
         item,
         `Dòng ${item.id} của ${pi.code}`,
       );
-
-      productionOrder = await this.productionOrdersService.createFromApproval(
+      const order = await this.productionOrdersService.createFromApproval(
         item.id,
         item.mfgProductId,
         item.quantity,
-        pinnedRevisionId,
+        undefined,
       );
-      if (staleCut) {
-        await this.resolvePiNotifications('PRODUCTION_INVOICE_ITEM', item.id, [
-          'PI_PRODUCTION_ORDER_FAILED',
-        ]);
-        throw new ConflictException(cutBeforeCancelMessage(pi.code));
-      }
+      // Màn Lệnh sản xuất tải lại để lần bấm sau chọn đúng SKU còn thiếu lệnh.
+      this.publishRealtime('PRODUCTION_INVOICE', pi.id, 'UPDATED', actorUserId);
+      return order.id;
     } catch (error) {
       return this.rethrowAfterNonSteel(
         pi.id,
@@ -3768,16 +3780,81 @@ export class ProductionInvoicesService implements OnModuleInit {
         `Chưa tạo được lệnh sản xuất cho SKU ${item.mfgProduct.factoryCode} - đợi một lát rồi bấm "Tạo lại" lần nữa`,
       );
     }
-    if (usableDraft) {
-      await this.finalizePreSolvedProposal(pi.id, preSolved.id, `PI item ${item.id}`, actorUserId);
-    } else {
-      await this.triggerPostApprovalProposals(pi.id, item.id, productionOrder.id, actorUserId);
-    }
-    await this.resolvePiNotifications('PRODUCTION_INVOICE_ITEM', item.id, [
-      'PI_PRODUCTION_ORDER_FAILED',
-    ]);
+  }
 
-    return this.toItemResponseDto(item);
+  /**
+   * "Tạo lại" duyệt phương án tính trước còn nháp (26/12/2026). Không duyệt được vì phương án đã cũ thì 409 chỉ sang "Tính lại" và đánh dấu
+   * bản nháp để màn Cắt sắt có nút đó ngay.
+   */
+  private async approvePreSolvedDraft(
+    pi: Parameters<ProductionInvoicesService['assertEveryApprovedSkuOrdered']>[0] & { id: bigint },
+    proposalId: bigint,
+    staleCut: boolean,
+    actorUserId: string,
+  ): Promise<void> {
+    await this.assertEveryApprovedSkuOrdered(pi);
+    await this.cuttingProposalsService.assertNotRecalculating(
+      { productionInvoiceId: pi.id },
+      pi.code,
+    );
+    try {
+      if (staleCut) throw new ConflictException(cutBeforeCancelMessage(pi.code));
+      // Quản lý 07/12: tồn đổi thì chặn duyệt, báo tính lại. approve() tự chặn khi lệch định mức / số bộ của lệnh sản xuất.
+      const short = await this.cuttingProposalsService.preSolvedStockShortReasonFor(
+        proposalId,
+        pi.id,
+      );
+      if (short) {
+        throw new ConflictException(
+          `${pi.code}: tồn kho đã đổi sau khi tính phương án cắt (${short}) - vào Cắt sắt bấm Tính lại`,
+        );
+      }
+      await this.cuttingProposalsService.approve(proposalId.toString(), actorUserId);
+    } catch (error) {
+      await this.cuttingProposalsService.markPreSolvedApproveFailed(proposalId, error, actorUserId);
+      // Đã "Tính lại" rồi mà phương án mới không tự duyệt được: bảo Tính lại nữa là đi vòng.
+      const rejected =
+        error instanceof ConflictException &&
+        (await this.cuttingProposalsService.recalcRejectedReason(pi.id));
+      if (rejected) {
+        throw new ConflictException(
+          `${pi.code}: phương án tính trước không duyệt được nữa, phương án tính lại cũng chưa duyệt được: ${rejected}. Lệnh này cần quản lý quyết định cách cắt`,
+        );
+      }
+      throw error;
+    }
+  }
+
+  /** Mã SKU đã duyệt, chưa huỷ mà chưa có lệnh sản xuất (26/12/2026). */
+  private async approvedSkusWithoutOrder(pi: {
+    items: {
+      id: bigint;
+      cancelledAt: Date | null;
+      prodApprovalStatus: ProdApprovalStatus | null;
+      mfgProduct: { factoryCode: string };
+    }[];
+  }): Promise<string[]> {
+    const approved = pi.items.filter(
+      (it) => it.cancelledAt == null && it.prodApprovalStatus === ProdApprovalStatus.APPROVED,
+    );
+    const withOrder = await this.prisma.productionOrder.findMany({
+      where: { productionInvoiceItemId: { in: approved.map((it) => it.id) } },
+      select: { productionInvoiceItemId: true },
+    });
+    const ordered = new Set(withOrder.map((o) => o.productionInvoiceItemId.toString()));
+    return approved
+      .filter((it) => !ordered.has(it.id.toString()))
+      .map((it) => it.mfgProduct.factoryCode);
+  }
+
+  private async assertEveryApprovedSkuOrdered(
+    pi: Parameters<ProductionInvoicesService['approvedSkusWithoutOrder']>[0] & { code: string },
+  ): Promise<void> {
+    const missing = await this.approvedSkusWithoutOrder(pi);
+    if (missing.length === 0) return;
+    throw new ConflictException(
+      `${pi.code}: SKU ${missing.join(', ')} đã duyệt nhưng chưa có lệnh sản xuất - tải lại trang rồi bấm "Tạo lại" để tạo lệnh cho SKU này`,
+    );
   }
 
   /** Đóng tin "phương án cắt chưa duyệt được" khi lệnh không còn phương án nháp nào kẹt (26/12/2026). Best-effort. */
@@ -3798,12 +3875,14 @@ export class ProductionInvoicesService implements OnModuleInit {
   /**
    * "Tạo lại" mà phần sắt / tạo lệnh lỗi (26/12/2026): vẫn tính lại dòng mua ngoài sắt cho phần lệnh đang có lệnh sản xuất chạy, xong
    * mới ném lại lỗi gốc (giữ mã). Chưa có lệnh nào chạy thì ném nguyên lỗi. `fallback`: câu thay cho lỗi kỹ thuật (tiếng Anh).
+   * `done`: việc đã làm xong trước khi lỗi, đứng đầu câu báo.
    */
   private async rethrowAfterNonSteel(
     piId: bigint,
     context: string,
     error: unknown,
     fallback: string,
+    done = '',
   ): Promise<never> {
     if (!(await this.hasRunningOrder(piId))) throw error;
     let reason = fallback;
@@ -3826,9 +3905,9 @@ export class ProductionInvoicesService implements OnModuleInit {
       message = `${reason}. ${detail}`;
     }
     if (error instanceof HttpException && !(error instanceof ConflictException)) {
-      throw new HttpException(message, error.getStatus());
+      throw new HttpException(`${done}${message}`, error.getStatus());
     }
-    throw new ConflictException(message);
+    throw new ConflictException(`${done}${message}`);
   }
 
   /**

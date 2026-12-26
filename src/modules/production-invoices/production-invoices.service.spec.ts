@@ -150,6 +150,10 @@ describe('ProductionInvoicesService', () => {
     releaseForInvoice: jest.Mock;
     approve: jest.Mock;
     approveStuckAutoDraft: jest.Mock;
+    preSolvedStockShortReasonFor: jest.Mock;
+    assertNotRecalculating: jest.Mock;
+    markPreSolvedApproveFailed: jest.Mock;
+    recalcRejectedReason: jest.Mock;
     registerInterruptedSolveFollowUp: jest.Mock;
   };
   let pieceMaterialYieldPurchaseService: { computeAndUpsertProposals: jest.Mock };
@@ -393,6 +397,10 @@ describe('ProductionInvoicesService', () => {
       releaseForInvoice: jest.fn().mockResolvedValue(undefined),
       approve: jest.fn().mockResolvedValue({ id: '1000' }),
       approveStuckAutoDraft: jest.fn().mockResolvedValue(false),
+      preSolvedStockShortReasonFor: jest.fn().mockResolvedValue(null),
+      assertNotRecalculating: jest.fn().mockResolvedValue(undefined),
+      markPreSolvedApproveFailed: jest.fn().mockResolvedValue(undefined),
+      recalcRejectedReason: jest.fn().mockResolvedValue(null),
     };
     pieceMaterialYieldPurchaseService = {
       computeAndUpsertProposals: jest.fn().mockResolvedValue([]),
