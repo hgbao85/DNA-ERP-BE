@@ -640,11 +640,11 @@ describe('N1 nhóm 1: hàng đợi, chia máy tay, nhắc Kết thúc, nhắc ch
       expect(await readyTins(itemId)).toHaveLength(0);
     });
 
-    it('SKU đã Kết thúc trước khi đóng nốt: không phát tin (lệnh còn SKU khác đang chạy nên vẫn ghi đóng gói được)', async () => {
+    it('SKU đã Kết thúc trước khi đóng nốt: không ghi đóng gói được dù lệnh còn SKU khác đang chạy, không phát tin', async () => {
       const pi = await makePi('D');
-      await makeSku({ pi, qty: 1 }); // SKU ACTIVE khác giữ cổng "lệnh đang chạy"
+      await makeSku({ pi, qty: 1 }); // SKU khác của lệnh vẫn đang chạy
       const done = await makeSku({ pi, qty: 2, floorStage: ProductionOrderFloorStage.FINISHED });
-      await pack(pi, done.itemId, 2);
+      await expect(pack(pi, done.itemId, 2)).rejects.toThrow(/đã "Kết thúc" - không ghi thêm được/);
       expect(await readyTins(done.itemId)).toHaveLength(0);
     });
   });
