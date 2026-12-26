@@ -26,7 +26,12 @@ const EXPECTED_AREAS: ReadonlyArray<{
     code: 'DON_LENH',
     label: 'Đơn hàng và lệnh',
     kind: 'FLOW',
-    checks: ['PI_STATUS_MISMATCH', 'MILESTONE_ORDER', 'ACTIVE_SKU_NO_WORKSHOP_OR_FG_WAREHOUSE'],
+    checks: [
+      'PI_STATUS_MISMATCH',
+      'MILESTONE_ORDER',
+      'APPROVED_SKU_NO_ORDER',
+      'ACTIVE_SKU_NO_WORKSHOP_OR_FG_WAREHOUSE',
+    ],
   },
   {
     code: 'CAT_SAT',
@@ -110,7 +115,7 @@ describe('DATA_HEALTH_AREAS (AC1)', () => {
   it('mọi phép kiểm có area thuộc 14 mã và KHỚP bảng gán; mỗi phép kiểm thuộc đúng 1 bước', () => {
     const expected = new Map<string, DataHealthAreaCode>();
     for (const a of EXPECTED_AREAS) for (const c of a.checks) expected.set(c, a.code);
-    expect(expected.size).toBe(31);
+    expect(expected.size).toBe(32);
 
     const codes = new Set<string>(DATA_HEALTH_AREAS.map((a) => a.code));
     const actual = new Map<string, string>(DATA_HEALTH_CHECKS.map((c) => [c.code, c.area]));

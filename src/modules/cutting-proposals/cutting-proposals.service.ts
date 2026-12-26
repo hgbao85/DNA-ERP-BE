@@ -18,6 +18,7 @@ import {
   CuttingProposalLine,
   CuttingProposalStatus,
   Prisma,
+  ProductionOrderFloorStage,
   ProductionOrderStatus,
   PurchaseProposalStatus,
   ProdApprovalStatus,
@@ -433,7 +434,13 @@ const LIST_INCLUDE = {
   // tên sản phẩm - đọc từ PI và các SKU bên trong nó. Xem toResponseDto.
   productionInvoice: {
     include: {
-      items: { include: { mfgProduct: true, salesOrder: { select: { orderCode: true } } } },
+      items: {
+        include: {
+          mfgProduct: true,
+          salesOrder: { select: { orderCode: true } },
+          productionOrder: { select: { createdAt: true, floorStage: true } },
+        },
+      },
     },
   },
   // Ảnh chụp đầu vào của lượt tính chạy TRƯỚC PI (luồng "Solve trước → tạo PI", 2026-09-30): chưa
@@ -446,6 +453,21 @@ const LIST_INCLUDE = {
     },
   },
 } satisfies Prisma.CuttingProposalInclude;
+
+/** Dòng SKU của lệnh, đủ để biết phương án tính trước còn nháp là kẹt hay đang chờ Sếp (26/12/2026). */
+type PlanInvoiceItem = {
+  cancelledAt: Date | null;
+  productionOrder?: { createdAt: Date; floorStage: ProductionOrderFloorStage } | null;
+};
+
+const PLAN_INVOICE_ITEM_SELECT = {
+  cancelledAt: true,
+  productionOrder: { select: { createdAt: true, floorStage: true } },
+} satisfies Prisma.ProductionInvoiceItemSelect;
+
+/** Màn Cắt sắt: lệnh đủ lệnh sản xuất mà phương án còn nháp, chưa có câu lỗi cụ thể của lần duyệt (26/12/2026). */
+const ORDERED_BUT_UNAPPROVED_REASON =
+  'Lệnh đã duyệt nhưng phương án cắt này chưa duyệt được - bấm "Tạo lại" ở Lệnh sản xuất, vẫn báo lỗi thì bấm "Tính lại"';
 
 /** Phương án cắt tính trước lúc một SKU của lệnh bị huỷ thì không duyệt được nữa (26/12/2026) - "Tạo lại" và màn Cắt sắt dùng chung. */
 export const cutBeforeCancelMessage = (piCode: string): string =>
@@ -798,6 +820,19 @@ export class CuttingProposalsService implements OnApplicationBootstrap {
         return this.toResponseDto(existing);
       }
     }
+    // 26/12/2026: cùng luật với requestForInvoice - lệnh đã Kết thúc hoặc đang tính dở thì không tính thêm lượt nữa.
+    const order = await this.prisma.productionOrder.findUnique({
+      where: { id: productionOrderId },
+      select: { poNumber: true, floorStage: true },
+    });
+    if (order?.floorStage === ProductionOrderFloorStage.FINISHED) {
+      throw new ConflictException(
+        `${order.poNumber}: lệnh sản xuất đã Kết thúc nên không tính lại phương án cắt`,
+      );
+    }
+    if (order && options.enforceQueueLimit) {
+      await this.assertNotRecalculating({ productionOrderId }, order.poNumber);
+    }
 
     const releaseSlot = options.enforceQueueLimit ? this.reserveSolverQueueSlot() : undefined;
     let createdResult: Awaited<ReturnType<CuttingProposalsService['createProposalIdempotent']>>;
@@ -835,7 +870,7 @@ export class CuttingProposalsService implements OnApplicationBootstrap {
 
   /**
    * Tính phương án cắt CHUNG cho cả một đợt gộp (PI.isMerged) - gọi tự động khi Sếp duyệt cả cụm
-   * (ProductionInvoicesService.approveBatch).
+   * (ProductionInvoicesService.approveBatch). Từ 26/12/2026 nhận cả lệnh không gộp mà phương án đang neo cả lệnh (tính trước lệnh).
    *
    * Đây là lý do tồn tại của cả tính năng gộp: nhu cầu của mọi SKU trong nhóm được ném vào CÙNG
    * một bài toán, nên các đoạn khác cỡ của các sản phẩm khác nhau xếp chung được lên một cây sắt.
@@ -867,7 +902,9 @@ export class CuttingProposalsService implements OnApplicationBootstrap {
     if (!pi) {
       throw new NotFoundException(`Không tìm thấy lệnh sản xuất ${productionInvoiceId}`);
     }
-    if (!pi.isMerged) {
+    // 26/12/2026: phương án tính trước neo CẢ LỆNH kể cả lệnh không gộp. Tính lại ở đúng cấp neo đó thì approve() mới thay được bản cũ;
+    // tính theo từng lệnh sản xuất sẽ để lại bản nháp cũ kẹt mãi.
+    if (!pi.isMerged && !(await this.hasOpenInvoicePlan(productionInvoiceId))) {
       throw new ConflictException(
         `${pi.code} không phải đợt gộp - phương án cắt của PI thường tính theo TỪNG SKU khi Sếp duyệt SKU đó (xem requestForOrder), không tính chung cả phiếu`,
       );
@@ -876,6 +913,19 @@ export class CuttingProposalsService implements OnApplicationBootstrap {
     // trước. Trước đây gọi thẳng route trên lệnh gộp CHƯA duyệt thì phương án neo PI (không có dòng ghim SKU) lọt cổng, tự duyệt,
     // giữ chỗ sắt + tạo dòng mua; Sếp từ chối cả cụm thì lệnh bị xoá, giữ chỗ còn trừ tồn mãi và dòng mua mất lệnh.
     await this.assertInvoiceFullyApproved(productionInvoiceId, `Lệnh ${pi.code}`);
+    // 26/12/2026: lệnh đã làm xong mà tính lại thì giữ / mua sắt cho việc không còn, và không còn lần Kết thúc nào để nhả.
+    const running = await this.prisma.productionOrder.count({
+      where: {
+        productionInvoiceItem: { productionInvoiceId },
+        floorStage: { not: ProductionOrderFloorStage.FINISHED },
+        ...NOT_CANCELLED_ORDER,
+      },
+    });
+    if (running === 0) {
+      throw new ConflictException(
+        `${pi.code}: mọi SKU còn lại đã Kết thúc nên không tính lại phương án cắt`,
+      );
+    }
 
     // idempotencyKey đối xứng với requestForOrder() - lời gọi tự động (duyệt cả cụm) không truyền
     // gì (options.idempotencyKey undefined -> luôn tạo mới), còn nút "Tính lại" thủ công cho
@@ -888,6 +938,10 @@ export class CuttingProposalsService implements OnApplicationBootstrap {
       if (existing) {
         return this.toResponseDto(existing);
       }
+    }
+    // Người bấm: lượt thứ hai chạy song song chỉ để lại một bản nháp thừa kẹt ở "Cần xử lý" (26/12/2026).
+    if (options.enforceQueueLimit) {
+      await this.assertNotRecalculating({ productionInvoiceId }, pi.code);
     }
 
     const releaseSlot = options.enforceQueueLimit ? this.reserveSolverQueueSlot() : undefined;
@@ -922,6 +976,69 @@ export class CuttingProposalsService implements OnApplicationBootstrap {
     });
 
     return this.toResponseDto(proposal);
+  }
+
+  /** Lệnh có phương án neo cả lệnh chưa duyệt (nháp, lỗi, đang tính) - xem requestForInvoice. */
+  private async hasOpenInvoicePlan(productionInvoiceId: bigint): Promise<boolean> {
+    const open = await this.prisma.cuttingProposal.count({
+      where: {
+        productionInvoiceId,
+        status: {
+          in: [
+            CuttingProposalStatus.DRAFT,
+            CuttingProposalStatus.FAILED,
+            CuttingProposalStatus.CALCULATING,
+          ],
+        },
+      },
+    });
+    return open > 0;
+  }
+
+  /** Lệnh có phương án cắt nào chưa bị thay không, neo cả lệnh hoặc neo từng lệnh sản xuất (26/12/2026). */
+  async hasCuttingPlan(productionInvoiceId: bigint): Promise<boolean> {
+    const plans = await this.prisma.cuttingProposal.count({
+      where: {
+        status: { not: CuttingProposalStatus.SUPERSEDED },
+        OR: this.liveAnchorsOf(productionInvoiceId),
+      },
+    });
+    return plans > 0;
+  }
+
+  /** 409 khi phương án cùng neo đang tính dở (26/12/2026). Lượt treo thì bỏ qua để còn bấm "Tính lại" được. */
+  async assertNotRecalculating(
+    anchor: { productionInvoiceId: bigint } | { productionOrderId: bigint },
+    label: string,
+  ): Promise<void> {
+    const running = await this.prisma.cuttingProposal.findMany({
+      where: { ...anchor, status: CuttingProposalStatus.CALCULATING },
+      select: { id: true, requestedAt: true },
+    });
+    if (running.some((r) => !this.isCalculatingStale(r.requestedAt, r.id))) {
+      throw new ConflictException(
+        `${label}: phương án cắt đang được tính lại - đợi tính xong rồi xem kết quả ở Cắt sắt`,
+      );
+    }
+  }
+
+  /**
+   * Duyệt phương án tính trước vừa lỗi (26/12/2026): ghi lý do vào bản nháp để màn Cắt sắt xếp "Cần xử lý" ngay, không đợi hết cửa sổ
+   * duyệt (xem isOrderedButUnapproved). approve() xoá lại. Best-effort.
+   */
+  async markPreSolvedApproveFailed(id: bigint, error: unknown, actorUserId: string): Promise<void> {
+    try {
+      await this.prisma.cuttingProposal.updateMany({
+        where: { id, status: CuttingProposalStatus.DRAFT },
+        data: {
+          errorMessage:
+            error instanceof HttpException ? error.message : ORDERED_BUT_UNAPPROVED_REASON,
+        },
+      });
+      this.publishRealtime('CUTTING_PROPOSAL', id, 'UPDATED', actorUserId);
+    } catch (e) {
+      this.logger.error(`Không ghi được lỗi duyệt phương án ${id}: ${(e as Error).message}`);
+    }
   }
 
   // ─── Solve trước → tạo PI (2026-09-30) ──────────────────────────────────────────────────────
@@ -1256,6 +1373,20 @@ export class CuttingProposalsService implements OnApplicationBootstrap {
     if (proposalId != null && this.isSolveActive(proposalId)) return false;
     const timeoutSeconds = this.configService.get('solver.timeoutSeconds', { infer: true });
     return Date.now() - requestedAt.getTime() > (timeoutSeconds + 60) * 1000;
+  }
+
+  /** Điều kiện truy vấn tương đương isCalculatingStale(). */
+  private staleCalculatingWhere(): Prisma.CuttingProposalWhereInput {
+    const timeoutSeconds = this.configService.get('solver.timeoutSeconds', { infer: true });
+    const activeIds = [...this.queuedSolveIds, ...this.runningSolves.keys()].map((id) =>
+      BigInt(id),
+    );
+    return {
+      status: CuttingProposalStatus.CALCULATING,
+      requestedAt: { lt: new Date(Date.now() - (timeoutSeconds + 60) * 1000) },
+      // (30/11/2026) Trừ lượt còn chờ/chạy trong hàng đợi.
+      ...(activeIds.length > 0 ? { id: { notIn: activeIds } } : {}),
+    };
   }
 
   /**
@@ -2340,22 +2471,7 @@ export class CuttingProposalsService implements OnApplicationBootstrap {
     if (reason) {
       throw new ConflictException(`Không duyệt được - phương án cắt của lệnh này: ${reason}`);
     }
-    const buyableMaterialIds = [
-      ...new Set(
-        proposal.lines.filter((l) => l.feasible && (l.totalBars ?? 0) > 0).map((l) => l.materialId),
-      ),
-    ];
-    if (buyableMaterialIds.length > 0) {
-      const materials = await this.prisma.material.findMany({
-        where: { id: { in: buyableMaterialIds }, warehouseId: null },
-        select: { code: true },
-      });
-      if (materials.length > 0) {
-        throw new BadRequestException(
-          `Vật tư ${materials.map((m) => m.code).join(', ')} chưa được cấu hình Kho - vào Admin > Vật tư để gán Kho trước khi duyệt`,
-        );
-      }
-    }
+    await this.assertLinesHaveWarehouse(proposal.lines);
     // Tính cắt nháp câu 4 (Quản lý 07/12/2026): tồn đổi trong lúc chờ duyệt thì CHẶN duyệt. Trước đây thiếu cây lẻ chỉ lộ ra
     // trong approve() SAU khi lệnh đã APPROVED (finalizePreSolvedProposal chỉ báo Admin).
     await this.assertPreSolvedStockStillAvailable(cuttingProposalId, invoiceId);
@@ -2364,6 +2480,63 @@ export class CuttingProposalsService implements OnApplicationBootstrap {
         proposal.items.map((i) => [i.productionInvoiceItemId, i.bomRevisionId]),
       ),
     };
+  }
+
+  /** Mọi loại sắt phương án phải mua đã có Kho chưa (400) - "Tạo lại" kiểm trước khi tạo lệnh, kể cả khi phương án đã cũ (26/12/2026). */
+  async assertPlanMaterialsHaveWarehouse(cuttingProposalId: bigint): Promise<void> {
+    await this.assertLinesHaveWarehouse(
+      await this.prisma.cuttingProposalLine.findMany({ where: { cuttingProposalId } }),
+    );
+  }
+
+  private async assertLinesHaveWarehouse(
+    lines: Pick<CuttingProposalLine, 'feasible' | 'totalBars' | 'materialId'>[],
+  ): Promise<void> {
+    const buyableMaterialIds = [
+      ...new Set(
+        lines.filter((l) => l.feasible && (l.totalBars ?? 0) > 0).map((l) => l.materialId),
+      ),
+    ];
+    if (buyableMaterialIds.length === 0) return;
+    const materials = await this.prisma.material.findMany({
+      where: { id: { in: buyableMaterialIds }, warehouseId: null },
+      select: { code: true },
+    });
+    if (materials.length === 0) return;
+    throw new BadRequestException(
+      `Vật tư ${materials.map((m) => m.code).join(', ')} chưa được cấu hình Kho - vào Admin > Vật tư để gán Kho trước khi duyệt`,
+    );
+  }
+
+  /**
+   * Phương án tính trước lệch với lệnh sản xuất đã tạo (26/12/2026): SKU tạo lệnh theo định mức / số bộ khác lúc tính. Duyệt là giữ và
+   * mua sai số cây. null = khớp. So với LỆNH chứ không với định mức đang dùng: lệnh đã ghim bản nào thì xưởng làm theo bản đó.
+   */
+  private async preSolvedOrderMismatch(
+    snapshot: { productionInvoiceItemId: bigint; bomRevisionId: bigint; quantity: number }[],
+  ): Promise<string | null> {
+    const orders = await this.prisma.productionOrder.findMany({
+      where: {
+        productionInvoiceItemId: { in: snapshot.map((i) => i.productionInvoiceItemId) },
+        ...NOT_CANCELLED_ORDER,
+      },
+      select: {
+        productionInvoiceItemId: true,
+        bomRevisionId: true,
+        quantity: true,
+        mfgProduct: { select: { factoryCode: true } },
+        productionInvoiceItem: { select: { productionInvoice: { select: { code: true } } } },
+      },
+    });
+    const byItem = new Map(snapshot.map((i) => [i.productionInvoiceItemId, i]));
+    const changed = orders.filter((o) => {
+      const snap = byItem.get(o.productionInvoiceItemId);
+      return snap && (snap.bomRevisionId !== o.bomRevisionId || snap.quantity !== o.quantity);
+    });
+    if (changed.length === 0) return null;
+    const piCode = changed[0].productionInvoiceItem.productionInvoice?.code ?? 'Lệnh';
+    const skus = changed.map((o) => o.mfgProduct.factoryCode).join(', ');
+    return `${piCode}: định mức hoặc số bộ của SKU ${skus} đã đổi sau khi tính phương án cắt - vào Cắt sắt bấm Tính lại`;
   }
 
   /**
@@ -4114,6 +4287,8 @@ export class CuttingProposalsService implements OnApplicationBootstrap {
           `Phương án ${id} tính trước lệnh sản xuất - chỉ duyệt được sau khi Sếp duyệt lệnh sản xuất (${poCount}/${proposal.items.length} SKU đã có lệnh)`,
         );
       }
+      const mismatch = await this.preSolvedOrderMismatch(proposal.items);
+      if (mismatch) throw new ConflictException(mismatch);
     } else if (proposal.productionInvoiceId != null && proposal.productionOrderId == null) {
       // CS1 19/11: phương án neo cả lệnh gộp (không có dòng ghim SKU) - cũng chỉ duyệt khi mọi dòng của lệnh đã có lệnh sản xuất.
       await this.assertInvoiceFullyApproved(proposal.productionInvoiceId, `Phương án ${id}`);
@@ -4308,7 +4483,19 @@ export class CuttingProposalsService implements OnApplicationBootstrap {
             where: {
               ...siblingAnchor,
               id: { not: bigId },
-              status: { in: [CuttingProposalStatus.DRAFT, CuttingProposalStatus.APPROVED] },
+              // Cả lượt tính lỗi / treo (26/12/2026): để lại thì dòng đó nằm mãi ở "Cần xử lý" dù lệnh đã có phương án mới.
+              OR: [
+                {
+                  status: {
+                    in: [
+                      CuttingProposalStatus.DRAFT,
+                      CuttingProposalStatus.APPROVED,
+                      CuttingProposalStatus.FAILED,
+                    ],
+                  },
+                },
+                this.staleCalculatingWhere(),
+              ],
             },
             select: { id: true },
           });
@@ -4355,6 +4542,7 @@ export class CuttingProposalsService implements OnApplicationBootstrap {
             status: CuttingProposalStatus.APPROVED,
             approvedAt: new Date(),
             approvedById: actorUserId,
+            errorMessage: null, // xem markPreSolvedApproveFailed
           },
           include: LIST_INCLUDE,
         });
@@ -5492,6 +5680,7 @@ export class CuttingProposalsService implements OnApplicationBootstrap {
         this.logger.warn(`Không tự duyệt phương án cắt ${proposalId}: ${blockReason}`);
       } else {
         try {
+          await this.assertNoSkuCancelledSince(proposalId);
           await this.approve(proposalId.toString(), requestedById ?? null);
           autoApproved = true;
         } catch (error) {
@@ -5635,31 +5824,21 @@ export class CuttingProposalsService implements OnApplicationBootstrap {
         OR: this.liveAnchorsOf(productionInvoiceId),
       },
       orderBy: { requestedAt: 'desc' },
-      select: { id: true, rawResponse: true, requestedAt: true, productionInvoiceId: true },
+      select: { id: true, rawResponse: true, productionOrderId: true },
     });
     let approved = false;
     for (const draft of drafts) {
       const response = draft.rawResponse as unknown as SolverProposeResponse | null;
       if (!response?.purchase_plan) continue;
       if (await this.autoApproveBlockReason(draft.id, response)) continue;
-      // 26/12/2026: phương án neo cả lệnh còn tính số cây của SKU vừa huỷ - duyệt là giữ / mua dư.
-      if (draft.productionInvoiceId != null) {
-        const cancelledAfter = await this.prisma.productionInvoiceItem.count({
-          where: {
-            productionInvoiceId: draft.productionInvoiceId,
-            cancelledAt: { gt: draft.requestedAt },
-          },
-        });
-        if (cancelledAfter > 0) {
-          const pi = await this.prisma.productionInvoice.findUnique({
-            where: { id: draft.productionInvoiceId },
-            select: { code: true },
-          });
-          throw new ConflictException(
-            cutBeforeCancelMessage(pi?.code ?? `#${draft.productionInvoiceId}`),
-          );
-        }
-      }
+      // Lượt mới đang chạy: duyệt bản này thì lượt mới xong thành bản nháp thừa.
+      await this.assertNotRecalculating(
+        draft.productionOrderId != null
+          ? { productionOrderId: draft.productionOrderId }
+          : { productionInvoiceId },
+        await this.invoiceCodeOf(productionInvoiceId),
+      );
+      await this.assertNoSkuCancelledSince(draft.id);
       try {
         await this.approve(draft.id.toString(), actorUserId);
         approved = true;
@@ -5674,6 +5853,55 @@ export class CuttingProposalsService implements OnApplicationBootstrap {
       }
     }
     return approved;
+  }
+
+  /** 409 khi phương án neo cả lệnh còn tính số cây của SKU bị huỷ sau lúc tính (26/12/2026) - duyệt là giữ / mua dư sắt. */
+  private async assertNoSkuCancelledSince(proposalId: bigint): Promise<void> {
+    const proposal = await this.prisma.cuttingProposal.findUnique({
+      where: { id: proposalId },
+      select: { productionInvoiceId: true, requestedAt: true },
+    });
+    if (proposal?.productionInvoiceId == null) return;
+    const cancelled = await this.prisma.productionInvoiceItem.count({
+      where: {
+        productionInvoiceId: proposal.productionInvoiceId,
+        cancelledAt: { gt: proposal.requestedAt },
+      },
+    });
+    if (cancelled === 0) return;
+    throw new ConflictException(
+      cutBeforeCancelMessage(await this.invoiceCodeOf(proposal.productionInvoiceId)),
+    );
+  }
+
+  private async invoiceCodeOf(productionInvoiceId: bigint): Promise<string> {
+    const pi = await this.prisma.productionInvoice.findUnique({
+      where: { id: productionInvoiceId },
+      select: { code: true },
+    });
+    return pi?.code ?? `#${productionInvoiceId}`;
+  }
+
+  /**
+   * Lý do phương án "Tính lại" mới nhất của cả lệnh không tự duyệt được: không cắt được / vượt ngưỡng hao hụt (26/12/2026). Còn lý do này
+   * thì tính lại lần nữa cũng ra như vậy. null khi không có bản nào, hoặc có SKU huỷ sau lúc tính (tính lại sẽ khác).
+   */
+  async recalcRejectedReason(productionInvoiceId: bigint): Promise<string | null> {
+    const latest = await this.prisma.cuttingProposal.findFirst({
+      where: { productionInvoiceId, status: CuttingProposalStatus.DRAFT, items: { none: {} } },
+      orderBy: { requestedAt: 'desc' },
+      select: {
+        requestedAt: true,
+        rawResponse: true,
+        productionInvoice: { select: { items: { select: PLAN_INVOICE_ITEM_SELECT } } },
+      },
+    });
+    const response = latest?.rawResponse as unknown as SolverProposeResponse | null | undefined;
+    if (!latest || !response?.purchase_plan) return null;
+    if (this.hasCancelledAfter(latest.productionInvoice?.items ?? [], latest.requestedAt)) {
+      return null;
+    }
+    return this.solutionQualityBlockReason(response);
   }
 
   /** Neo phương án còn hiệu lực của lệnh: cả lệnh, hoặc lệnh sản xuất của SKU chưa huỷ (26/12/2026). */
@@ -5785,11 +6013,16 @@ export class CuttingProposalsService implements OnApplicationBootstrap {
     return null;
   }
 
-  /** Các nhánh còn lại của cổng tự duyệt: neo hỏng / đã có phương án duyệt / chiều dài cây xung đột. */
+  /** Các nhánh còn lại của cổng tự duyệt: neo hỏng / lệnh đã xong / đã có phương án duyệt / chiều dài cây xung đột. */
   private async anchorBlockReason(proposalId: bigint): Promise<string | null> {
     const proposal = await this.prisma.cuttingProposal.findUniqueOrThrow({
       where: { id: proposalId },
-      select: { productionOrderId: true, productionInvoiceId: true },
+      select: {
+        productionOrderId: true,
+        productionInvoiceId: true,
+        productionOrder: { select: { floorStage: true } },
+        productionInvoice: { select: { items: { select: PLAN_INVOICE_ITEM_SELECT } } },
+      },
     });
     const anchor = proposal.productionOrderId
       ? { productionOrderId: proposal.productionOrderId }
@@ -5798,6 +6031,10 @@ export class CuttingProposalsService implements OnApplicationBootstrap {
         : null;
     if (!anchor) {
       return 'phương án không neo vào lệnh sản xuất hay đợt gộp nào (dữ liệu hỏng)';
+    }
+    // 26/12/2026: Kết thúc trong lúc đang tính - duyệt là giữ / mua sắt cho việc không còn, không còn lần Kết thúc nào để nhả.
+    if (this.isAnchorDone(proposal)) {
+      return 'lệnh đã Kết thúc trong lúc tính nên không cần phương án cắt này nữa';
     }
 
     const priorApproved = await this.prisma.cuttingProposal.count({
@@ -7733,32 +7970,56 @@ export class CuttingProposalsService implements OnApplicationBootstrap {
     // tải MỌI phương án CALCULATING/DRAFT/FAILED (không giới hạn, tăng dần theo thời gian) rồi lọc trong JS. Đổi nhánh nào ở
     // computeDisplayStatus() thì phải đổi theo ở đây (test so 2 cách trên cùng bộ dữ liệu).
     const now = Date.now();
-    const timeoutSeconds = this.configService.get('solver.timeoutSeconds', { infer: true });
-    const activeIds = [...this.queuedSolveIds, ...this.runningSolves.keys()].map((id) =>
-      BigInt(id),
-    );
-    // Ngoại lệ: phương án tính trước đã gắn lệnh mà có SKU huỷ SAU lúc tính thì chỉ còn cách "Tính lại" (26/12/2026). So 2 cột khác
-    // bảng nên lọc ở đây; điều kiện hẹp nên chỉ đọc vài dòng.
+    // Ngoại lệ (26/12/2026): phương án tính trước đã gắn lệnh mà có SKU huỷ SAU lúc tính, hoặc lệnh đã có đủ lệnh sản xuất mà phương án
+    // vẫn chưa duyệt. So cột khác bảng nên lọc ở đây; chỉ đọc bản nháp của lệnh đã qua Sếp duyệt nên chỉ vài dòng.
     const preSolvedDrafts = await this.prisma.cuttingProposal.findMany({
       where: {
         status: CuttingProposalStatus.DRAFT,
         items: { some: {} },
-        productionInvoice: { items: { some: { cancelledAt: { not: null } } } },
+        productionInvoice: {
+          items: {
+            some: { OR: [{ cancelledAt: { not: null } }, { productionOrder: { isNot: null } }] },
+          },
+        },
       },
       select: {
         requestedAt: true,
-        productionInvoice: { select: { items: { select: { cancelledAt: true } } } },
+        errorMessage: true,
+        productionInvoice: {
+          select: {
+            items: { select: PLAN_INVOICE_ITEM_SELECT },
+          },
+        },
       },
     });
-    const outdated = preSolvedDrafts.filter((p) =>
-      p.productionInvoice?.items.some(
-        (i) => i.cancelledAt != null && i.cancelledAt > p.requestedAt,
-      ),
-    ).length;
+    const outdated = preSolvedDrafts.filter((p) => {
+      const items = p.productionInvoice?.items ?? [];
+      return (
+        this.hasCancelledAfter(items, p.requestedAt) ||
+        this.isOrderedButUnapproved(items, p.errorMessage)
+      );
+    }).length;
     const waiting = await this.prisma.cuttingProposal.count({
       where: {
-        // Lượt tính trước PI là việc của KHSX (thông báo riêng), không phải "việc chờ QLSX".
-        NOT: { items: { some: {} } },
+        NOT: [
+          // Lượt tính trước PI là việc của KHSX (thông báo riêng), không phải "việc chờ QLSX".
+          { items: { some: {} } },
+          // Lệnh đã xong - cùng isAnchorDone().
+          { productionOrder: { floorStage: ProductionOrderFloorStage.FINISHED } },
+          {
+            productionInvoice: {
+              items: {
+                some: {},
+                every: {
+                  OR: [
+                    { cancelledAt: { not: null } },
+                    { productionOrder: { floorStage: ProductionOrderFloorStage.FINISHED } },
+                  ],
+                },
+              },
+            },
+          },
+        ],
         OR: [
           // (30/11/2026) Lượt KHSX tự huỷ (errorMessage = SOLVE_CANCELLED_MESSAGE) là CANCELLED, không phải việc cần xử lý.
           // Prisma `not` loại cả NULL nên giữ riêng nhánh errorMessage null.
@@ -7767,12 +8028,7 @@ export class CuttingProposalsService implements OnApplicationBootstrap {
             OR: [{ errorMessage: null }, { errorMessage: { not: SOLVE_CANCELLED_MESSAGE } }],
           },
           // Nghi treo: tính quá hạn gọi solver + biên an toàn.
-          {
-            status: CuttingProposalStatus.CALCULATING,
-            requestedAt: { lt: new Date(now - (timeoutSeconds + 60) * 1000) },
-            // (30/11/2026) Trừ lượt còn chờ/chạy trong hàng đợi - cùng isCalculatingStale().
-            ...(activeIds.length > 0 ? { id: { notIn: activeIds } } : {}),
-          },
+          this.staleCalculatingWhere(),
           {
             status: CuttingProposalStatus.DRAFT,
             OR: [
@@ -7791,6 +8047,51 @@ export class CuttingProposalsService implements OnApplicationBootstrap {
       },
     });
     return waiting + outdated;
+  }
+
+  /** Mọi SKU của lệnh đã huỷ hoặc Kết thúc: không còn gì để tính lại (requestForInvoice cũng từ chối). */
+  private isInvoiceDone(items: PlanInvoiceItem[]): boolean {
+    return (
+      items.length > 0 &&
+      items.every(
+        (i) =>
+          i.cancelledAt != null ||
+          i.productionOrder?.floorStage === ProductionOrderFloorStage.FINISHED,
+      )
+    );
+  }
+
+  /** Lệnh (hoặc lệnh sản xuất) mà phương án neo vào đã xong. Đổi điều kiện thì đổi theo ở countNeedsAction(). */
+  private isAnchorDone(proposal: {
+    productionOrder?: { floorStage: ProductionOrderFloorStage } | null;
+    productionInvoice?: { items: PlanInvoiceItem[] } | null;
+  }): boolean {
+    return (
+      proposal.productionOrder?.floorStage === ProductionOrderFloorStage.FINISHED ||
+      this.isInvoiceDone(proposal.productionInvoice?.items ?? [])
+    );
+  }
+
+  /** Lệnh có SKU bị huỷ sau lúc tính phương án (26/12/2026) - số cây của phương án không còn đúng. */
+  private hasCancelledAfter(items: PlanInvoiceItem[], requestedAt: Date): boolean {
+    return (
+      items.some((i) => i.cancelledAt != null && i.cancelledAt > requestedAt) &&
+      !this.isInvoiceDone(items)
+    );
+  }
+
+  /**
+   * Mọi SKU chưa huỷ đã có lệnh sản xuất mà phương án tính trước vẫn còn nháp (26/12/2026): bước duyệt đã lỗi, không phải đang chờ Sếp.
+   * `approveError` là lý do lần duyệt lỗi gần nhất (markPreSolvedApproveFailed); chưa có thì đợi hết cửa sổ duyệt mới kết luận.
+   */
+  private isOrderedButUnapproved(items: PlanInvoiceItem[], approveError: string | null): boolean {
+    const latest = Date.now() - CuttingProposalsService.FINALIZING_WINDOW_MS;
+    const orders = items.filter((i) => i.cancelledAt == null).map((i) => i.productionOrder);
+    return (
+      orders.length > 0 &&
+      orders.every((o) => o != null && (approveError != null || o.createdAt.getTime() <= latest)) &&
+      !this.isInvoiceDone(items)
+    );
   }
 
   /**
@@ -7812,6 +8113,10 @@ export class CuttingProposalsService implements OnApplicationBootstrap {
     preSolved?: boolean;
     /** (26/12/2026) Lệnh có SKU bị huỷ sau lúc tính phương án này. */
     cancelledAfter?: boolean;
+    /** (26/12/2026) xem isOrderedButUnapproved - chỉ xét với phương án tính trước. */
+    orderedButUnapproved?: boolean;
+    /** (26/12/2026) xem isAnchorDone. */
+    anchorDone?: boolean;
   }): { displayStatus: CuttingProposalDisplayStatus; displayReason: string | null } {
     if (proposal.status === CuttingProposalStatus.CALCULATING) {
       // Chống treo vĩnh viễn: đường DUY NHẤT kẹt CALCULATING mãi mãi là tiến trình BE chết giữa
@@ -7820,6 +8125,7 @@ export class CuttingProposalsService implements OnApplicationBootstrap {
       // biên an toàn - đó CHÍNH XÁC là mốc mà không tiến trình BE nào còn có thể đang thật sự chờ
       // solver trả lời, nên không cần cron riêng: tính lại mỗi lần map response là đủ.
       if (this.isCalculatingStale(proposal.requestedAt, proposal.id)) {
+        if (proposal.anchorDone) return { displayStatus: 'SUPERSEDED', displayReason: null };
         return {
           displayStatus: 'NEEDS_ACTION',
           displayReason:
@@ -7828,7 +8134,11 @@ export class CuttingProposalsService implements OnApplicationBootstrap {
       }
       return { displayStatus: 'CALCULATING', displayReason: null };
     }
-    if (proposal.status === CuttingProposalStatus.SUPERSEDED) {
+    // Lệnh đã xong mà bản này chưa duyệt: không dùng tới nữa, "Tính lại" cũng bị từ chối nên không được bảo bấm.
+    if (
+      proposal.status === CuttingProposalStatus.SUPERSEDED ||
+      (proposal.anchorDone && proposal.status !== CuttingProposalStatus.APPROVED)
+    ) {
       return { displayStatus: 'SUPERSEDED', displayReason: null };
     }
     if (proposal.status === CuttingProposalStatus.FAILED) {
@@ -7856,6 +8166,12 @@ export class CuttingProposalsService implements OnApplicationBootstrap {
       return {
         displayStatus: 'NEEDS_ACTION',
         displayReason: 'Có SKU bị huỷ sau khi tính phương án cắt - bấm "Tính lại"',
+      };
+    }
+    if (proposal.preSolved && proposal.orderedButUnapproved) {
+      return {
+        displayStatus: 'NEEDS_ACTION',
+        displayReason: proposal.errorMessage ?? ORDERED_BUT_UNAPPROVED_REASON,
       };
     }
     if (proposal.preSolved) {
@@ -7954,13 +8270,12 @@ export class CuttingProposalsService implements OnApplicationBootstrap {
           .filter((c): c is string => !!c)
           .filter((c, i, arr) => arr.indexOf(c) === i)
           .join(', ') || null;
-    const cancelledAfter = !!pi?.items.some(
-      (it) => it.cancelledAt != null && it.cancelledAt > proposal.requestedAt,
-    );
     const { displayStatus, displayReason } = this.computeDisplayStatus({
       ...proposal,
       preSolved,
-      cancelledAfter,
+      cancelledAfter: !!pi && this.hasCancelledAfter(pi.items, proposal.requestedAt),
+      orderedButUnapproved: !!pi && this.isOrderedButUnapproved(pi.items, proposal.errorMessage),
+      anchorDone: this.isAnchorDone(proposal),
     });
     return new CuttingProposalResponseDto({
       id: proposal.id.toString(),

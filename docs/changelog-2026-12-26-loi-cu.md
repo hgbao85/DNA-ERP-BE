@@ -107,5 +107,5 @@ Còn lệch nhỏ, chấp nhận:
 - Tin "nhu cầu giảm" của sắt cây có thể tự đóng sớm khi Kho nhận quá số cần. Người mua đã bấm "Đã xử lý" thì lần tính sau tin hiện lại.
 - Lệnh khác nhả hàng sau khi lệnh này đã tính xong: số mua không tự giảm, Admin bấm "Tạo lại".
 - Lệnh đã Kết thúc từ trước mà còn giữ hàng dư: chưa có nút nhả trong app.
-- Phương án cắt tính trước bị cũ sau khi Giám đốc duyệt (đổi định mức, thiếu tồn) mà bước tạo lệnh hoặc duyệt phương án lỗi: "Tạo lại" báo phải tính lại, nhưng màn
-  Cắt sắt không hiện nút "Tính lại" cho dòng đó. Có từ trước, cần sửa riêng. Trong lúc kẹt, lệnh vẫn giữ hàng của SKU đã Kết thúc.
+- Phương án cắt tính trước bị cũ sau khi Giám đốc duyệt (đổi định mức, thiếu tồn) mà bước tạo lệnh hoặc duyệt phương án lỗi: đã sửa cùng ngày, xem
+  `changelog-2026-12-26-phuong-an-cu-tao-lai.md`.

@@ -1,4 +1,4 @@
-import { ConflictException } from '@nestjs/common';
+import { BadRequestException, ConflictException } from '@nestjs/common';
 import { ClsService } from 'nestjs-cls';
 import { PrismaServiceType } from '../../prisma/prisma.service';
 import { AppClsStore } from '../../common/interfaces/cls-store.interface';
@@ -44,8 +44,15 @@ describe('ProductionInvoicesService.retryProductionOrder - mua ngoài sắt', ()
     assertReadyForApproval: jest.Mock;
     approve: jest.Mock;
     approveStuckAutoDraft: jest.Mock;
+    preSolvedStockShortReasonFor: jest.Mock;
+    assertPlanMaterialsHaveWarehouse: jest.Mock;
+    assertNotRecalculating: jest.Mock;
+    markPreSolvedApproveFailed: jest.Mock;
+    recalcRejectedReason: jest.Mock;
+    hasCuttingPlan: jest.Mock;
     hasStuckDraft: jest.Mock;
     requestForOrder: jest.Mock;
+    requestForInvoice: jest.Mock;
   };
   let pieceSvc: { computeAndUpsertProposals: jest.Mock };
   let consumableSvc: { computeAndUpsertProposals: jest.Mock };
@@ -54,6 +61,7 @@ describe('ProductionInvoicesService.retryProductionOrder - mua ngoài sắt', ()
     recomputeSharedPoolForCancelledInvoice: jest.Mock;
   };
   let notificationsService: { emit: jest.Mock; resolve: jest.Mock; resolveByDedupeKey: jest.Mock };
+  let realtimeStub: { publishEntityChanged: jest.Mock; publishNotificationCreated: jest.Mock };
 
   const mfgProduct = { id: 2n, factoryCode: 'SKU-01', name: 'Ghe A' };
   const pi = (status = 'PLANNING') => ({
@@ -155,8 +163,15 @@ describe('ProductionInvoicesService.retryProductionOrder - mua ngoài sắt', ()
         .mockResolvedValue({ revisionByItemId: new Map<bigint, bigint>() }),
       approve: jest.fn().mockResolvedValue({ id: '1000' }),
       approveStuckAutoDraft: jest.fn().mockResolvedValue(false),
+      preSolvedStockShortReasonFor: jest.fn().mockResolvedValue(null),
+      assertPlanMaterialsHaveWarehouse: jest.fn().mockResolvedValue(undefined),
+      assertNotRecalculating: jest.fn().mockResolvedValue(undefined),
+      markPreSolvedApproveFailed: jest.fn().mockResolvedValue(undefined),
+      recalcRejectedReason: jest.fn().mockResolvedValue(null),
+      hasCuttingPlan: jest.fn().mockResolvedValue(true),
       hasStuckDraft: jest.fn().mockResolvedValue(false),
       requestForOrder: jest.fn().mockResolvedValue({ id: '1' }),
+      requestForInvoice: jest.fn().mockResolvedValue({ id: '2' }),
     };
     pieceSvc = { computeAndUpsertProposals: jest.fn().mockResolvedValue([]) };
     consumableSvc = { computeAndUpsertProposals: jest.fn().mockResolvedValue([]) };
@@ -170,7 +185,7 @@ describe('ProductionInvoicesService.retryProductionOrder - mua ngoài sắt', ()
       resolveByDedupeKey: jest.fn().mockResolvedValue(undefined),
     };
     const cls = { isActive: jest.fn().mockReturnValue(false), get: jest.fn(), getId: jest.fn() };
-    const realtimeStub = { publishEntityChanged: jest.fn(), publishNotificationCreated: jest.fn() };
+    realtimeStub = { publishEntityChanged: jest.fn(), publishNotificationCreated: jest.fn() };
     service = new ProductionInvoicesService(
       prisma as unknown as PrismaServiceType,
       productionOrdersService as unknown as ProductionOrdersService,
@@ -329,6 +344,212 @@ describe('ProductionInvoicesService.retryProductionOrder - mua ngoài sắt', ()
       expect(productionOrdersService.createFromApproval).toHaveBeenCalled();
       expect(cuttingProposalsService.approve).not.toHaveBeenCalled();
       expect(err.message).toContain('vào Cắt sắt bấm Tính lại');
+    });
+
+    describe('phương án tính trước đã cũ (26/12/2026)', () => {
+      const requestedAt = new Date('2026-12-20T00:00:00Z');
+      const draft = { id: 1000n, status: 'DRAFT', requestedAt };
+      // Câu của approve() khi lệnh sản xuất vừa tạo không theo bản định mức đã tính.
+      const mismatch = new ConflictException(
+        'PI-7: định mức hoặc số bộ của SKU SKU-01 đã đổi - vào Cắt sắt bấm Tính lại',
+      );
+      /** Lệnh có SKU 20 (gửi lên) và các SKU khác đã duyệt. */
+      const setupOrders = (opts: {
+        hasOrder: boolean;
+        others?: string[];
+        merged?: boolean;
+        noPlan?: boolean;
+      }) => {
+        setup({ preSolved: opts.noPlan ? null : draft });
+        if (opts.noPlan) cuttingProposalsService.hasCuttingPlan.mockResolvedValue(false);
+        if (!opts.hasOrder) prisma.productionOrder.findUnique.mockResolvedValue(null);
+        prisma.productionInvoice.findUnique.mockResolvedValue({
+          ...pi(),
+          isMerged: opts.merged ?? false,
+          items: [
+            item(),
+            ...(opts.others ?? []).map((code, i) => ({
+              ...item(),
+              id: BigInt(21 + i),
+              mfgProduct: { ...mfgProduct, factoryCode: code },
+            })),
+          ],
+        });
+      };
+
+      it('chưa có lệnh, định mức đã đổi: tạo lệnh theo định mức đang dùng, 409 chỉ sang Tính lại và đánh dấu bản nháp', async () => {
+        setupOrders({ hasOrder: false });
+        cuttingProposalsService.approve.mockRejectedValue(mismatch);
+
+        const err = (await retry()) as Error;
+
+        expect(productionOrdersService.assertActiveBomRevisionExists).toHaveBeenCalledWith(2n);
+        expect(productionOrdersService.createFromApproval).toHaveBeenCalledWith(
+          20n,
+          2n,
+          10,
+          undefined,
+        );
+        expect(cuttingProposalsService.requestForOrder).not.toHaveBeenCalled();
+        expect(err).toBeInstanceOf(ConflictException);
+        expect(err.message).toBe(
+          `Đã tạo lệnh sản xuất cho SKU SKU-01. Đã tính lại dòng mua ngoài sắt. ${mismatch.message}`,
+        );
+        expect(cuttingProposalsService.markPreSolvedApproveFailed).toHaveBeenCalledWith(
+          1000n,
+          mismatch,
+          'admin-1',
+        );
+        expect(closedTypes()).toContain('PI_PRODUCTION_ORDER_FAILED');
+        expect(realtimeStub.publishEntityChanged).toHaveBeenCalledWith(
+          expect.objectContaining({ entity: 'PRODUCTION_INVOICE', entityId: 7n }),
+        );
+      });
+
+      it('còn SKU khác chưa có lệnh: 409 bảo tạo lệnh cho SKU đó trước', async () => {
+        setupOrders({ hasOrder: false, others: ['SKU-02'] });
+
+        const err = (await retry()) as Error;
+
+        expect(err.message).toContain('Đã tạo lệnh sản xuất cho SKU SKU-01');
+        expect(err.message).toContain('SKU SKU-02 đã duyệt nhưng chưa có lệnh sản xuất');
+        expect(err.message).not.toContain('Cắt sắt');
+        expect(cuttingProposalsService.approve).not.toHaveBeenCalled();
+        // Chưa phải phương án hỏng: bản nháp không bị đánh dấu lỗi.
+        expect(cuttingProposalsService.markPreSolvedApproveFailed).not.toHaveBeenCalled();
+      });
+
+      it('đang tính lại dở: 409 bảo đợi, không duyệt chen bản cũ, không đánh dấu lỗi', async () => {
+        setupOrders({ hasOrder: true });
+        cuttingProposalsService.assertNotRecalculating.mockRejectedValue(
+          new ConflictException('PI-7: phương án cắt đang được tính lại'),
+        );
+
+        const err = (await retry()) as Error;
+
+        expect(err.message).toContain('đang được tính lại');
+        expect(cuttingProposalsService.approve).not.toHaveBeenCalled();
+        expect(cuttingProposalsService.markPreSolvedApproveFailed).not.toHaveBeenCalled();
+      });
+
+      it('đã tính lại mà phương án mới vượt ngưỡng: nói cần quản lý quyết, không bảo Tính lại nữa', async () => {
+        setupOrders({ hasOrder: true });
+        cuttingProposalsService.approve.mockRejectedValue(mismatch);
+        cuttingProposalsService.recalcRejectedReason.mockResolvedValue(
+          'vật tư V30 cắt được nhưng vượt ngưỡng hao hụt cho phép',
+        );
+
+        const err = (await retry()) as Error;
+
+        expect(err).toBeInstanceOf(ConflictException);
+        expect(err.message).toContain('vật tư V30 cắt được nhưng vượt ngưỡng hao hụt cho phép');
+        expect(err.message).toContain('cần quản lý quyết định');
+        expect(err.message).not.toContain('bấm Tính lại');
+      });
+
+      it('duyệt lỗi kỹ thuật: giữ câu bảo thử lại, không nói tới phương án tính lại', async () => {
+        setupOrders({ hasOrder: true });
+        cuttingProposalsService.approve.mockRejectedValue(new Error('Transaction already closed'));
+        cuttingProposalsService.recalcRejectedReason.mockResolvedValue('vượt ngưỡng');
+
+        const err = (await retry()) as Error;
+
+        expect(err.message).toContain('đợi một lát rồi bấm "Tạo lại" lần nữa');
+        expect(err.message).not.toContain('quản lý');
+      });
+
+      it('vừa tạo lệnh, dòng mua ngoài sắt lỗi: vẫn 200 và để lại tin cho Admin', async () => {
+        setupOrders({ hasOrder: false });
+        consumableSvc.computeAndUpsertProposals.mockRejectedValue(new Error('boom'));
+
+        expect(await retry()).not.toBeInstanceOf(Error);
+        expect(cuttingProposalsService.approve).toHaveBeenCalledWith('1000', 'admin-1');
+        expect(notificationsService.emit).toHaveBeenCalledWith(
+          'NON_STEEL_PURCHASE_FAILED',
+          expect.anything(),
+        );
+      });
+
+      it.each([
+        ['vừa tạo lệnh cho SKU cuối', false],
+        ['đã đủ lệnh sản xuất', true],
+      ])(
+        'lệnh gộp không còn phương án nào, %s: tính MỘT phương án cho cả lệnh',
+        async (_label, hasOrder) => {
+          setupOrders({ hasOrder, merged: true, noPlan: true });
+
+          expect(await retry()).not.toBeInstanceOf(Error);
+
+          expect(cuttingProposalsService.requestForInvoice).toHaveBeenCalledWith(
+            7n,
+            expect.objectContaining({ requestedById: 'admin-1' }),
+          );
+          expect(cuttingProposalsService.requestForOrder).not.toHaveBeenCalled();
+        },
+      );
+
+      it('lệnh gộp không còn phương án nào mà còn thiếu lệnh: nêu SKU thiếu, chưa tính', async () => {
+        setupOrders({ hasOrder: false, merged: true, noPlan: true, others: ['SKU-02'] });
+
+        const err = (await retry()) as Error;
+
+        expect(err.message).toContain('SKU SKU-02 đã duyệt nhưng chưa có lệnh sản xuất');
+        expect(cuttingProposalsService.requestForInvoice).not.toHaveBeenCalled();
+      });
+
+      it('lệnh gộp còn phương án (kể cả đang tính / lỗi): không tính thêm', async () => {
+        setupOrders({ hasOrder: true, merged: true, noPlan: true });
+        cuttingProposalsService.hasCuttingPlan.mockResolvedValue(true);
+
+        expect(await retry()).not.toBeInstanceOf(Error);
+        expect(cuttingProposalsService.requestForInvoice).not.toHaveBeenCalled();
+      });
+
+      it('vật tư chưa có Kho (400): không tạo lệnh', async () => {
+        setupOrders({ hasOrder: false });
+        cuttingProposalsService.assertPlanMaterialsHaveWarehouse.mockRejectedValue(
+          new BadRequestException('Vật tư chưa được cấu hình Kho'),
+        );
+
+        const err = (await retry()) as { getStatus?: () => number; message: string };
+
+        expect(err.getStatus?.()).toBe(400);
+        expect(err.message).toContain('chưa được cấu hình Kho');
+        expect(productionOrdersService.createFromApproval).not.toHaveBeenCalled();
+      });
+
+      it('đã có lệnh, tồn bị lệnh khác lấy: không duyệt, 409 chỉ sang Tính lại', async () => {
+        setupOrders({ hasOrder: true });
+        cuttingProposalsService.preSolvedStockShortReasonFor.mockResolvedValue(
+          'cây lẻ còn 2, cần 5',
+        );
+
+        const err = (await retry()) as Error;
+
+        expect(cuttingProposalsService.approve).not.toHaveBeenCalled();
+        expect(err.message).toContain('(cây lẻ còn 2, cần 5) - vào Cắt sắt bấm Tính lại');
+      });
+
+      it('đã có lệnh nhưng SKU khác chưa có: nêu SKU đó, không duyệt', async () => {
+        setupOrders({ hasOrder: true, others: ['SKU-02'] });
+
+        const err = (await retry()) as Error;
+
+        expect(cuttingProposalsService.approve).not.toHaveBeenCalled();
+        expect(err.message).toContain('SKU SKU-02 đã duyệt nhưng chưa có lệnh sản xuất');
+      });
+
+      it('bản "Tính lại" còn nháp được duyệt trước: bản tính trước đã bị thay nên không duyệt nữa', async () => {
+        setupOrders({ hasOrder: true });
+        cuttingProposalsService.approveStuckAutoDraft.mockResolvedValue(true);
+        cuttingProposalsService.findPreSolvedForInvoice
+          .mockReset()
+          .mockResolvedValueOnce(draft)
+          .mockResolvedValue(null);
+
+        expect(await retry()).not.toBeInstanceOf(Error);
+        expect(cuttingProposalsService.approve).not.toHaveBeenCalled();
+      });
     });
 
     it('không còn phương án kẹt thì bấm "Tạo lại" đóng tin duyệt lỗi; còn kẹt thì giữ', async () => {
