@@ -86,7 +86,7 @@ export interface MaterialsDueRow {
   priorityNote?: string | null;
   /** Vật tư tính theo đơn vị đếm (làm tròn lên khi hiện tổng); sắt cây luôn false. Số lưu `remainingQty` không đổi. */
   roundUp: boolean;
-  /** Tổng `remainingQty` các dòng mở cùng khoá materialId|spec|stockLengthMm|supplierOrderId (dòng chưa vào đơn: supplierOrderId rỗng). */
+  /** Tổng `remainingQty` các dòng mở cùng khoá materialId|spec|stockLengthMm|supplierOrderId (dòng chưa vào đơn: supplierOrderId rỗng) theo kho nhận. */
   materialRemainingTotal: number;
 }
 

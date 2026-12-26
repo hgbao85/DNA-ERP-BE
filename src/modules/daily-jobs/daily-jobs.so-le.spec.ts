@@ -187,4 +187,25 @@ describe('DailyJobsService - tin sáng số lẻ hàng đếm (P2)', () => {
       expect(params.lines.match(/cả vật tư còn thiếu 1 Cuộn/g)).toHaveLength(1);
     });
   });
+
+  describe('D13: vật tư về từ 2 kho', () => {
+    const kho = (lenh: string, code: string, name: string) =>
+      dueRow(lenh, {
+        warehouseCode: code,
+        warehouseName: name,
+        remainingQty: 0.5,
+        materialRemainingTotal: 0.5,
+      });
+
+    it('mỗi kho 1 phần tổng, câu kèm tên kho', () => {
+      const lines = linesOfBuyer([kho('MY-1', 'k1', 'Kho 1'), kho('MY-2', 'k2', 'Kho 2')]);
+      expect(lines).toContain('cả vật tư còn thiếu 1 Cuộn tại Kho 1');
+      expect(lines).toContain('cả vật tư còn thiếu 1 Cuộn tại Kho 2');
+    });
+
+    it('chỉ 1 kho: câu như cũ, không kèm tên kho', () => {
+      const lines = linesOfBuyer([kho('MY-1', 'k1', 'Kho 1')]);
+      expect(lines).toContain('(cả vật tư còn thiếu 1 Cuộn)');
+    });
+  });
 });

@@ -8,6 +8,7 @@ import {
   NotFoundException,
   Optional,
 } from '@nestjs/common';
+import { warehouseNameOf } from '../../common/utils/warehouse-label.util';
 import {
   IssueSlipLineKind,
   IssueSlipStatus,
@@ -455,7 +456,7 @@ export class IssueSlipsService {
           key: `steel-slip:${p.productionInvoiceId}:${p.materialId}`,
           materialId: p.materialId,
           basis: 'theo giữ chỗ của lệnh',
-          // Sang review 19/12 (L3): lệnh chưa có giữ chỗ nào thì nói rõ vì sao, không chỉ 'còn xuất 0 - tối đa 0'.
+          // Rà soát 19/12 (L3): lệnh chưa có giữ chỗ nào thì nói rõ vì sao, không chỉ 'còn xuất 0 - tối đa 0'.
           emptyHint:
             'Lệnh chưa có sắt loại này giữ chỗ (chưa mua về, hoặc đang giữ ở kho xưởng khác) - hàng về rồi mới lập phiếu.',
           draftWhere: base,
@@ -475,7 +476,7 @@ export class IssueSlipsService {
           emptyHint: `Kho chưa có cây ${p.barLengthMm}mm giữ cho lệnh này (chưa mua về, đang giữ ở kho xưởng khác, hoặc phần giữ chỗ chung đã dành cho phiếu chờ ký chiều dài khác) - hàng về hoặc xác nhận / huỷ phiếu chờ ký kia rồi mới lập phiếu.`,
           draftWhere: { ...base, barLengthMm: p.barLengthMm },
           remaining: async (tx, onThisSlip) => {
-            // Sang review 19/12 (L1): cây chờ ký của chiều dài khác ở cùng kho (phiếu khác + dòng trên của phiếu này).
+            // Rà soát 19/12 (L1): cây chờ ký của chiều dài khác ở cùng kho (phiếu khác + dòng trên của phiếu này).
             const others = await tx.issueSlipLine.groupBy({
               by: ['barLengthMm'],
               where: {
@@ -1571,13 +1572,13 @@ export class IssueSlipsService {
       if (!Number.isInteger(line.qty)) {
         throw new BadRequestException('Số cây sắt phải là số nguyên');
       }
-      this.assertSteelScope(scope);
+      await this.assertSteelScope(scope);
       const prepared = await this.steelIssues.prepareIssue(line.productionInvoiceId, {
         materialId: line.materialId,
         barLengthMm: line.barLengthMm,
         barCount: line.qty,
       });
-      this.steelIssues.assertWarehouseScope(prepared, scope);
+      await this.steelIssues.assertWarehouseScope(prepared, scope);
       return {
         dto: line,
         materialId,
@@ -1709,13 +1710,13 @@ export class IssueSlipsService {
       return { lineId: line.id, kind: 'WEAVING_MATERIAL', prepared };
     }
     if (line.kind === IssueSlipLineKind.STEEL) {
-      this.assertSteelScope(scope);
+      await this.assertSteelScope(scope);
       const prepared = await this.steelIssues.prepareIssue(line.productionInvoiceId!.toString(), {
         materialId: materialId.toString(),
         barLengthMm: line.barLengthMm!,
         barCount: qty,
       });
-      this.steelIssues.assertWarehouseScope(prepared, scope);
+      await this.steelIssues.assertWarehouseScope(prepared, scope);
       return { lineId: line.id, kind: 'STEEL', prepared };
     }
     if (line.kind === IssueSlipLineKind.CONSUMABLE) {
@@ -1843,14 +1844,18 @@ export class IssueSlipsService {
         scope,
       ));
     if (scope && real.code !== scope) {
-      throw new ForbiddenException(`Bạn không phụ trách kho ${real.code} của vật tư ${m.code}`);
+      throw new ForbiddenException(
+        `Bạn không phụ trách kho '${await warehouseNameOf(this.prisma, real.code)}' của vật tư ${m.code}`,
+      );
     }
     return { warehouseId: real.id };
   }
 
-  private assertSteelScope(scope: string | null): void {
+  private async assertSteelScope(scope: string | null): Promise<void> {
     if (scope && !isFamilyScope(scope, STEEL_FAMILY)) {
-      throw new ForbiddenException(`Bạn phụ trách kho '${scope}', không xuất sắt được`);
+      throw new ForbiddenException(
+        `Bạn phụ trách kho '${await warehouseNameOf(this.prisma, scope)}', không xuất sắt được`,
+      );
     }
   }
 

@@ -55,6 +55,9 @@ import { UpdateQcReviewPhotoDto } from './dto/update-qc-review-photo.dto';
 /** 409 khi 2 KCS cùng chấm 1 đợt (P1, 18/11/2026): người thua nhận câu lời thường, không ghi gì. */
 const QC_DUPLICATE_MESSAGE = 'Đợt này vừa được KCS khác chấm xong - tải lại trang.';
 
+/** Đợt không còn chờ KCS (26/12/2026): câu lời thường, không in mã trạng thái hay id nội bộ. */
+const QC_NOT_WAITING_MESSAGE = 'Đợt này không còn chờ KCS - tải lại trang.';
+
 /** Hạn của transaction chấm (P1): chấm lô mảnh có thể trừ tồn đoạn theo nhiều ô nên cho 20 giây. */
 const QC_TX_TIMEOUT_MS = 20_000;
 
@@ -615,7 +618,7 @@ export class QcReviewsService {
     const issue = await this.steelIssuesService.findOneRowOrThrow(steelIssueId);
     if (issue.status !== SteelIssueStatus.AWAITING_QC) {
       throw new ConflictException(
-        `Phiếu xuất sắt ${steelIssueId} đang ở trạng thái ${issue.status} - chỉ AWAITING_QC mới duyệt KCS được`,
+        issue.status === SteelIssueStatus.QC_PASSED ? QC_DUPLICATE_MESSAGE : QC_NOT_WAITING_MESSAGE,
       );
     }
     await assertPiHasActiveFloor(this.prisma, issue.productionInvoiceId, 'duyệt KCS');
@@ -758,9 +761,7 @@ export class QcReviewsService {
       throw new ConflictException(QC_DUPLICATE_MESSAGE);
     }
     if (bundle.status !== CutBundleStatus.AWAITING_QC) {
-      throw new ConflictException(
-        `Đợt cắt ${cutBundleId} đang ở trạng thái ${bundle.status} - chỉ đợt chờ KCS mới duyệt được`,
-      );
+      throw new ConflictException(QC_NOT_WAITING_MESSAGE);
     }
     // Câu 4 (24/11/2026): đợt của SKU đã huỷ KCS vẫn chấm nốt - bỏ cổng xưởng.
     if (!(await isOrderCancelledById(this.prisma, bundle.productionOrderId))) {
@@ -996,9 +997,7 @@ export class QcReviewsService {
       throw new ConflictException(QC_DUPLICATE_MESSAGE);
     }
     if (bundle.status !== StepBundleStatus.AWAITING_QC) {
-      throw new ConflictException(
-        `Đợt gửi KCS ${stepBundleId} đang ở trạng thái ${String(bundle.status)} - chỉ đợt chờ KCS mới duyệt được`,
-      );
+      throw new ConflictException(QC_NOT_WAITING_MESSAGE);
     }
     // Câu 4 (24/11/2026): đợt của SKU đã huỷ KCS vẫn chấm nốt - bỏ cổng xưởng.
     if (!(await isOrderCancelledById(this.prisma, bundle.productionOrderId))) {
@@ -1173,9 +1172,7 @@ export class QcReviewsService {
       throw new ConflictException(QC_DUPLICATE_MESSAGE);
     }
     if (batch.status !== ProductionBatchStatus.AWAITING_QC) {
-      throw new ConflictException(
-        `Đợt sản xuất ${productionBatchId} đang ở trạng thái ${batch.status} - chỉ AWAITING_QC mới duyệt KCS được`,
-      );
+      throw new ConflictException(QC_NOT_WAITING_MESSAGE);
     }
     // Câu 4 (24/11/2026): lô của SKU đã huỷ KCS vẫn chấm nốt - bỏ cổng xưởng.
     if (!(await isOrderCancelledById(this.prisma, batch.productionOrderId))) {
@@ -1356,9 +1353,7 @@ export class QcReviewsService {
       throw new ConflictException(QC_DUPLICATE_MESSAGE);
     }
     if (bundle.status !== PieceStepBundleStatus.AWAITING_QC) {
-      throw new ConflictException(
-        `Đợt gửi KCS ${pieceStepBundleId} đang ở trạng thái ${String(bundle.status)} - chỉ AWAITING_QC mới duyệt được`,
-      );
+      throw new ConflictException(QC_NOT_WAITING_MESSAGE);
     }
     // Câu 4 (24/11/2026): đợt của SKU đã huỷ KCS vẫn chấm nốt - bỏ cổng xưởng.
     if (!(await isOrderCancelledById(this.prisma, bundle.productionOrderId))) {
@@ -1462,9 +1457,7 @@ export class QcReviewsService {
       throw new ConflictException(QC_DUPLICATE_MESSAGE);
     }
     if (bundle.status !== PieceStepBundleStatus.AWAITING_QC) {
-      throw new ConflictException(
-        `Đợt gửi KCS ${materialYieldStepBundleId} đang ở trạng thái ${String(bundle.status)} - chỉ AWAITING_QC mới duyệt được`,
-      );
+      throw new ConflictException(QC_NOT_WAITING_MESSAGE);
     }
     // Lỗi C (07/12/2026): đợt tồn chung của xưởng (productionInvoiceId null) không thuộc lệnh nào nên không có cổng lệnh dừng.
     if (bundle.productionInvoiceId != null) {

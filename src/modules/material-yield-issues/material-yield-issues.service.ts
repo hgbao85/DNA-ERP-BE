@@ -8,6 +8,7 @@ import {
   NotFoundException,
   Optional,
 } from '@nestjs/common';
+import { warehouseNameOf } from '../../common/utils/warehouse-label.util';
 import { ClsService } from 'nestjs-cls';
 import { auditEvent } from '../../common/utils/audit-event.util';
 import { AppClsStore } from '../../common/interfaces/cls-store.interface';
@@ -252,7 +253,7 @@ export class MaterialYieldIssuesService {
       material.warehouse,
       orderPi.productionInvoiceId,
     );
-    this.assertWarehouseScope(warehouseScope, realWarehouse.code);
+    await this.assertWarehouseScope(warehouseScope, realWarehouse.code);
     return {
       order,
       materialBigId,
@@ -328,7 +329,7 @@ export class MaterialYieldIssuesService {
         throw new BadRequestException(
           `Số lượng xuất (${fmtVnQty(dto.issuedQty)}) vượt quá số lượng còn có thể xuất cho vật tư ${material.name} ` +
             `(định mức ${fmtVnQty(requiredQty)}, đã xuất ${fmtVnQty(issuedSoFar)}, còn ${fmtVnQty(cap)}` +
-            (countable && cap !== remaining
+            (countable && cap !== remaining && cap > 0
               ? ` (phần còn lại theo định mức ${fmtVnQty(remaining)}, được xuất làm tròn lên)`
               : '') +
             ')',
@@ -748,10 +749,13 @@ export class MaterialYieldIssuesService {
   /** null = tổng kho (BOSS/ADMIN) - không có gì để chặn, cùng idiom SteelIssuesService/
    *  MaterialIssuesService.assertWarehouseScope(). Khác 2 nơi đó: kho không phải hằng số cố định
    *  mà lấy TỪ material.warehouse.code (mỗi material tự có kho riêng). */
-  private assertWarehouseScope(warehouseScope: string | null, materialWarehouseCode: string): void {
+  private async assertWarehouseScope(
+    warehouseScope: string | null,
+    materialWarehouseCode: string,
+  ): Promise<void> {
     if (warehouseScope && warehouseScope !== materialWarehouseCode) {
       throw new ForbiddenException(
-        `Bạn bị giới hạn ở kho '${warehouseScope}', không được xuất vật tư từ kho '${materialWarehouseCode}'`,
+        `Bạn bị giới hạn ở kho '${await warehouseNameOf(this.prisma, warehouseScope)}', không được xuất vật tư từ kho '${await warehouseNameOf(this.prisma, materialWarehouseCode)}'`,
       );
     }
   }

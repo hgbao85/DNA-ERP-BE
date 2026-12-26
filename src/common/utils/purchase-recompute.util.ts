@@ -115,7 +115,8 @@ export function planSignedLowering(
 ): SignedLowering[] {
   // Dòng tồn chung đã ký không hạ khi huỷ SKU (hàng dùng chung, thừa vào tồn chung - L11; không áp L17).
   const ownSigned = signed.filter((i) => !i.sharedPool);
-  let excess = ownSigned.reduce((s, i) => s + i.buyQty, 0) - neededQty;
+  // Dòng nhận vượt số cần thì phần vượt cũng đang giữ cho lệnh (26/12/2026) - tính theo số lớn hơn, nếu không các dòng khác bị hạ thiếu.
+  let excess = ownSigned.reduce((s, i) => s + Math.max(i.buyQty, i.receivedQty), 0) - neededQty;
   if (excess <= EPS) return [];
   const out: SignedLowering[] = [];
   for (const it of sortItemsById(ownSigned).reverse()) {
@@ -136,15 +137,19 @@ export function planSignedLowering(
  * Hàng đang về được tính là đủ cho lệnh (kể cả phần đặt dư, phần của SKU đã huỷ) thì số cần của dòng đã ký phải ghi cả phần đó
  * (25/12/2026): nhận hàng chỉ giữ cho lệnh tới buyQty, phần vượt vào tồn chung cho lệnh khác lấy - lệnh này thiếu mà không còn dòng
  * mua nào. Nâng dòng ký trước, không quá số đã đặt nên số mua không đổi. Lệch dưới 0,001 là phần lố, bỏ qua.
+ * `canRaise`: chỉ nâng các dòng này (sắt cùng cỡ cây), nhưng phần còn thiếu vẫn tính trên MỌI dòng đã ký - nếu không, tổng số cần
+ * vượt nhu cầu và lượt sau báo "nhu cầu giảm" oan.
  */
 export function planSignedRaising(
   signed: readonly PurchaseRecomputeItem[],
   covered: number,
+  canRaise: (item: PurchaseRecomputeItem) => boolean = () => true,
 ): SignedLowering[] {
   let short = covered - signed.reduce((s, i) => s + Math.max(0, i.buyQty - i.receivedQty), 0);
   const out: SignedLowering[] = [];
   for (const it of sortItemsById(signed)) {
     if (short < 0.001) break;
+    if (!canRaise(it)) continue;
     const kept = Math.max(it.buyQty, it.receivedQty);
     const add = Math.min(short, effectiveOrderQty(it.buyQty, it.orderQty) - kept);
     if (add <= EPS) continue;
@@ -239,8 +244,9 @@ const maybePrinted = (i: PurchaseRecomputeItem): boolean =>
  *
  * `reopening` ("Thay phiếu", 25/12/2026): dòng đã ký sắp về chờ duyệt, chia như dòng đã nằm trong đơn nhưng giữ số đã ký và không nhận
  * quá số đó - phần cần thêm thành dòng mới (`rest`), đơn đang sửa không tự tăng số mua.
+ * Sắt cây (CuttingProposalsService.approve()) dùng chung từ 26/12/2026.
  */
-function splitUnsigned(
+export function splitUnsigned(
   unsigned: readonly PurchaseRecomputeItem[],
   total: number,
   wholeUnits: boolean,
@@ -285,8 +291,11 @@ function splitUnsigned(
     };
   };
   const changed = (i: PurchaseRecomputeItem): boolean => Math.abs(need.get(i)! - i.buyQty) > EPS;
+  // Dòng NEW cần 0 mà còn số mua thì đóng ngay (26/12/2026), không đợi lượt sau - chạy lần 2 phải ra y nguyên.
+  const closes = (i: PurchaseRecomputeItem): boolean =>
+    i.status === PurchaseProposalStatus.NEW && i.orderQty != null && need.get(i) === 0;
   const otherUpdates = [...printed, ...loose]
-    .filter((i) => i !== target && !reopening.includes(i) && changed(i))
+    .filter((i) => i !== target && !reopening.includes(i) && (changed(i) || closes(i)))
     .map(write);
   const signedLower = reopening.map((i) => ({
     itemId: i.id,
@@ -512,6 +521,8 @@ export async function applyOtherUnsignedWrites(
     supplierOrderId?: bigint | null;
     reorderOfItemId?: bigint | null;
   }[],
+  /** Cột ghi kèm cùng lượt cho dòng còn phải mua (sắt cây: cỡ cây, kho nhận). */
+  extraData?: (write: UnsignedLineWrite) => object,
 ): Promise<(bigint | null | undefined)[]> {
   const detached: (bigint | null | undefined)[] = [];
   for (const w of writes) {
@@ -521,6 +532,7 @@ export async function applyOtherUnsignedWrites(
       where: { id: w.itemId },
       data: {
         buyQty: w.buyQty,
+        ...extraData?.(w),
         ...(line?.reorderOfItemId != null ? { requiredQty: w.buyQty } : {}),
         ...(w.clearOrderQty ? { orderQty: null } : {}),
         ...(w.toPurchased

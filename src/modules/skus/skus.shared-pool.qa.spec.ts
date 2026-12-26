@@ -141,6 +141,7 @@ describe('SkusService - tồn chung (QA lỗi C, AC2)', () => {
       user: { findMany: jest.fn().mockResolvedValue([]) },
       $transaction: jest.fn((cb: (tx: unknown) => unknown) => Promise.resolve(cb(prisma))),
       $executeRawUnsafe: jest.fn(),
+      $queryRaw: jest.fn().mockResolvedValue([{ status: 'IN_PROGRESS' }]),
     };
     const cls = { isActive: jest.fn().mockReturnValue(false), get: jest.fn(), getId: jest.fn() };
     service = new SkusService(

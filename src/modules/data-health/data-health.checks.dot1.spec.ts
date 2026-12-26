@@ -167,6 +167,16 @@ describe('DATA_HEALTH_CHECKS - đợt 1 (21/12)', () => {
       expect(hint).not.toContain('QLSX bấm Tính lại');
     });
 
+    // Vòng 2 (26/12/2026): gợi ý phải khớp nút thật trên màn Lệnh sản xuất.
+    it('gợi ý khớp nút thật: tạo lại đúng SKU lỗi, đóng nốt lệnh đã huỷ, lệnh đã Kết thúc báo kỹ thuật', () => {
+      expect(byCode('JOB_FAILURE_UNRESOLVED').hint).not.toContain('chưa có nút tạo lại');
+      expect(byCode('JOB_FAILURE_UNRESOLVED').hint).toContain('chưa có lệnh sản xuất');
+      for (const part of ['"Đóng nốt dòng mua"', 'đã Kết thúc', 'báo kỹ thuật']) {
+        expect(byCode('FINISHED_PI_HOLDING').hint).toContain(part);
+      }
+      expect(byCode('PURCHASE_LINE_MATERIAL_UNUSED').hint).toContain('không có SKU huỷ');
+    });
+
     it('JOB_FAILURE_UNRESOLVED: nút "Tạo lại" ở Lệnh sản xuất; tạo lệnh lỗi báo kỹ thuật kèm mã SKU', () => {
       const hint = byCode('JOB_FAILURE_UNRESOLVED').hint;
       for (const part of [

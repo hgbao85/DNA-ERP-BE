@@ -6,6 +6,7 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
+import { warehouseNameOf } from '../../common/utils/warehouse-label.util';
 import {
   BookingContainerStatus,
   BookingStatus,
@@ -457,7 +458,7 @@ export class BookingLoadService {
   // ─── Phụ ───────────────────────────────────────────────────────────────────────────────
 
   private async loadBooking(
-    db: Pick<PrismaTx, 'booking'>,
+    db: Pick<PrismaTx, 'booking' | 'warehouse'>,
     id: bigint,
     scope: string | null,
     forWrite = false,
@@ -471,7 +472,7 @@ export class BookingLoadService {
       throw new BadRequestException(`Booking ${b.bookingNo} chưa có kho Thành phẩm gom hàng`);
     if (scope && scope !== b.warehouseCode) {
       throw new ForbiddenException(
-        `Booking ${b.bookingNo} gom hàng ở kho '${b.warehouseCode}', bạn phụ trách kho '${scope}'`,
+        `Booking ${b.bookingNo} gom hàng ở kho '${await warehouseNameOf(db, b.warehouseCode)}', bạn phụ trách kho '${await warehouseNameOf(db, scope)}'`,
       );
     }
     if (forWrite && b.status !== BookingStatus.CONFIRMED) {

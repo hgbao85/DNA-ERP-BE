@@ -126,7 +126,7 @@ describe('SteelIssuesService', () => {
     steelReturn: { findMany: jest.Mock };
     cuttingPlanCoverage: { findMany: jest.Mock };
     stockQuant: { findMany: jest.Mock };
-    warehouse: { findUniqueOrThrow: jest.Mock };
+    warehouse: { findUniqueOrThrow: jest.Mock; findUnique: jest.Mock };
     productionInvoiceItem: { findFirst: jest.Mock; findUniqueOrThrow: jest.Mock };
     $queryRaw: jest.Mock;
     $executeRaw: jest.Mock;
@@ -352,7 +352,10 @@ describe('SteelIssuesService', () => {
       steelReturn: { findMany: jest.fn().mockResolvedValue([]) },
       cuttingPlanCoverage: { findMany: jest.fn().mockResolvedValue([]) },
       stockQuant: { findMany: jest.fn().mockResolvedValue([]) },
-      warehouse: { findUniqueOrThrow: jest.fn().mockResolvedValue({ id: 950n }) },
+      warehouse: {
+        findUnique: jest.fn().mockResolvedValue({ name: 'Kho' }),
+        findUniqueOrThrow: jest.fn().mockResolvedValue({ id: 950n }),
+      },
       // Xưởng của lệnh lúc tra kho (rà soát 14/11 CK6, PreparedSteelIssue.workshopId) - mặc định chưa chọn xưởng.
       productionInvoiceItem: {
         findFirst: jest.fn().mockResolvedValue(null),
@@ -4523,7 +4526,7 @@ describe('SteelIssuesService.assertStepsWithinCutAfterReduceInTx (X3 16/11)', ()
   });
 });
 
-describe('Sang review 19/12: phiếu XK sắt - ô không ghi chiều dài (L1) + tồn thật lúc lập (L2)', () => {
+describe('Rà soát 19/12: phiếu XK sắt - ô không ghi chiều dài (L1) + tồn thật lúc lập (L2)', () => {
   const service = new SteelIssuesService(
     {} as unknown as PrismaServiceType,
     {} as unknown as StockLedgerService,

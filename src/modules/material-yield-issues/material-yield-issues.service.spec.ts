@@ -46,7 +46,7 @@ describe('MaterialYieldIssuesService', () => {
     material: { findUnique: jest.Mock };
     pieceMaterialYield: { findMany: jest.Mock };
     bomPiece: { findMany: jest.Mock };
-    warehouse: { findUniqueOrThrow: jest.Mock };
+    warehouse: { findUniqueOrThrow: jest.Mock; findUnique: jest.Mock };
     $executeRaw: jest.Mock;
     $queryRaw: jest.Mock;
     auditLog: { create: jest.Mock };
@@ -127,6 +127,9 @@ describe('MaterialYieldIssuesService', () => {
       pieceMaterialYield: { findMany: jest.fn().mockResolvedValue([yieldRow]) },
       bomPiece: { findMany: jest.fn().mockResolvedValue([bomPieceRow]) },
       warehouse: {
+        findUnique: jest.fn(({ where }: { where: { code: string } }) =>
+          Promise.resolve({ name: where.code === 'thanh-pham' ? 'Kho Thành phẩm' : 'Kho Vật tư' }),
+        ),
         findUniqueOrThrow: jest
           .fn()
           .mockImplementation(({ where }: { where: { code: string } }) =>

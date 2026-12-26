@@ -60,6 +60,10 @@ describe('WarehouseScopeGuard', () => {
     expect(() =>
       guard.canActivate(buildContext('kho-a', { params: { warehouseCode: 'kho-b' } })),
     ).toThrow(ForbiddenException);
+    // B6 (26/12/2026): câu lỗi không in mã kho.
+    expect(() =>
+      guard.canActivate(buildContext('kho-a', { params: { warehouseCode: 'kho-b' } })),
+    ).toThrow(/^Bạn chỉ thao tác được dữ liệu của kho mình phụ trách$/);
   });
   describe('rà soát 14/11 XK1: @RequireAssignedWarehouse - route ghi của kho', () => {
     const ctx = (roles: string[], warehouseScope: string | null): ExecutionContext =>

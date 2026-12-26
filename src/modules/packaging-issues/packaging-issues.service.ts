@@ -15,6 +15,7 @@ import {
   ProductionOrder,
   StockLedgerRefType,
 } from '../../generated/prisma/client';
+import { warehouseNameOf } from '../../common/utils/warehouse-label.util';
 import { CountableUnitsService } from '../../common/countable-units/countable-units.service';
 import {
   DEFAULT_COUNTABLE_UNITS,
@@ -265,7 +266,7 @@ export class PackagingIssuesService {
     );
     // Gate theo ĐÚNG instance kho vật lý của vật tư này (không chỉ cùng gia đình vat-tu-tp) - Thủ
     // kho của vat-tu-tp-2 không được xuất vật tư đang thật sự nằm ở kho vat-tu-tp gốc và ngược lại.
-    this.assertWarehouseScope(warehouseScope, sourceWarehouse.code);
+    await this.assertWarehouseScope(warehouseScope, sourceWarehouse.code);
     const countable = await this.isCountableMaterial(materialBigId, await this.countableList());
     return { order, materialBigId, sourceWarehouse, dto, countable };
   }
@@ -373,7 +374,7 @@ export class PackagingIssuesService {
         throw new BadRequestException(
           `Số lượng xuất (${fmtVnQty(dto.issuedQty)}) vượt quá số lượng còn có thể xuất cho vật tư ${dto.materialId} ` +
             `(định mức ${fmtVnQty(plannedQty)}, đã xuất ${fmtVnQty(issuedSoFar)}, còn ${fmtVnQty(cap)}` +
-            (countable && cap !== remaining
+            (countable && cap !== remaining && cap > 0
               ? ` (phần còn lại theo định mức ${fmtVnQty(remaining)}, được xuất làm tròn lên)`
               : '') +
             ')',
@@ -712,10 +713,13 @@ export class PackagingIssuesService {
   /** null = tổng kho (BOSS/ADMIN) - không có gì để chặn, cùng idiom MaterialIssuesService/
    *  SteelIssuesService/WeavingIssuesService.assertWarehouseScope(). Khác null: phải khớp ĐÚNG kho
    *  vật lý cụ thể mà vật tư này đang nằm (expectedWarehouseCode, đọc từ Material.warehouseId). */
-  private assertWarehouseScope(warehouseScope: string | null, expectedWarehouseCode: string): void {
+  private async assertWarehouseScope(
+    warehouseScope: string | null,
+    expectedWarehouseCode: string,
+  ): Promise<void> {
     if (warehouseScope && warehouseScope !== expectedWarehouseCode) {
       throw new ForbiddenException(
-        `Bạn bị giới hạn ở kho '${warehouseScope}', không được xuất vật tư đóng gói từ kho '${expectedWarehouseCode}'`,
+        `Bạn bị giới hạn ở kho '${await warehouseNameOf(this.prisma, warehouseScope)}', không được xuất vật tư đóng gói từ kho '${await warehouseNameOf(this.prisma, expectedWarehouseCode)}'`,
       );
     }
   }

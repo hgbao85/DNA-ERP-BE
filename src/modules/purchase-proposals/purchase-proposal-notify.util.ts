@@ -61,39 +61,96 @@ export async function notifyPurchaseProposalCreated(
   actorUserId?: string | null,
 ): Promise<void> {
   try {
-    const proposal = await prisma.purchaseProposal.findUnique({
-      where: { id: proposalId },
-      include: { productionInvoice: { select: { code: true } } },
-    });
-    if (!proposal) return;
-    const pendingItems = await prisma.purchaseProposalItem.findMany({
-      where: { proposalId, status: { notIn: NOT_WAITING } },
-      select: { material: { select: { buyerId: true } } },
-    });
-    const pendingCount = pendingItems.length;
-    if (pendingCount === 0) {
+    const pending = await pendingNoticeOf(prisma, proposalId);
+    if (pending === null) return;
+    if (pending === 'done') {
       await closeCreatedNotice(notifications, proposalId);
       return;
     }
-    // N-4 (báo cáo 07/10): chỉ báo NGƯỜI MUA được giao các vật tư còn chờ (Material.buyerId) - trước đây báo mọi
-    // PURCHASER nên muatp nhận "4 vật tư cần mua" dù đề xuất không có vật tư kho nào của họ. Có vật tư chưa giao
-    // người mua (buyerId null) thì ai cũng xử lý được -> giữ nhóm PURCHASER như cũ.
-    const buyerIds = pendingItems.map((i) => i.material.buyerId);
-    const targeted = buyerIds.length > 0 && buyerIds.every((id): id is string => !!id);
-
+    const key = createdNoticeKey(proposalId);
     await notifications.emit('PURCHASE_PROPOSAL_CREATED', {
       entityId: proposalId.toString(),
       actorId: actorUserId ?? undefined,
-      dedupeKey: `PURCHASE_PROPOSAL_CREATED:${proposalId}`,
-      params: {
-        piCode: proposal.productionInvoice?.code ?? `#${proposalId}`,
-        count: pendingCount,
-        ...(targeted ? { buyerIds: [...new Set(buyerIds)] } : {}),
-      },
+      dedupeKey: key,
+      params: pending.params,
+      reopenResolved: true,
     });
+    // Vòng 2 (26/12/2026): người vừa thao tác bị emit loại khỏi người nhận vẫn phải thấy lại phần việc của mình; người không còn
+    // dòng nào thì đóng phần tin.
+    if (pending.buyers) await syncOpenNotice(notifications, key, pending, false);
   } catch (error) {
     logger.error(
       `Failed to create purchase-proposal notification (proposal ${proposalId}): ${(error as Error).message}`,
+    );
+  }
+}
+
+const createdNoticeKey = (proposalId: bigint): string => `PURCHASE_PROPOSAL_CREATED:${proposalId}`;
+
+/** Nội dung tin "n vật tư cần mua" theo số dòng còn chờ. 'done' = không còn dòng nào; null = không thấy đề xuất. */
+async function pendingNoticeOf(prisma: PrismaServiceType, proposalId: bigint) {
+  const pendingItems = await prisma.purchaseProposalItem.findMany({
+    where: { proposalId, status: { notIn: NOT_WAITING } },
+    select: { material: { select: { buyerId: true } } },
+  });
+  if (pendingItems.length === 0) return 'done' as const;
+  const proposal = await prisma.purchaseProposal.findUnique({
+    where: { id: proposalId },
+    include: { productionInvoice: { select: { code: true } } },
+  });
+  if (!proposal) return null;
+  // N-4 (báo cáo 07/10): chỉ báo NGƯỜI MUA được giao các vật tư còn chờ (Material.buyerId) - trước đây báo mọi
+  // PURCHASER nên muatp nhận "4 vật tư cần mua" dù đề xuất không có vật tư kho nào của họ. Có vật tư chưa giao
+  // người mua (buyerId null) thì ai cũng xử lý được -> giữ nhóm PURCHASER như cũ.
+  const buyerIds = pendingItems.map((i) => i.material.buyerId);
+  const targeted = buyerIds.every((id): id is string => !!id);
+  const buyers = targeted ? [...new Set(buyerIds)] : undefined;
+  return {
+    buyers,
+    params: {
+      piCode: proposal.productionInvoice?.code ?? `#${proposalId}`,
+      count: pendingItems.length,
+      ...(buyers ? { buyerIds: buyers } : {}),
+    },
+  };
+}
+
+/** Đưa tin đang có về đúng số còn chờ: mở lại người có dòng, sửa số (không bật chưa đọc), đóng phần người hết dòng. */
+async function syncOpenNotice(
+  notifications: NotificationsService,
+  key: string,
+  pending: { buyers?: string[]; params: Record<string, unknown> },
+  addMissing: boolean,
+): Promise<void> {
+  const type = 'PURCHASE_PROPOSAL_CREATED';
+  await notifications.reopenByDedupeKey(type, key, pending.params, { addMissing });
+  const open = await notifications.updateOpenContent(type, key, pending.params);
+  if (open && pending.buyers) {
+    await notifications.resolveByDedupeKeyExcept(type, key, pending.buyers);
+  }
+}
+
+/**
+ * E10 (26/12/2026): người mua vừa làm xong phần mình (duyệt, dòng hết nhu cầu, đóng phần thiếu) -> sửa số trong tin đang mở,
+ * KHÔNG bật lại chưa đọc; người không còn dòng nào thì đóng phần tin của họ. Còn vật tư chưa giao ai thì giữ mọi người nhận.
+ * Người có dòng mua lại mà phần tin đã đóng thì mở lại. Best-effort, gọi sau commit; không phát tin mới.
+ */
+export async function refreshPurchaseProposalCreatedNotice(
+  prisma: PrismaServiceType,
+  notifications: NotificationsService,
+  proposalId: bigint,
+): Promise<void> {
+  try {
+    const pending = await pendingNoticeOf(prisma, proposalId);
+    if (pending === null) return;
+    if (pending === 'done') {
+      await closeCreatedNotice(notifications, proposalId);
+      return;
+    }
+    await syncOpenNotice(notifications, createdNoticeKey(proposalId), pending, true);
+  } catch (error) {
+    logger.error(
+      `Failed to refresh purchase-proposal notification (proposal ${proposalId}): ${(error as Error).message}`,
     );
   }
 }

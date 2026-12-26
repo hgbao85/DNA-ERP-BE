@@ -14,6 +14,7 @@ import {
   Prisma,
   StockLedgerRefType,
 } from '../../generated/prisma/client';
+import { warehouseNameOf } from '../../common/utils/warehouse-label.util';
 import { ClsService } from 'nestjs-cls';
 import { CountableUnitsService } from '../../common/countable-units/countable-units.service';
 import {
@@ -158,7 +159,7 @@ export class MaterialYieldRecipeIssuesService {
       inputMaterial.warehouse,
       piId,
     );
-    this.assertWarehouseScope(warehouseScope, realWarehouse.code);
+    await this.assertWarehouseScope(warehouseScope, realWarehouse.code);
     return {
       piId,
       recipeBigId,
@@ -232,7 +233,7 @@ export class MaterialYieldRecipeIssuesService {
           throw new BadRequestException(
             `Số lượng xuất (${fmtVnQty(dto.issuedQty)}) vượt quá số lượng còn có thể xuất cho vật tư ${inputMaterial.name} ` +
               `(định mức ${fmtVnQty(p.plannedQty)}, đã xuất ${fmtVnQty(issuedSoFar)}, còn ${fmtVnQty(Math.max(0, cap))}` +
-              (countable && cap !== remaining
+              (countable && cap !== remaining && cap > 0
                 ? ` (phần còn lại theo định mức ${fmtVnQty(remaining)}, được xuất làm tròn lên)`
                 : '') +
               ')',
@@ -477,10 +478,13 @@ export class MaterialYieldRecipeIssuesService {
     return this.toResponseDto(await this.findOneOrThrow(id));
   }
 
-  private assertWarehouseScope(warehouseScope: string | null, materialWarehouseCode: string): void {
+  private async assertWarehouseScope(
+    warehouseScope: string | null,
+    materialWarehouseCode: string,
+  ): Promise<void> {
     if (warehouseScope && warehouseScope !== materialWarehouseCode) {
       throw new ForbiddenException(
-        `Bạn bị giới hạn ở kho '${warehouseScope}', không được xuất vật tư từ kho '${materialWarehouseCode}'`,
+        `Bạn bị giới hạn ở kho '${await warehouseNameOf(this.prisma, warehouseScope)}', không được xuất vật tư từ kho '${await warehouseNameOf(this.prisma, materialWarehouseCode)}'`,
       );
     }
   }

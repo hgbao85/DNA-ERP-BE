@@ -33,8 +33,8 @@ export class MaterialIssuesController {
 
   @Get('production-orders/:id/material-issue-plan')
   @RequirePermissions(VIEW)
-  getIssuePlan(@Param('id') id: string) {
-    return this.materialIssuesService.getIssuePlan(id);
+  getIssuePlan(@Param('id') id: string, @CurrentUser('warehouseScope') scope: string | null) {
+    return this.materialIssuesService.getIssuePlan(id, scope);
   }
 
   @Get('material-issues/:id')

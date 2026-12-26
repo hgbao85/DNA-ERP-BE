@@ -178,4 +178,13 @@ describe('MaterialsDueService - cờ roundUp + tổng theo vật tư (P0-AC7, P2
     ];
     for (const r of await rowsOf()) expect(r.materialRemainingTotal).toBeCloseTo(0.4, 4);
   });
+
+  it('D13: cùng vật tư nhưng về 2 kho thì tổng tính riêng từng kho (đơn làm tròn theo kho)', async () => {
+    const kho2 = line({ id: 2, pi: 8, unit: 'Cuộn', buyQty: 0.5 });
+    lines = [
+      line({ id: 1, pi: 7, unit: 'Cuộn', buyQty: 0.5 }),
+      { ...kho2, material: { ...kho2.material, warehouse: { code: 'kho-2', name: 'Kho 2' } } },
+    ];
+    for (const r of await rowsOf()) expect(r.materialRemainingTotal).toBeCloseTo(0.5, 4);
+  });
 });

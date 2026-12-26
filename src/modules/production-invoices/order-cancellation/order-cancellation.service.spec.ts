@@ -18,6 +18,7 @@ describe('OrderCancellationService - 2 lỗi Cao đợt 1', () => {
       purchaseProposalItem: { count: jest.fn().mockResolvedValue(0) },
       purchaseProposal: { findMany: jest.fn().mockResolvedValue([]) },
       cuttingProposal: { count: jest.fn().mockResolvedValue(1) },
+      steelIssue: { count: jest.fn().mockResolvedValue(0) },
       $transaction: jest.fn((fn: (tx: unknown) => unknown) => fn({})),
       ...overrides,
     };
@@ -244,6 +245,7 @@ describe('OrderCancellationService - 2 lỗi Cao đợt 1', () => {
         'PURCHASE_RECEIVE_WAREHOUSE_CHANGED',
         'PO_CANCEL_REPLAN_KEPT',
         'CUTTING_SOLVE_INTERRUPTED',
+        'PRESOLVED_CUTTING_APPROVE_FAILED',
       ],
     });
   });
@@ -357,6 +359,78 @@ describe('OrderCancellationService - 2 lỗi Cao đợt 1', () => {
     await onComplete!();
     expect(cuttingProposals.approveCancellationReplan).not.toHaveBeenCalled();
     expect(productionInvoices.computeNonSteelPurchaseProposals).not.toHaveBeenCalled();
+  });
+
+  describe('26/12: tính lại phương án xong sau khi huỷ SKU (onComplete)', () => {
+    /** Chạy tới lúc giao việc cho máy tính cắt, trả hàm chạy khi tính xong. Lúc huỷ còn SKU đang chạy. */
+    async function start(made: ReturnType<typeof make>, unfinishedAfter: number) {
+      // Tra mã lệnh cho tin giữ phương án cũ.
+      made.prisma.productionInvoice.findMany = jest
+        .fn()
+        .mockResolvedValue([{ id: 89n, code: 'PI-89' }]);
+      made.prisma.productionInvoiceItem = { findMany: jest.fn().mockResolvedValue([]) };
+      made.prisma.productionOrder.count.mockResolvedValueOnce(1).mockResolvedValue(unfinishedAfter);
+      let onComplete: (() => Promise<void>) | undefined;
+      made.cuttingProposals.requestForInvoice.mockImplementation((_id: bigint, opts: any) => {
+        onComplete = opts.onComplete;
+        return Promise.resolve({ id: '900' });
+      });
+      await made.svc.afterApproved(outcome(), 'u1');
+      made.productionOrders.releaseReservationsIfPiFinished.mockClear();
+      return () => onComplete!();
+    }
+
+    it('S4: SKU còn lại Kết thúc trong lúc tính -> vẫn duyệt thay, chỉ hạ phần SKU huỷ, nhả giữ chỗ', async () => {
+      const made = make();
+      const done = await start(made, 0);
+      await done();
+      expect(made.cuttingProposals.approveCancellationReplan).toHaveBeenCalledWith(900n, 'u1');
+      expect(made.productionInvoices.lowerPurchasesAfterCancel).toHaveBeenCalledWith(
+        89n,
+        'huỷ lệnh 70',
+      );
+      expect(made.productionInvoices.computeNonSteelPurchaseProposals).not.toHaveBeenCalled();
+      expect(made.productionOrders.releaseReservationsIfPiFinished).toHaveBeenCalledWith(130n);
+    });
+
+    it('S4: bước sau duyệt thay lỗi -> vẫn nhả giữ chỗ', async () => {
+      const made = make();
+      made.productionInvoices.computeNonSteelPurchaseProposals.mockRejectedValue(new Error('x'));
+      const done = await start(made, 1);
+      await expect(done()).rejects.toThrow('x');
+      expect(made.productionOrders.releaseReservationsIfPiFinished).toHaveBeenCalledWith(130n);
+    });
+
+    it('S-MISSED 4: xuất sắt trong lúc tính -> giữ phương án cũ, báo KHSX, vẫn tính lại dòng mua', async () => {
+      const made = make();
+      made.prisma.steelIssue.count.mockResolvedValue(1);
+      const done = await start(made, 1);
+      await done();
+      expect(made.cuttingProposals.approveCancellationReplan).not.toHaveBeenCalled();
+      expect(made.notifications.emit).toHaveBeenCalledWith(
+        'PO_CANCEL_REPLAN_KEPT',
+        expect.objectContaining({ entityId: '89' }),
+      );
+      expect(made.productionInvoices.computeNonSteelPurchaseProposals).toHaveBeenCalled();
+    });
+  });
+
+  it('H4: huỷ cả lệnh mà đóng dòng mua lỗi -> báo Admin, ghi chú không nói là đã đóng', async () => {
+    const { svc, prisma, notifications } = make();
+    prisma.productionInvoice.findUnique.mockResolvedValue({ status: 'CANCELLED', code: 'PI-89' });
+    svc.closePurchaseLinesOfCancelledInvoice = jest.fn().mockRejectedValue(new Error('timeout'));
+    const o = outcome({ invoiceCancelled: true });
+    await svc.afterApproved(o, 'u1');
+    expect(notifications.emit).toHaveBeenCalledWith('NON_STEEL_PURCHASE_FAILED', {
+      entityId: '89',
+      dedupeKey: 'NON_STEEL_PURCHASE_FAILED:89',
+      params: { piCode: 'PI-89', count: 1, cancelledInvoice: true },
+    });
+    expect(o.replanNote).not.toMatch(/dòng mua của lệnh đã đóng/);
+    // Tin vừa phát không bị bước "đóng thông báo của lệnh huỷ" đóng mất.
+    for (const [arg] of notifications.resolve.mock.calls) {
+      expect(arg.types).not.toContain('NON_STEEL_PURCHASE_FAILED');
+    }
   });
 });
 

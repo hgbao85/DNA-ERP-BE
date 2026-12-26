@@ -32,6 +32,7 @@ describe('BookingShipmentsService - kho thành phẩm xuất hàng theo booking 
   let prisma: {
     booking: { findUnique: jest.Mock; update: jest.Mock; findMany: jest.Mock };
     user: { findMany: jest.Mock };
+    warehouse: { findUnique: jest.Mock };
     bookingLine: { update: jest.Mock };
     salesOrderItem: { findMany: jest.Mock };
     packagingRecord: { groupBy: jest.Mock };
@@ -55,6 +56,13 @@ describe('BookingShipmentsService - kho thành phẩm xuất hàng theo booking 
         findMany: jest.fn().mockResolvedValue([]),
       },
       user: { findMany: jest.fn().mockResolvedValue([]) },
+      warehouse: {
+        findUnique: jest.fn(({ where }: { where: { code: string } }) =>
+          Promise.resolve({
+            name: where.code === 'thanh-pham' ? 'Kho Thành phẩm' : 'Kho Thành phẩm 2',
+          }),
+        ),
+      },
       bookingLine: { update: jest.fn() },
       salesOrderItem: { findMany: jest.fn().mockResolvedValue([{ salesOrderId: 70n }]) },
       packagingRecord: {
@@ -232,9 +240,11 @@ describe('BookingShipmentsService - kho thành phẩm xuất hàng theo booking 
   });
 
   it('thủ kho kho khác -> 403; booking chưa xác nhận / đã xuất -> 409', async () => {
-    await expect(
-      service.ship('1', dto([{ lineId: '11', qty: 10 }]), 'u', 'thanh-pham-2', 'k1'),
-    ).rejects.toThrow(ForbiddenException);
+    const call = service.ship('1', dto([{ lineId: '11', qty: 10 }]), 'u', 'thanh-pham-2', 'k1');
+    await expect(call).rejects.toThrow(ForbiddenException);
+    await expect(call).rejects.toThrow(
+      "gom hàng ở kho 'Kho Thành phẩm', bạn phụ trách kho 'Kho Thành phẩm 2'",
+    );
     prisma.booking.findUnique.mockImplementation(({ where }: { where: { shipKey?: string } }) =>
       Promise.resolve(where.shipKey ? null : booking({ status: BookingStatus.DRAFT })),
     );

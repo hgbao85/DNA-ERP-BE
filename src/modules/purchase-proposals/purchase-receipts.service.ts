@@ -414,9 +414,9 @@ export class PurchaseReceiptsService {
       })),
     );
     for (const a of applied) {
-      await this.proposals.afterItemReceipt(a.line, a.qty, a.saved, userId);
+      await this.proposals.afterItemReceipt(a.line, a.qty, a.saved, userId, false);
     }
-    if (closeTail) await this.afterTailClosed(loaded, applied, userId);
+    await this.notifyFullyPurchasedOnce(loaded, applied, closeTail, userId);
     // Rà soát 14/11 MH4: lần giao này nhận được -> "Kho từ chối nhận" của lần giao trước (cùng đề xuất) hết giá trị.
     for (const proposalId of new Set(loaded.map((l) => l.proposal.id))) {
       await this.proposals.resolveReceiptRejected(proposalId);
@@ -442,28 +442,24 @@ export class PurchaseReceiptsService {
   }
 
   /**
-   * Sau khi đóng dòng kẹt phần lố nhỏ (receive): báo "đủ hàng" cho đề xuất chưa được báo qua afterItemReceipt (đúng 1 lần).
-   * Trạng thái đề xuất đã được tính lại TRONG transaction (receive), ở đây chỉ gửi tin sau commit; lỗi gửi tin chỉ ghi log.
+   * Báo "đủ hàng" đúng 1 lần cho mỗi đề xuất của phiếu (E17, 26/12/2026): đề xuất có dòng vừa đủ, và khi đóng dòng kẹt phần
+   * lố nhỏ thì mọi đề xuất của phiếu. Trạng thái đề xuất đã được tính lại TRONG transaction (receive), ở đây chỉ gửi tin sau
+   * commit; lỗi gửi tin chỉ ghi log.
    */
-  private async afterTailClosed(
+  private async notifyFullyPurchasedOnce(
     lines: ReceiveLine[],
     applied: { line: ReceiveLine; saved: { status: PurchaseProposalStatus } }[],
+    closeTail: boolean,
     userId: string,
   ): Promise<void> {
-    const alreadyNotified = new Set<string>();
-    for (const a of applied) {
-      if (a.saved.status === PurchaseProposalStatus.PURCHASED) {
-        alreadyNotified.add(a.line.proposal.id.toString());
-      }
-    }
-    for (const proposalId of new Set(lines.map((l) => l.proposal.id))) {
+    const full = applied.filter((a) => a.saved.status === PurchaseProposalStatus.PURCHASED);
+    const ids = [...full.map((a) => a.line), ...(closeTail ? lines : [])].map((l) => l.proposal.id);
+    for (const proposalId of new Set(ids)) {
       try {
-        if (!alreadyNotified.has(proposalId.toString())) {
-          await this.proposals.notifyIfFullyPurchased(proposalId, userId);
-        }
+        await this.proposals.notifyIfFullyPurchased(proposalId, userId);
       } catch (error) {
         this.logger.error(
-          `Không gửi được tin đủ hàng của đề xuất ${proposalId} sau khi đóng dòng kẹt phần lố nhỏ: ${(error as Error).message}`,
+          `Không gửi được tin đủ hàng của đề xuất ${proposalId}: ${(error as Error).message}`,
         );
       }
     }

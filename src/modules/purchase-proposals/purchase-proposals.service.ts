@@ -51,6 +51,7 @@ import { recomputeProposalStatus } from './purchase-proposal-status.util';
 import {
   notifyPurchaseProposalCreated,
   purchaseReceiveWarehouseChangedKey,
+  refreshPurchaseProposalCreatedNotice,
   resolvePurchaseMaterialNotices,
 } from './purchase-proposal-notify.util';
 import { BossApprovePurchaseProposalDto } from './dto/boss-approve-purchase-proposal.dto';
@@ -318,7 +319,9 @@ export class PurchaseProposalsService {
         // N-3 (báo cáo 07/10): mỗi người mua duyệt phần vật tư của mình đều phát 1 thông báo y hệt cho QLSX -> gộp
         // theo đề xuất (cùng cơ chế dedupe của PURCHASE_PROPOSAL_CREATED); message không nêu số vật tư vì số này
         // chỉ là phần của người duyệt sau cùng, không phải tổng.
-        ...(type === 'PURCHASE_PROPOSAL_APPROVED' || type === 'PURCHASE_PROPOSAL_READY_TO_RECEIVE'
+        ...(type === 'PURCHASE_PROPOSAL_APPROVED' ||
+        type === 'PURCHASE_PROPOSAL_READY_TO_RECEIVE' ||
+        type === 'PURCHASE_PROPOSAL_PURCHASED' // E17 (26/12/2026)
           ? { dedupeKey: `${type}:${proposalId}` }
           : {}),
         params: { ...params },
@@ -392,10 +395,7 @@ export class PurchaseProposalsService {
   async afterUnneededLinesClosed(proposalIds: bigint[], actorUserId: string): Promise<void> {
     for (const proposalId of proposalIds) {
       try {
-        const pending = await this.prisma.purchaseProposalItem.count({
-          where: { proposalId, status: { in: PENDING_APPROVAL_STATUSES } },
-        });
-        if (pending === 0) await this.resolvePurchaseProposalCreated(proposalId);
+        await this.refreshCreatedNotice(proposalId);
         await this.notifyIfFullyPurchased(proposalId, actorUserId);
       } catch (error) {
         this.logger.error(
@@ -438,18 +438,9 @@ export class PurchaseProposalsService {
     }
   }
 
-  private async resolvePurchaseProposalCreated(proposalId: bigint): Promise<void> {
-    try {
-      await this.notifications.resolve({
-        entityType: 'PURCHASE_PROPOSAL',
-        entityId: proposalId.toString(),
-        types: ['PURCHASE_PROPOSAL_CREATED'],
-      });
-    } catch (error) {
-      this.logger.error(
-        `Failed to resolve PURCHASE_PROPOSAL_CREATED (proposal ${proposalId}): ${(error as Error).message}`,
-      );
-    }
+  /** E10: sửa số / đóng tin "n vật tư cần mua" theo số dòng còn chờ (xem util). Best-effort. */
+  async refreshCreatedNotice(proposalId: bigint): Promise<void> {
+    await refreshPurchaseProposalCreatedNotice(this.prisma, this.notifications, proposalId);
   }
 
   /** `piCode` dùng chung nhiều nơi trong service này (bossApprove/receiveItem) - lấy qua đúng
@@ -623,6 +614,24 @@ export class PurchaseProposalsService {
   ): Promise<void> {
     const { proposal, items } = prepared;
     await lockBusinessKey(tx, `purchase-proposal-mutate:${proposal.id}`);
+    // D10 (26/12/2026): không ký dòng số mua 0 (ký rồi không nhận được gì). Đọc SAU khoá: lượt tính lại vừa xong có thể đã hạ về 0.
+    const signing = await tx.purchaseProposalItem.findMany({
+      where: {
+        id: { in: items.map((i) => i.id) },
+        status: { in: PENDING_APPROVAL_STATUSES },
+        ...(supplierOrderId !== undefined ? { supplierOrderId } : {}),
+      },
+      select: { buyQty: true, orderQty: true, material: { select: { code: true } } },
+    });
+    const empty = signing.filter(
+      (i) => effectiveOrderQty(i.buyQty.toNumber(), i.orderQty?.toNumber()) <= 0,
+    );
+    if (empty.length > 0) {
+      throw new BadRequestException(
+        `Vật tư ${empty.map((i) => i.material.code).join(', ')} không còn cần mua (số mua 0) - ` +
+          'bấm Gỡ khỏi đơn (dấu X) ở dòng đó rồi duyệt lại',
+      );
+    }
     // Re-check status BÊN TRONG transaction (D.p12-item-status-race, 2026-08-26): danh sách dòng lọc từ snapshot đọc NGOÀI
     // transaction, có thể đã bị thao tác khác đổi trạng thái giữa lúc đọc và lúc khoá kịp giữ. Điều kiện status trong
     // where + so khớp count là chốt chặn cuối.
@@ -690,14 +699,8 @@ export class PurchaseProposalsService {
       })),
     );
 
-    // Còn vật tư khác (người mua khác phụ trách) của CÙNG đề xuất chưa duyệt thì KHÔNG đóng
-    // PURCHASE_PROPOSAL_CREATED - "n vật tư cần mua" của Mua hàng phải phản ánh đúng phần còn lại.
-    const stillPending = await this.prisma.purchaseProposalItem.count({
-      where: { proposalId: proposal.id, status: { in: PENDING_APPROVAL_STATUSES } },
-    });
-    if (stillPending === 0) {
-      await this.resolvePurchaseProposalCreated(proposal.id);
-    }
+    // "n vật tư cần mua" phải phản ánh đúng phần còn lại (người mua khác phụ trách); hết thì đóng.
+    await this.refreshCreatedNotice(proposal.id);
     const result = await this.findOne(id);
     await this.notifyPurchaseProposal(
       'PURCHASE_PROPOSAL_APPROVED',
@@ -787,7 +790,7 @@ export class PurchaseProposalsService {
         data: { approvalFileUrl: newUrl },
         include: ITEM_INCLUDE,
       });
-    });
+    }, PURCHASE_TX_OPTIONS);
 
     await this.auditProposalDecision({
       action: AuditAction.UPDATE,
@@ -857,9 +860,7 @@ export class PurchaseProposalsService {
     if (buyQty === 0 && (requested ?? 0) === 0) {
       throw new BadRequestException(
         `Vật tư ${item.material.code} không còn cần mua - ${
-          item.supplierOrderId === null
-            ? 'không cần lập đơn'
-            : 'bấm nút X ở đầu dòng để gỡ khỏi đơn'
+          item.supplierOrderId === null ? 'không cần lập đơn' : 'bấm Gỡ khỏi đơn (dấu X) ở dòng đó'
         }, không nhập số mua 0`,
       );
     }
@@ -1136,6 +1137,7 @@ export class PurchaseProposalsService {
     // Hàng vừa về "có chủ" ngay - cộng thẳng vào pool giữ chỗ của (PI, vật tư) (B4 Đợt 3 / L5 / đính chính 2026-09-23).
     // Lỗi C (07/12/2026): dòng mua GỘP tồn chung (sharedPool) không giữ cho lệnh nào - hàng về vào tồn chưa giữ của xưởng.
     const poolQty = receiptQtyForPool(buyQty, receivedBefore, qty);
+    // Lệnh đã Kết thúc hết thì creditPool() tự bỏ qua, hàng vào tồn chung (26/12/2026).
     if (proposal.productionInvoiceId != null && poolQty > 0 && !item.sharedPool) {
       await this.stockReservationsService.creditPool(tx, {
         productionInvoiceId: proposal.productionInvoiceId,
@@ -1154,9 +1156,12 @@ export class PurchaseProposalsService {
     qty: number,
     saved: PurchaseProposalItemRow,
     userId: string,
+    /** E17: nhận nhiều dòng 1 phiếu thì người gọi tự báo "đủ hàng" 1 lần cho mỗi đề xuất. */
+    notifyFull = true,
   ): Promise<void> {
     const { proposal, item } = line;
-    if (proposal.productionInvoiceId != null) {
+    // Lệnh bấm Kết thúc đúng lúc đang nhận: lượt nhả lúc Kết thúc chưa thấy phần vừa giữ, kiểm lại sau commit.
+    if (proposal.productionInvoiceId != null && !item.sharedPool) {
       try {
         await this.stockReservationsService.releaseIfProductionInvoiceFinished(
           proposal.productionInvoiceId,
@@ -1207,7 +1212,7 @@ export class PurchaseProposalsService {
       userId,
       piId != null ? `PURCHASE_PROPOSAL_ITEM_RECEIVED:${piId}:${vnDayKey(new Date())}` : undefined,
     );
-    if (saved.status === PurchaseProposalStatus.PURCHASED) {
+    if (notifyFull && saved.status === PurchaseProposalStatus.PURCHASED) {
       await this.notifyIfFullyPurchased(proposal.id, userId);
     }
     this.publishProposalChanged(proposal.id, 'RECEIVED', userId);

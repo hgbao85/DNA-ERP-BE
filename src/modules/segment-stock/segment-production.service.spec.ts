@@ -19,7 +19,7 @@ describe('SegmentProductionService', () => {
     stepBatchSegment: { findMany: jest.Mock };
     qcReviewSegment: { findMany: jest.Mock };
     segmentProduction: { findMany: jest.Mock };
-    productionInvoiceItem: { findFirst: jest.Mock };
+    productionInvoiceItem: { findFirst: jest.Mock; count: jest.Mock };
     warehouse: { findFirst: jest.Mock; findUnique: jest.Mock };
     $executeRaw: jest.Mock;
     $transaction: jest.Mock;
@@ -105,7 +105,10 @@ describe('SegmentProductionService', () => {
           },
         ]),
       },
-      productionInvoiceItem: { findFirst: jest.fn().mockResolvedValue({ workshopId: 3n }) },
+      productionInvoiceItem: {
+        findFirst: jest.fn().mockResolvedValue({ workshopId: 3n }),
+        count: jest.fn().mockResolvedValue(0),
+      },
       warehouse: {
         findFirst: jest
           .fn()
@@ -217,6 +220,15 @@ describe('SegmentProductionService', () => {
       orders: [{ id: 1n, bomRevisionId: 5n, quantity: 10, floorStage: 'FINISHED' }],
     });
     await expect(service.recomputeForPi(900n, { reason: 'x' })).rejects.toThrow(ConflictException);
+  });
+
+  it('ghi thật: SKU này đã Kết thúc, SKU kia chưa có lệnh sản xuất -> lệnh chưa xong, vẫn tính phần giữ', async () => {
+    setData({
+      orders: [{ id: 1n, bomRevisionId: 5n, quantity: 10, floorStage: 'FINISHED' }],
+    });
+    prisma.productionInvoiceItem.count.mockResolvedValue(1);
+    await service.recomputeForPi(900n, { reason: 'x' });
+    expect(segmentStock.syncOrderProduction).toHaveBeenCalledTimes(1);
   });
 
   // Huỷ lệnh đợt 2 - Q2 (nghiệp vụ 24/11/2026): đoạn của SKU huỷ tự vào dư kho Phôi.

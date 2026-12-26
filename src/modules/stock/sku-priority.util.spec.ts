@@ -211,3 +211,25 @@ describe('skuHoldbackMessage', () => {
     expect(msg).toContain('chỉ còn xuất được 0');
   });
 });
+
+describe('nhiễu số lẻ khi chừa cho SKU sớm hơn (D13a, 26/12/2026)', () => {
+  const holdbackOf = async (remaining: number) => {
+    const x = sibling(2n, item(12n, { material: '2026-11-10' }));
+    const tx = fakeTx({ siblings: [x], own: item(11n, { material: '2026-11-12' }) });
+    return loadSkuPriorityHoldback(tx as unknown as PrismaTx, {
+      ...base,
+      remainingOf: jest.fn().mockResolvedValue(remaining),
+    });
+  };
+
+  it('còn cần dưới 0,001 (định mức 2,0001 đã xuất 2) thì không chừa', async () => {
+    expect(await holdbackOf(2.0001 - 2)).toMatchObject({ qty: 0, holders: [] });
+  });
+
+  it('còn cần từ 0,001 trở lên thì vẫn chừa, làm tròn 4 số lẻ', async () => {
+    expect((await holdbackOf(3.001 - 3)).qty).toBe(0.001);
+    const res = await holdbackOf(4.6 - 4.3);
+    expect(res.holders[0]?.qty).toBe(0.3);
+    expect(skuHoldbackMessage(res, 0.5, 0.4, 'X')).toContain('đang chừa 0,3 cho lệnh');
+  });
+});

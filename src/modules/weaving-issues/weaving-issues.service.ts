@@ -8,6 +8,7 @@ import {
   NotFoundException,
   Optional,
 } from '@nestjs/common';
+import { warehouseNameOf } from '../../common/utils/warehouse-label.util';
 import { ClsService } from 'nestjs-cls';
 import { CountableUnitsService } from '../../common/countable-units/countable-units.service';
 import {
@@ -641,7 +642,7 @@ export class WeavingIssuesService {
     if (p.qty > cap) {
       throw new BadRequestException(
         `Vật tư ${p.materialCode}: cấp kèm ${fmtVnQty(p.qty)} vượt định mức còn lại ${fmtVnQty(Math.max(0, cap))}` +
-          (countable && cap !== remaining
+          (countable && cap !== remaining && cap > 0
             ? ` (phần còn lại theo định mức ${fmtVnQty(remaining)}, được xuất làm tròn lên)`
             : '') +
           ` (định mức ${fmtVnQty(p.plannedQty)}, đã cấp ${fmtVnQty(round4(issuedQty))}, đang trên phiếu chờ ký ${fmtVnQty(round4(draftQty))})`,
@@ -809,7 +810,7 @@ export class WeavingIssuesService {
     warehouseScope: string | null,
     idempotencyKey?: string,
   ): Promise<WeavingReceiptResponseDto> {
-    this.assertWarehouseScope(warehouseScope, 'nhập đan', WEAVING_RECEIVE_WAREHOUSE_CODE);
+    await this.assertWarehouseScope(warehouseScope, 'nhập đan', WEAVING_RECEIVE_WAREHOUSE_CODE);
 
     if (idempotencyKey) {
       const existing = await this.prisma.weavingReceipt.findUnique({
@@ -1584,11 +1585,11 @@ export class WeavingIssuesService {
     return this.toReceiptResponseDto(await this.findReceiptRowOrThrow(id));
   }
 
-  private assertWarehouseScope(
+  private async assertWarehouseScope(
     warehouseScope: string | null,
     action: string,
     expectedWarehouseCode: string,
-  ): void {
+  ): Promise<void> {
     // null = tổng kho (BOSS/ADMIN) - không có gì để chặn. Cả 'vat-tu-tp' lẫn 'thanh-pham' đều là
     // gốc đa-instance (Admin tạo thêm được '{gia-đình}-{n}', 2026-09-03 mở rộng cho cả vat-tu-tp)
     // - Thủ kho của kho phụ phải được coi như đúng kho, không chỉ đúng literal gốc (xem
@@ -1596,7 +1597,7 @@ export class WeavingIssuesService {
     const matches = warehouseFamilyOf(warehouseScope) === warehouseFamilyOf(expectedWarehouseCode);
     if (warehouseScope && !matches) {
       throw new ForbiddenException(
-        `Bạn bị giới hạn ở kho '${warehouseScope}', không được ${action} từ kho '${expectedWarehouseCode}'`,
+        `Bạn bị giới hạn ở kho '${await warehouseNameOf(this.prisma, warehouseScope)}', không được ${action} từ kho '${await warehouseNameOf(this.prisma, expectedWarehouseCode)}'`,
       );
     }
   }

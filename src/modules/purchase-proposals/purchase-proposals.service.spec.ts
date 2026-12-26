@@ -69,6 +69,8 @@ describe('PurchaseProposalsService', () => {
     emit: jest.Mock;
     resolve: jest.Mock;
     resolveByDedupeKey: jest.Mock;
+    updateOpenContent: jest.Mock;
+    resolveByDedupeKeyExcept: jest.Mock;
   };
 
   const material = (overrides: Record<string, unknown> = {}) => ({
@@ -171,7 +173,20 @@ describe('PurchaseProposalsService', () => {
         // recomputeProposalStatus() (purchase-proposal-status.util.ts) đọc TƯƠI status của mọi
         // item trong proposal sau MỌI thao tác ghi - mặc định 1 dòng PURCHASING (chưa xong hẳn),
         // test nào cần kiểm đúng giá trị rollup cuối cùng (vd "flips to PURCHASED") tự override.
-        findMany: jest.fn().mockResolvedValue([{ status: PurchaseProposalStatus.PURCHASING }]),
+        // D10 / E10 (26/12): lượt đọc số mua trước khi ký (select.buyQty) mặc định không dòng nào số 0; lượt đọc dòng còn chờ
+        // cho tin "n vật tư cần mua" (select.material) trả đúng số dòng mà count() đang giả lập.
+        findMany: jest
+          .fn()
+          .mockImplementation(
+            async (args?: { select?: { buyQty?: boolean; material?: unknown } }) => {
+              if (args?.select?.buyQty) return [];
+              if (args?.select?.material) {
+                const n = (await prisma.purchaseProposalItem.count()) as number;
+                return Array.from({ length: n }, () => ({ material: { buyerId: null } }));
+              }
+              return [{ status: PurchaseProposalStatus.PURCHASING }];
+            },
+          ),
         findUniqueOrThrow: jest.fn(),
         update: jest.fn(),
         // D.p12-item-status-race (2026-08-26): bossApprove() đọc `count` trả về từ updateMany để
@@ -253,6 +268,8 @@ describe('PurchaseProposalsService', () => {
       emit: jest.fn().mockResolvedValue(undefined),
       resolve: jest.fn().mockResolvedValue(undefined),
       resolveByDedupeKey: jest.fn().mockResolvedValue(undefined),
+      updateOpenContent: jest.fn().mockResolvedValue(true),
+      resolveByDedupeKeyExcept: jest.fn().mockResolvedValue(undefined),
     };
     const realtimeStub = { publishEntityChanged: jest.fn(), publishNotificationCreated: jest.fn() };
     service = new PurchaseProposalsService(
@@ -1042,7 +1059,7 @@ describe('PurchaseProposalsService', () => {
 
         await expect(
           service.updateOrderQty('300', '400', { orderQty }, 'buyer-1', ['PURCHASER']),
-        ).rejects.toThrow(/không còn cần mua.*gỡ/);
+        ).rejects.toThrow(/không còn cần mua.*Gỡ khỏi đơn/);
         expect(prisma.purchaseProposalItem.updateMany).not.toHaveBeenCalled();
       },
     );

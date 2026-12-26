@@ -30,6 +30,7 @@ describe('StockReservationsService', () => {
     warehouseTransferReservation: { findMany: jest.Mock };
     warehouse: { findMany: jest.Mock };
     productionOrder: { findMany: jest.Mock };
+    productionInvoiceItem: { count: jest.Mock };
     $queryRaw: jest.Mock;
   };
 
@@ -48,6 +49,8 @@ describe('StockReservationsService', () => {
       warehouseTransferReservation: { findMany: jest.fn().mockResolvedValue([]) },
       warehouse: { findMany: jest.fn().mockResolvedValue([]) },
       productionOrder: { findMany: jest.fn().mockResolvedValue([{ floorStage: 'ACTIVE' }]) },
+      // SKU chưa huỷ mà chưa có lệnh sản xuất.
+      productionInvoiceItem: { count: jest.fn().mockResolvedValue(0) },
       $queryRaw: jest.fn().mockResolvedValue([]),
     };
     service = new StockReservationsService(prisma as unknown as PrismaServiceType);
@@ -1166,7 +1169,7 @@ describe('StockReservationsService', () => {
         });
       });
 
-      it('Sang review 19/12 (L1): ô không ghi chiều dài đứng trước trong pool -> vẫn rút ô đúng chiều dài trước, ô 0 để dành chiều dài khác', async () => {
+      it('Rà soát 19/12 (L1): ô không ghi chiều dài đứng trước trong pool -> vẫn rút ô đúng chiều dài trước, ô 0 để dành chiều dài khác', async () => {
         const rows = [
           { ...pool()[1], id: 913n, stockLengthMm: 0, quantity: decimal(1) },
           { ...pool()[1], id: 911n, stockLengthMm: 6000, quantity: decimal(2) },
@@ -1529,6 +1532,20 @@ describe('StockReservationsService', () => {
 
       await credit();
       expect(prisma.stockReservation.create).toHaveBeenCalledTimes(1);
+
+      expect(await service.releaseIfProductionInvoiceFinished(50n)).toBe(0);
+      expect(prisma.stockReservation.updateMany).not.toHaveBeenCalled();
+    });
+
+    it('lệnh SX đã Kết thúc hết nhưng còn SKU chưa huỷ chưa có lệnh SX: vẫn giữ, không nhả', async () => {
+      prisma.productionOrder.findMany.mockResolvedValue([{ floorStage: 'FINISHED' }]);
+      prisma.productionInvoiceItem.count.mockResolvedValue(1);
+
+      await credit();
+      expect(prisma.stockReservation.create).toHaveBeenCalledTimes(1);
+      expect(prisma.productionInvoiceItem.count).toHaveBeenCalledWith({
+        where: { productionInvoiceId: 50n, cancelledAt: null, productionOrder: { is: null } },
+      });
 
       expect(await service.releaseIfProductionInvoiceFinished(50n)).toBe(0);
       expect(prisma.stockReservation.updateMany).not.toHaveBeenCalled();

@@ -30,7 +30,7 @@ describe('ProductionOrdersService', () => {
   let prisma: {
     bomRevision: { findFirst: jest.Mock; findMany: jest.Mock };
     bomOption: { findMany: jest.Mock };
-    productionInvoiceItem: { findUniqueOrThrow: jest.Mock };
+    productionInvoiceItem: { findUniqueOrThrow: jest.Mock; count: jest.Mock };
     productionInvoice: { updateMany: jest.Mock };
     productionOrder: {
       create: jest.Mock;
@@ -79,7 +79,10 @@ describe('ProductionOrdersService', () => {
       bomRevision: { findFirst: jest.fn(), findMany: jest.fn() },
       // Mặc định bản định mức không có tick dây/nệm nào - test riêng tự override.
       bomOption: { findMany: jest.fn().mockResolvedValue([]) },
-      productionInvoiceItem: { findUniqueOrThrow: jest.fn() },
+      productionInvoiceItem: {
+        findUniqueOrThrow: jest.fn(),
+        count: jest.fn().mockResolvedValue(0),
+      },
       productionInvoice: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
       productionOrder: {
         create: jest.fn(),
@@ -117,8 +120,8 @@ describe('ProductionOrdersService', () => {
       releaseOrderHoldings: jest.fn().mockResolvedValue({ releasedQty: 0, reservationCount: 0 }),
     };
     realtime = { publishEntityChanged: jest.fn() };
-    // Mặc định mọi lệnh của PI đã Kết thúc (count chưa-xong = 0) - test riêng của nhả giữ chỗ tự override.
-    prisma.productionOrder.count.mockResolvedValue(0);
+    // Mặc định mọi lệnh của PI đã Kết thúc và không SKU nào thiếu lệnh - test riêng của nhả giữ chỗ tự override.
+    prisma.productionOrder.findMany.mockResolvedValue([{ floorStage: 'FINISHED' }]);
     prisma.productionInvoiceItem.findUniqueOrThrow.mockResolvedValue({ productionInvoiceId: 500n });
     service = new ProductionOrdersService(
       prisma as unknown as PrismaServiceType,
@@ -631,15 +634,12 @@ describe('ProductionOrdersService', () => {
     it('mọi lệnh của PI đã Kết thúc -> nhả giữ chỗ còn dư của PI đó', async () => {
       prisma.productionOrder.findUnique.mockResolvedValue(order({ floorStage: 'ACTIVE' }));
       prisma.productionOrder.update.mockResolvedValue(order({ floorStage: 'FINISHED' }));
-      prisma.productionOrder.count.mockResolvedValue(0);
 
       await service.finishFloor('9');
 
-      expect(prisma.productionOrder.count).toHaveBeenCalledWith({
-        where: {
-          productionInvoiceItem: { productionInvoiceId: 500n },
-          floorStage: { not: 'FINISHED' },
-        },
+      expect(prisma.productionOrder.findMany).toHaveBeenCalledWith({
+        where: { productionInvoiceItem: { productionInvoiceId: 500n } },
+        select: { floorStage: true },
       });
       expect(stockReservationsService.releaseByProductionInvoice).toHaveBeenCalledWith(
         prisma,
@@ -650,11 +650,30 @@ describe('ProductionOrdersService', () => {
     it('PI còn lệnh chưa Kết thúc (vd PI gộp) -> CHƯA nhả giữ chỗ', async () => {
       prisma.productionOrder.findUnique.mockResolvedValue(order({ floorStage: 'ACTIVE' }));
       prisma.productionOrder.update.mockResolvedValue(order({ floorStage: 'FINISHED' }));
-      prisma.productionOrder.count.mockResolvedValue(2);
+      prisma.productionOrder.findMany.mockResolvedValue([
+        { floorStage: 'FINISHED' },
+        { floorStage: 'PENDING' },
+      ]);
 
       await service.finishFloor('9');
 
       expect(stockReservationsService.releaseByProductionInvoice).not.toHaveBeenCalled();
+      expect(prisma.productionInvoice.updateMany).not.toHaveBeenCalled();
+    });
+
+    // 26/12/2026: SKU kia duyệt rồi mà tạo lệnh lỗi - ghi DONE là tổ Hàn / Sơn không thấy lệnh nữa, không nút nào đưa về được.
+    it('còn SKU chưa huỷ chưa có lệnh sản xuất -> CHƯA nhả giữ chỗ, giữ đoạn, CHƯA ghi DONE', async () => {
+      prisma.productionOrder.findUnique.mockResolvedValue(order({ floorStage: 'ACTIVE' }));
+      prisma.productionOrder.update.mockResolvedValue(order({ floorStage: 'FINISHED' }));
+      prisma.productionInvoiceItem.count.mockResolvedValue(1);
+
+      await service.finishFloor('9');
+
+      expect(prisma.productionInvoiceItem.count).toHaveBeenCalledWith({
+        where: { productionInvoiceId: 500n, cancelledAt: null, productionOrder: { is: null } },
+      });
+      expect(stockReservationsService.releaseByProductionInvoice).not.toHaveBeenCalled();
+      expect(segmentStockService.releaseOrderHoldings).not.toHaveBeenCalled();
       expect(prisma.productionInvoice.updateMany).not.toHaveBeenCalled();
     });
 
@@ -711,7 +730,10 @@ describe('ProductionOrdersService', () => {
     it('PI còn lệnh chưa Kết thúc -> CHƯA nhả giữ đoạn', async () => {
       prisma.productionOrder.findUnique.mockResolvedValue(order({ floorStage: 'ACTIVE' }));
       prisma.productionOrder.update.mockResolvedValue(order({ floorStage: 'FINISHED' }));
-      prisma.productionOrder.count.mockResolvedValue(1);
+      prisma.productionOrder.findMany.mockResolvedValue([
+        { floorStage: 'FINISHED' },
+        { floorStage: 'PENDING' },
+      ]);
 
       await service.finishFloor('9');
 

@@ -381,6 +381,18 @@ describe('QcReviewsService', () => {
       );
     });
 
+    it.each([SteelIssueStatus.RECEIVED, SteelIssueStatus.QC_PASSED])(
+      'E16: phiếu sắt ở %s -> câu lỗi lời thường, không in mã trạng thái',
+      async (status) => {
+        steelIssuesService.findOneRowOrThrow.mockResolvedValue({ id: 100n, status });
+        const err = await service
+          .review('100', { segments: [] }, 'user-kcs')
+          .catch((e: Error) => e);
+        expect((err as Error).message).not.toMatch(/[A-Z]{2,}(_[A-Z]+)+/);
+        expect((err as Error).message).toContain('tải lại trang');
+      },
+    );
+
     it('ném ConflictException nếu đợt không ở AWAITING_QC', async () => {
       steelIssuesService.findOneRowOrThrow.mockResolvedValue({
         ...awaitingIssue,

@@ -23,6 +23,7 @@ import { recomputeProposalStatus } from '../purchase-proposals/purchase-proposal
 import {
   closeFinishedProposalNotices,
   notifyPurchaseProposalCreated,
+  resolvePurchaseMaterialNotices,
 } from '../purchase-proposals/purchase-proposal-notify.util';
 import { effectiveOrderQty } from '../purchase-proposals/purchase-order-qty.util';
 import { SHARED_POOL_PURCHASE_FAILED_KEY } from '../notifications/notification-types';
@@ -131,6 +132,8 @@ interface SharedPoolOrderQtyReset {
 interface SharedPoolTouched {
   proposalIds: Set<bigint>;
   draftOrderIds: (bigint | null | undefined)[];
+  /** Dòng vừa bị hạ về 0: xét đóng tin "nhập lại số mua" của (lệnh, vật tư). */
+  zeroed: { productionInvoiceId: bigint; materialId: bigint }[];
 }
 
 /** Trả về của Admin "Tính mua tồn chung". */
@@ -440,7 +443,7 @@ export class MaterialYieldRecipePurchaseService {
     const resets: SharedPoolOrderQtyReset[] = [];
     // Đề xuất / đơn nháp bị đụng của MỌI vật tư, cập nhật 1 lần ở cuối theo id tăng dần: 2 lượt chạy cùng lúc cập nhật ngay từng
     // vật tư thì khoá đề xuất ngược thứ tự nhau và chờ nhau mãi (24/12/2026).
-    const changed: SharedPoolTouched = { proposalIds: new Set(), draftOrderIds: [] };
+    const changed: SharedPoolTouched = { proposalIds: new Set(), draftOrderIds: [], zeroed: [] };
     await this.prisma.$transaction(async (tx) => {
       await lockBusinessKey(tx, `purchase-proposal-merge:${piId}`);
       const found = await findOpenProposalForRecompute(tx, piId);
@@ -592,12 +595,45 @@ export class MaterialYieldRecipePurchaseService {
     for (const r of resets) {
       await notifyPurchaseOrderQtyReset(this.prisma, this.notifications, r);
     }
+    await this.closeObsoleteOrderQtyResets(changed.zeroed);
     if (changed.proposalIds.size > 0) {
       await closeFinishedProposalNotices(this.prisma, this.notifications, {
         id: { in: [...changed.proposalIds] },
       });
     }
     return { results, touchedProposalIds: [...touched], createdProposalId };
+  }
+
+  /**
+   * E11 (26/12/2026): dòng tồn chung về 0 thì tin "nhập lại số mua" đang mở hết đúng, trừ khi lệnh còn dòng chưa ký khác của vật tư
+   * phải mua. Best-effort, gọi SAU commit; lỗi thì giữ tin.
+   */
+  private async closeObsoleteOrderQtyResets(zeroed: SharedPoolTouched['zeroed']): Promise<void> {
+    for (const { productionInvoiceId, materialId } of zeroed) {
+      try {
+        const buying = await this.prisma.purchaseProposalItem.count({
+          where: {
+            materialId,
+            proposal: { productionInvoiceId },
+            status: {
+              notIn: [PurchaseProposalStatus.PURCHASING, PurchaseProposalStatus.PURCHASED],
+            },
+            buyQty: { gt: 0 },
+          },
+        });
+        if (buying > 0) continue;
+        await resolvePurchaseMaterialNotices(
+          this.notifications,
+          productionInvoiceId,
+          [materialId],
+          ['PURCHASE_ORDER_QTY_RESET'],
+        );
+      } catch (error) {
+        this.logger.error(
+          `Đóng tin nhập lại số mua lỗi (PI ${productionInvoiceId}, vật tư ${materialId}): ${(error as Error).message}`,
+        );
+      }
+    }
   }
 
   /**
@@ -693,6 +729,12 @@ export class MaterialYieldRecipePurchaseService {
       lowered += cut;
       changed.proposalIds.add(it.proposalId);
       if (toPurchased) changed.draftOrderIds.push(it.supplierOrderId);
+      if (newBuy === 0 && it.proposal.productionInvoiceId != null) {
+        changed.zeroed.push({
+          productionInvoiceId: it.proposal.productionInvoiceId,
+          materialId: it.materialId,
+        });
+      }
       if (clearOrder && newBuy > 0 && it.proposal.productionInvoiceId != null) {
         resets.push({
           productionInvoiceId: it.proposal.productionInvoiceId,

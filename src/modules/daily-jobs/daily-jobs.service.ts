@@ -81,9 +81,20 @@ const ddmmyyyy = (day: string) => `${day.slice(8, 10)}/${day.slice(5, 7)}/${day.
 const fmt = (n: number) => Number(n.toFixed(2)).toLocaleString('vi-VN');
 /** Số hiển thị của vật tư đếm: làm tròn lên khi roundUp (số lưu không đổi). */
 const fmtShown = (n: number, roundUp: boolean | undefined) => fmt(displayQty(n, roundUp === true));
-/** Khoá gom "cả vật tư" của 1 dòng cần về: vật tư + quy cách / chiều dài (nằm trong tên) + đơn NCC. */
-const dueTotalKey = (r: MaterialsDueRow) =>
+/** Vật tư + quy cách / chiều dài (nằm trong tên) + đơn NCC. */
+const dueMaterialKey = (r: MaterialsDueRow) =>
   `${r.materialId}|${r.materialName}|${r.supplierOrderCode ?? ''}`;
+/** Khoá gom "cả vật tư" của 1 dòng cần về: thêm kho nhận (D13, 26/12/2026) - đơn làm tròn riêng từng kho. */
+const dueTotalKey = (r: MaterialsDueRow) => `${dueMaterialKey(r)}|${r.warehouseCode ?? ''}`;
+/** Vật tư (theo dueMaterialKey) về từ 2 kho trở lên trong tin: phần tổng phải ghi tên kho. */
+const dueSplitKeys = (rows: MaterialsDueRow[]): Set<string> => {
+  const whs = new Map<string, Set<string | null>>();
+  for (const r of rows) {
+    const k = dueMaterialKey(r);
+    whs.set(k, (whs.get(k) ?? new Set()).add(r.warehouseCode));
+  }
+  return new Set([...whs].filter(([, v]) => v.size > 1).map(([k]) => k));
+};
 /**
  * Phần nối "(cả vật tư còn thiếu 2 Cuộn)": CHỈ khi roundUp và (nhóm >= 2 dòng hoặc tổng lẻ); mỗi nhóm nối đúng 1 lần (`seen`).
  * Dòng từng lệnh vẫn giữ số lẻ.
@@ -92,6 +103,7 @@ const dueTotalSuffix = (
   r: MaterialsDueRow,
   counts: Map<string, number>,
   seen: Set<string>,
+  split: Set<string>,
 ): string => {
   if (r.roundUp !== true) return '';
   const key = dueTotalKey(r);
@@ -100,7 +112,8 @@ const dueTotalSuffix = (
   const many = (counts.get(key) ?? 0) >= 2 || Math.abs(total - r.remainingQty) > 0.00005;
   if (!many && isWholeQty(total)) return '';
   seen.add(key);
-  return ` (cả vật tư còn thiếu ${fmt(roundUpQty(total))} ${r.unit})`;
+  const wh = split.has(dueMaterialKey(r)) ? (r.warehouseName ?? r.warehouseCode) : null;
+  return ` (cả vật tư còn thiếu ${fmt(roundUpQty(total))} ${r.unit}${wh ? ` tại ${wh}` : ''})`;
 };
 const dueTotalCounts = (rows: MaterialsDueRow[]): Map<string, number> => {
   const m = new Map<string, number>();
@@ -672,6 +685,7 @@ export class DailyJobsService implements OnModuleInit, OnModuleDestroy {
         groups.set(g, [...(groups.get(g) ?? []), r]);
       }
       const counts = dueTotalCounts(mine);
+      const split = dueSplitKeys(mine);
       const seen = new Set<string>();
       const lines = [...groups.values()].map(
         (rs) =>
@@ -680,7 +694,7 @@ export class DailyJobsService implements OnModuleInit, OnModuleDestroy {
             .map(
               (r) =>
                 `${r.materialName} còn thiếu ${fmt(r.remainingQty)} ${r.unit}` +
-                dueTotalSuffix(r, counts, seen),
+                dueTotalSuffix(r, counts, seen, split),
             )
             .join(', '),
       );
@@ -756,12 +770,13 @@ export class DailyJobsService implements OnModuleInit, OnModuleDestroy {
     critical: MaterialsDueRow[],
   ): MaterialsDeadlineAlertNotificationParams {
     const counts = dueTotalCounts(critical);
+    const split = dueSplitKeys(critical);
     const seen = new Set<string>();
     const lines = critical.map(
       (r) =>
         `${dueLenhOf(r)} · ${r.state === 'DEADLINE_TODAY' ? 'hạn chót hôm nay' : dueStatusText(r)}: ` +
         `${r.materialName} còn thiếu ${fmt(r.remainingQty)} ${r.unit}` +
-        dueTotalSuffix(r, counts, seen) +
+        dueTotalSuffix(r, counts, seen, split) +
         (r.buyerName ? ` (${r.buyerName})` : ''),
     );
     return {

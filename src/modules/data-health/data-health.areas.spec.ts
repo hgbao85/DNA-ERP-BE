@@ -49,6 +49,8 @@ const EXPECTED_AREAS: ReadonlyArray<{
       'PI_WITHOUT_PURCHASE',
       'FINISHED_PI_OPEN_PURCHASE',
       'CANCELLED_PI_UNBOUGHT_PURCHASE',
+      'PURCHASE_LINE_MATERIAL_UNUSED',
+      'MATERIAL_TWO_PURCHASE_SOURCES',
     ],
   },
   {
@@ -108,7 +110,7 @@ describe('DATA_HEALTH_AREAS (AC1)', () => {
   it('mọi phép kiểm có area thuộc 14 mã và KHỚP bảng gán; mỗi phép kiểm thuộc đúng 1 bước', () => {
     const expected = new Map<string, DataHealthAreaCode>();
     for (const a of EXPECTED_AREAS) for (const c of a.checks) expected.set(c, a.code);
-    expect(expected.size).toBe(29);
+    expect(expected.size).toBe(31);
 
     const codes = new Set<string>(DATA_HEALTH_AREAS.map((a) => a.code));
     const actual = new Map<string, string>(DATA_HEALTH_CHECKS.map((c) => [c.code, c.area]));

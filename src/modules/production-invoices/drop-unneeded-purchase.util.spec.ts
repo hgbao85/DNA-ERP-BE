@@ -23,9 +23,29 @@ const item = (
   ...extra,
 });
 
+const hold = (id: bigint, materialId: bigint, quantity: number, consumedQty = 0) => ({
+  id,
+  materialId,
+  spec: '',
+  warehouseId: 3n,
+  status: 'ACTIVE',
+  quantity: dec(quantity),
+  consumedQty: dec(consumedQty),
+});
+
 describe('dropUnneededNonSteelLines (rà soát 18/12 V1, 21/12/2026)', () => {
-  const make = (items: ReturnType<typeof item>[], steelMaterialIds: bigint[] = []) => {
+  const make = (
+    items: ReturnType<typeof item>[],
+    steelMaterialIds: bigint[] = [],
+    holds: ReturnType<typeof hold>[] = [],
+  ) => {
     const tx = {
+      productionInvoice: { findUnique: jest.fn().mockResolvedValue({ status: 'IN_PRODUCTION' }) },
+      stockReservation: { findMany: jest.fn().mockResolvedValue(holds), update: jest.fn() },
+      // Khoá stock_quant trả rỗng; khoá + đọc lại dòng giữ chỗ trả đúng các dòng đang có.
+      $queryRaw: jest.fn((sql: readonly string[]) =>
+        Promise.resolve(sql.join('').includes('"stock_reservations"') ? holds : []),
+      ),
       productionOrder: {
         findMany: jest
           .fn()
@@ -157,5 +177,37 @@ describe('dropUnneededNonSteelLines (rà soát 18/12 V1, 21/12/2026)', () => {
     await expect(
       dropUnneededNonSteelLines(prisma as unknown as PrismaServiceType, notifications, 144n),
     ).resolves.toEqual([]);
+  });
+
+  // H2 (26/12/2026): vật tư đủ tồn nên không có dòng mua mở, huỷ SKU xong hàng vẫn đứng tên lệnh và lệnh khác mua thừa.
+  it('H2: không có đề xuất mở vẫn nhả giữ chỗ của vật tư hết cần về phần đã xuất; vật tư còn dùng / sắt giữ nguyên', async () => {
+    const holds = [
+      hold(11n, 95n, 50, 20), // hết cần: giữ 50 đã xuất 20 -> về 20
+      hold(12n, 40n, 30), // còn dùng
+      hold(13n, 33n, 40), // sắt trên phương án cắt
+    ];
+    const { prisma, tx } = make([], [33n], holds);
+    tx.purchaseProposal.findFirst.mockReset().mockResolvedValue(null);
+    tx.$queryRaw.mockImplementation((sql: readonly string[]) =>
+      Promise.resolve(sql.join('').includes('"stock_reservations"') ? [holds[0]] : []),
+    );
+
+    await dropUnneededNonSteelLines(prisma as unknown as PrismaServiceType, notifications, 144n);
+
+    expect(tx.stockReservation.update.mock.calls).toEqual([
+      [{ where: { id: 11n }, data: { quantity: 20 } }],
+    ]);
+    // Chỉ các nguồn mua ngoài sắt, không đụng ô có chiều dài cây (sắt).
+    expect(tx.stockReservation.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ productionInvoiceId: 144n, stockLengthMm: 0 }) as unknown,
+      }),
+    );
+  });
+
+  it('H2: chạy lần 2 (phần giữ đã bằng phần đã xuất) không đổi gì', async () => {
+    const { prisma, tx } = make([], [], [hold(11n, 95n, 20, 20)]);
+    await dropUnneededNonSteelLines(prisma as unknown as PrismaServiceType, notifications, 144n);
+    expect(tx.stockReservation.update).not.toHaveBeenCalled();
   });
 });

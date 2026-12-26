@@ -15,7 +15,7 @@ describe('KcsCkDefectsService', () => {
     $executeRaw: jest.Mock;
   };
   let pis: { listTransferCheckPiecesBatch: jest.Mock };
-  let notifications: { emit: jest.Mock };
+  let notifications: { emit: jest.Mock; resolveByDedupeKey: jest.Mock };
   let service: KcsCkDefectsService;
 
   const piece = (over: Record<string, unknown> = {}) => ({
@@ -70,7 +70,7 @@ describe('KcsCkDefectsService', () => {
       $transaction: jest.fn((cb: (tx: unknown) => unknown) => Promise.resolve(cb(prisma))),
     } as never;
     pis = { listTransferCheckPiecesBatch: jest.fn().mockResolvedValue({ '70': [piece()] }) };
-    notifications = { emit: jest.fn() };
+    notifications = { emit: jest.fn(), resolveByDedupeKey: jest.fn() };
     service = new KcsCkDefectsService(
       prisma as unknown as PrismaServiceType,
       pis as unknown as ProductionInvoicesService,
@@ -205,5 +205,18 @@ describe('KcsCkDefectsService', () => {
     );
     expect(r.map((i) => i.productionInvoiceItemId)).toEqual(['70']);
     expect(r[0].pieces[0].uncheckedQty).toBe(4);
+  });
+
+  it('T3-19: huỷ dòng ghi nhầm thì đóng tin báo lỗi của đúng dòng đó', async () => {
+    await service.record(dto(), 'u1');
+    const emitted = (notifications.emit.mock.calls[0] as [string, { dedupeKey?: string }])[1];
+
+    await service.cancel('100', { reason: 'ghi nhầm' }, 'u1');
+
+    expect(emitted.dedupeKey).toBe('KCS_CK_DEFECT:100');
+    expect(notifications.resolveByDedupeKey).toHaveBeenCalledWith(
+      'TRANSFER_CHECK_DEFECT_FOUND',
+      'KCS_CK_DEFECT:100',
+    );
   });
 });

@@ -46,6 +46,7 @@ describe('SupplierOrdersService - rà soát 23/12 (lỗi 1, 2, 4)', () => {
     applyBossApproveTx: jest.Mock;
     finishBossApprove: jest.Mock;
     notifyIfFullyPurchased: jest.Mock;
+    refreshCreatedNotice: jest.Mock;
     refreshDemandDrops: jest.Mock;
   };
 
@@ -149,6 +150,7 @@ describe('SupplierOrdersService - rà soát 23/12 (lỗi 1, 2, 4)', () => {
       applyBossApproveTx: jest.fn().mockResolvedValue(undefined),
       finishBossApprove: jest.fn().mockResolvedValue({}),
       notifyIfFullyPurchased: jest.fn().mockResolvedValue(undefined),
+      refreshCreatedNotice: jest.fn().mockResolvedValue(undefined),
       refreshDemandDrops: jest.fn().mockResolvedValue(undefined),
     };
     const countable = {

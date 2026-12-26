@@ -26,6 +26,7 @@ import {
   SteelIssueStatus,
   ProductionOrderStatus,
 } from '../../generated/prisma/client';
+import { warehouseNameOf } from '../../common/utils/warehouse-label.util';
 import { Paginated } from '../../common/dto/paginated-response.dto';
 import { PaginationQueryDto } from '../../common/dto/pagination-query.dto';
 import {
@@ -488,7 +489,7 @@ export class SteelIssuesService {
     // sự thuộc "phía Phôi", 2026-09-03 mở rộng cho cả kho phoi-son-han PHỤ (isFamilyScope).
     if (warehouseScope && !isFamilyScope(warehouseScope, 'phoi-son-han')) {
       throw new ForbiddenException(
-        `Bạn bị giới hạn ở kho '${warehouseScope}', không được xuất sắt kho '${STEEL_WAREHOUSE_CODE}'`,
+        `Bạn bị giới hạn ở kho '${await warehouseNameOf(this.prisma, warehouseScope)}', không được xuất sắt kho '${await warehouseNameOf(this.prisma, STEEL_WAREHOUSE_CODE)}'`,
       );
     }
 
@@ -506,7 +507,7 @@ export class SteelIssuesService {
     }
 
     const prepared = await this.prepareIssue(productionInvoiceId, dto);
-    this.assertWarehouseScope(prepared, warehouseScope);
+    await this.assertWarehouseScope(prepared, warehouseScope);
     const created = await this.prisma.$transaction(
       (tx) => this.createInTx(tx, prepared, issuedById, idempotencyKey),
       { timeout: 15_000 },
@@ -604,7 +605,7 @@ export class SteelIssuesService {
     pool?: {
       stockLengthMm: number;
       warehouseId: bigint;
-      /** Sang review 19/12 (L1): số cây đang chờ ký (phiếu khác + dòng trên của phiếu này) theo từng chiều dài KHÁC ở cùng kho.
+      /** Rà soát 19/12 (L1): số cây đang chờ ký (phiếu khác + dòng trên của phiếu này) theo từng chiều dài KHÁC ở cùng kho.
        *  Phần vượt ô đúng chiều dài của chúng ăn vào ô không ghi chiều dài (0) - trừ đi, để mọi phiếu lập được đều xác nhận được. */
       pendingOtherByLength?: Map<number, number>;
     },
@@ -634,7 +635,7 @@ export class SteelIssuesService {
   }
 
   /**
-   * Sang review 19/12 (L2): lập phiếu XK sắt kiểm tồn thật của đúng chiều dài cây ở kho xuất, trừ cây đang nằm trên phiếu chờ ký
+   * Rà soát 19/12 (L2): lập phiếu XK sắt kiểm tồn thật của đúng chiều dài cây ở kho xuất, trừ cây đang nằm trên phiếu chờ ký
    * khác (mọi lệnh - chung 1 đống sắt) và dòng trên của chính phiếu này - cùng cách đóng gói / phụ kiện. Bước xác nhận vẫn kiểm lại
    * dưới khoá (FOR UPDATE).
    */
@@ -741,10 +742,10 @@ export class SteelIssuesService {
   }
 
   /** Đợt 7: thủ kho chỉ xuất sắt ở đúng kho Phôi của xưởng làm lệnh (trước đây cả họ phoi-son-han). null = tổng kho. */
-  assertWarehouseScope(p: PreparedSteelIssue, warehouseScope: string | null): void {
+  async assertWarehouseScope(p: PreparedSteelIssue, warehouseScope: string | null): Promise<void> {
     if (warehouseScope && warehouseScope !== p.warehouse.code) {
       throw new ForbiddenException(
-        `Bạn phụ trách kho '${warehouseScope}', sắt của lệnh này xuất từ kho '${p.warehouse.code}'`,
+        `Bạn phụ trách kho '${await warehouseNameOf(this.prisma, warehouseScope)}', sắt của lệnh này xuất từ kho '${await warehouseNameOf(this.prisma, p.warehouse.code)}'`,
       );
     }
   }
@@ -3991,7 +3992,7 @@ export class SteelIssuesService {
         // Rà soát 19/12/2026: đã trừ cây trên phiếu chờ ký (còn LẬP phiếu được bao nhiêu).
         remainingToIssue:
           stockInfo?.remainingToIssue != null
-            ? // Sang review 19/12: giữ chỗ giảm dưới số chờ ký (huỷ / đổi phương án) thì không trả số âm.
+            ? // Rà soát 19/12: giữ chỗ giảm dưới số chờ ký (huỷ / đổi phương án) thì không trả số âm.
               Math.max(0, stockInfo.remainingToIssue - (pendingByMaterial.get(key) ?? 0))
             : null,
         pendingSlipBars: pendingByMaterial.get(key) ?? 0,

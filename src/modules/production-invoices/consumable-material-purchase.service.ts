@@ -9,6 +9,7 @@ import {
   Prisma,
   PurchaseProposalSource,
   PurchaseProposalStatus,
+  ReservationStatus,
   StockReservationRefType,
 } from '../../generated/prisma/client';
 import { CountableUnitsService } from '../../common/countable-units/countable-units.service';
@@ -87,6 +88,16 @@ const isCountableMaterial = (
     },
     units,
   );
+
+/**
+ * D6 (26/12/2026): vật tư "làm tròn khi mua" thì trừ hàng đang về TRƯỚC rồi mới làm tròn (ký 100, nhận 40,27: 59,73 - 59,73 = 0,
+ * không phải 60 - 59,73 = 0,27 rồi duyệt đơn thành mua thừa 1). Hết thiếu (0) cũng vậy - 99,5 đã ký 100 không phải "nhu cầu
+ * giảm". Nhu cầu thật dưới 0,001 vẫn mua 1 như cũ (countable-unit.util).
+ */
+const buysWholeAfterPending = (
+  purchaseRoundUp: boolean | null | undefined,
+  shortQty: number,
+): boolean => purchaseRoundUp === true && !(shortQty > 0 && shortQty < 0.001);
 
 /**
  * Tính nhu cầu mua "vật tư tiêu hao phẳng" cho 1 PI - gộp cả 3 nguồn định mức không có khái
@@ -225,6 +236,28 @@ export class ConsumableMaterialPurchaseService {
         const key = it.materialId.toString();
         openSpecs.set(key, (openSpecs.get(key) ?? new Set()).add(it.spec?.trim() ?? ''));
       }
+      // 26/12/2026: quy cách đã đủ tồn thì không còn dòng mua mở, chỉ còn giữ chỗ. Định mức bỏ quy cách đó (huỷ SKU) mà không xét
+      // tới thì hàng đứng tên lệnh tới khi cả lệnh Kết thúc, lệnh khác phải mua thừa.
+      const holds = await tx.stockReservation.findMany({
+        where: {
+          productionInvoiceId: piBigId,
+          materialId: { in: orderedMaterialIds },
+          status: ReservationStatus.ACTIVE,
+          stockLengthMm: 0,
+          refType: {
+            in: [
+              StockReservationRefType.CONSUMABLE_MATERIAL_PURCHASE,
+              StockReservationRefType.PRODUCTION_INVOICE,
+            ],
+          },
+        },
+        select: { materialId: true, spec: true, quantity: true, consumedQty: true },
+      });
+      for (const h of holds) {
+        if (h.quantity.toNumber() <= h.consumedQty.toNumber()) continue;
+        const key = h.materialId.toString();
+        openSpecs.set(key, (openSpecs.get(key) ?? new Set()).add(h.spec));
+      }
       for (const materialId of orderedMaterialIds) {
         const materialIdStr = materialId.toString();
         const material = materialById.get(materialIdStr)!;
@@ -348,17 +381,20 @@ export class ConsumableMaterialPurchaseService {
             productionInvoiceId: piBigId,
             warehouseCode: computed[0].warehouseCode,
             items: {
-              create: computed.map((c) => ({
-                materialId: c.materialId,
-                spec: c.spec,
-                buyQty: c.buyQty,
-                actualStock: c.actualStock,
-                appliedWastePct: c.appliedWastePct,
-                requiredQty: c.required,
-                receiveWarehouseCode: c.receiveWarehouseCode,
-                status: c.buyQty === 0 ? PurchaseProposalStatus.PURCHASED : undefined,
-                purchasedAt: c.buyQty === 0 ? new Date() : undefined,
-              })),
+              // Quy cách bỏ (chỉ cần nhả hàng) không có gì để mua - không tạo dòng số 0.
+              create: computed
+                .filter((c) => !c.stale)
+                .map((c) => ({
+                  materialId: c.materialId,
+                  spec: c.spec,
+                  buyQty: c.buyQty,
+                  actualStock: c.actualStock,
+                  appliedWastePct: c.appliedWastePct,
+                  requiredQty: c.required,
+                  receiveWarehouseCode: c.receiveWarehouseCode,
+                  status: c.buyQty === 0 ? PurchaseProposalStatus.PURCHASED : undefined,
+                  purchasedAt: c.buyQty === 0 ? new Date() : undefined,
+                })),
             },
           },
           include: { items: true },
@@ -404,11 +440,18 @@ export class ConsumableMaterialPurchaseService {
           }
           if (group.length === 0 && c.stale) continue;
           for (const it of group) claimedItemIds.add(it.id);
-          const plan = planPurchaseRecompute(group.map(toRecomputeItem), c.buyQty, {
-            ...opts,
-            countable: isCountableMaterial(materialById.get(c.materialIdStr)!, units),
-            shortQty: c.shortQty,
-          });
+          const material = materialById.get(c.materialIdStr)!;
+          const wholeUnits = buysWholeAfterPending(material.purchaseRoundUp, c.shortQty);
+          const plan = planPurchaseRecompute(
+            group.map(toRecomputeItem),
+            wholeUnits ? c.shortQty : c.buyQty,
+            {
+              ...opts,
+              countable: isCountableMaterial(material, units),
+              shortQty: c.shortQty,
+              wholeUnits,
+            },
+          );
           await applySignedLowering(tx, plan.signedLower, {
             lines: group,
             computed: {
@@ -648,7 +691,7 @@ export class ConsumableMaterialPurchaseService {
       const state = states.get(previewCellKey(e.cell))!;
       const material = materialById.get(e.materialId.toString())!;
       const countable = isCountableMaterial(material, units);
-      const { consumeQty, buyQty } = nonSteelBuyQty({
+      const { consumeQty, buyQty, shortQty } = nonSteelBuyQty({
         required: e.required,
         available: state.available,
         ownConsumedQty: state.ownConsumedQty,
@@ -666,7 +709,13 @@ export class ConsumableMaterialPurchaseService {
         warehouseId: e.cell.warehouseId,
         needQty: e.required,
         availableQty: nonSteelUsableQty(state),
-        buyQty: previewNewBuyQty(ctx, e.materialId, e.specKey, buyQty, { countable }),
+        buyQty: previewNewBuyQty(
+          ctx,
+          e.materialId,
+          e.specKey,
+          buysWholeAfterPending(material.purchaseRoundUp, shortQty) ? shortQty : buyQty,
+          { countable, wholeUnits: buysWholeAfterPending(material.purchaseRoundUp, shortQty) },
+        ),
         orderIds: [...(orderIdsByMaterial.get(e.materialId.toString()) ?? [])],
         note: null,
       });

@@ -203,6 +203,14 @@ describe('MaterialIssuesService - số lẻ hàng đếm (P3)', () => {
     });
   });
 
+  it('D13a: còn xuất được 0 (định mức 2,0001 đã xuất 2) thì câu lỗi không có ngoặc "phần còn lại"', async () => {
+    bomQtyPerUnit = 0.20001;
+    issuedSoFar = 2;
+    const err = await create(1).catch((e: Error) => e);
+    expect((err as Error).message).toContain('còn 0)');
+    expect((err as Error).message).not.toContain('phần còn lại');
+  });
+
   describe('P3-AC6 - remainingQuotaInTx (lập phiếu XK) cùng trần ceil', () => {
     const remaining = async () => {
       const prepared = await service.prepareIssue(

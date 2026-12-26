@@ -13,6 +13,7 @@ import {
   Prisma,
   StockLedgerRefType,
 } from '../../generated/prisma/client';
+import { warehouseNameOf } from '../../common/utils/warehouse-label.util';
 import { CountableUnitsService } from '../../common/countable-units/countable-units.service';
 import {
   DEFAULT_COUNTABLE_UNITS,
@@ -181,7 +182,7 @@ export class AccessoryIssuesService {
     );
     if (warehouseScope && warehouseScope !== sourceWarehouse.code) {
       throw new ForbiddenException(
-        `Bạn bị giới hạn ở kho '${warehouseScope}', không được xuất phụ kiện từ kho '${sourceWarehouse.code}'`,
+        `Bạn bị giới hạn ở kho '${await warehouseNameOf(this.prisma, warehouseScope)}', không được xuất phụ kiện từ kho '${await warehouseNameOf(this.prisma, sourceWarehouse.code)}'`,
       );
     }
     const countable = await this.isCountableMaterial(materialBigId, await this.countableList());
@@ -269,7 +270,7 @@ export class AccessoryIssuesService {
       throw new BadRequestException(
         `Số lượng xuất (${fmtVnQty(issuedQty)}) vượt quá số còn có thể xuất cho vật tư ${await this.materialLabel(tx, materialBigId)} ` +
           `(định mức ${fmtVnQty(plannedQty)}, đã xuất ${fmtVnQty(issuedSoFar)}, còn ${fmtVnQty(cap)}` +
-          (countable && cap !== remaining
+          (countable && cap !== remaining && cap > 0
             ? ` (phần còn lại theo định mức ${fmtVnQty(remaining)}, được xuất làm tròn lên)`
             : '') +
           ')',

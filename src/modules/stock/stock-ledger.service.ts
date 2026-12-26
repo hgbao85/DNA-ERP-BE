@@ -6,6 +6,7 @@ import {
   Injectable,
   Optional,
 } from '@nestjs/common';
+import { warehouseNameOf } from '../../common/utils/warehouse-label.util';
 import { Prisma, StockLedgerRefType } from '../../generated/prisma/client';
 import { Paginated } from '../../common/dto/paginated-response.dto';
 import { parseBigIntId } from '../../common/utils/parse-bigint-id.util';
@@ -1014,7 +1015,7 @@ export class StockLedgerService {
     }
     if (warehouseScope && real[0].code !== warehouseScope) {
       throw new ForbiddenException(
-        `Bạn bị giới hạn ở kho '${warehouseScope}', không sửa tồn kho '${real[0].name}' được`,
+        `Bạn bị giới hạn ở kho '${await warehouseNameOf(this.prisma, warehouseScope)}', không sửa tồn kho '${real[0].name}' được`,
       );
     }
     return real[0].id;

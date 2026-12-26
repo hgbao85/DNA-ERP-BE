@@ -943,6 +943,8 @@ export class SupplierOrdersService {
     // Đề xuất đủ hàng nhờ đóng phần thiếu (không sinh dòng mới) thì cũng báo "đủ hàng" như khi nhận hàng (13/11/2026).
     for (const pid of proposalIds) {
       await this.purchaseProposalsService.notifyIfFullyPurchased(pid, actorUserId);
+      // E10 (26/12/2026): số "n vật tư cần mua" đổi theo dòng mua lại phần thiếu.
+      await this.purchaseProposalsService.refreshCreatedNotice(pid);
     }
     this.publish(proposalIds, actorUserId);
     return this.findOne(id);

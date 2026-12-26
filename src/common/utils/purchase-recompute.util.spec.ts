@@ -7,6 +7,7 @@ import {
   eventFromPlan,
   planPurchaseRecompute,
   planSignedLowering,
+  planSignedRaising,
   refreshDemandDropNotices,
   toRecomputeItem,
 } from './purchase-recompute.util';
@@ -20,6 +21,15 @@ const item = (
 ): PurchaseRecomputeItem => ({ id: BigInt(id), status, buyQty, orderQty, receivedQty });
 
 describe('planPurchaseRecompute', () => {
+  // S2 điểm 6 (26/12/2026): dòng NEW cần 0 còn số mua đóng ngay, chạy lại không đổi nữa.
+  it('dòng NEW cần 0 còn số mua, không phải mua gì: đóng ngay lượt này cùng dòng kia', () => {
+    const plan = planPurchaseRecompute([item(1, S.NEW, 100), item(2, S.NEW, 0, 22)], 0);
+    expect(plan.update).toMatchObject({ itemId: 1n, buyQty: 0, toPurchased: true });
+    expect(plan.otherUpdates).toEqual([
+      { itemId: 2n, buyQty: 0, clearOrderQty: true, toPurchased: true },
+    ]);
+  });
+
   it('chưa có dòng nào: tạo dòng mới; số 0 thì tạo luôn ở PURCHASED', () => {
     expect(planPurchaseRecompute([], 50).create).toEqual({ buyQty: 50, toPurchased: false });
     expect(planPurchaseRecompute([], 0).create).toEqual({ buyQty: 0, toPurchased: true });
@@ -244,6 +254,30 @@ describe('eventFromPlan / toRecomputeItem', () => {
 
 // Huỷ lệnh theo SKU - đợt 1 (23/11/2026, nghiệp vụ câu 3).
 describe('planSignedLowering / lowerSignedOnDrop', () => {
+  // D9 (26/12/2026): phần một dòng nhận vượt số cần cũng đang giữ cho lệnh.
+  it.each([
+    { need: 100, left: 20 },
+    { need: 90, left: 10 },
+  ])('dòng 1 nhận 80 / cần 50, lệnh cần $need: dòng 2 hạ còn $left', ({ need, left }) => {
+    const first = item(1, S.PURCHASING, 50, 100, 80);
+    expect(planSignedLowering([first, item(2, S.PURCHASING, 50)], need)).toEqual([
+      { itemId: 2n, buyQty: left, orderQty: 50 },
+    ]);
+    expect(planSignedLowering([first, item(2, S.PURCHASING, left, 50)], need)).toEqual([]);
+  });
+
+  // Vòng 2 (26/12/2026): dòng 1 là cây khác cỡ, đang về 10; dòng 2 cần 5 đặt 20. Lệnh cần 15 là đã đủ, không nâng thêm.
+  it.each([
+    { covered: 15, raised: null },
+    { covered: 18, raised: 8 },
+    { covered: 40, raised: 20 },
+  ])('chỉ nâng dòng 2, cần $covered: dòng 1 vẫn tính là đang về', ({ covered, raised }) => {
+    const lines = [item(1, S.PURCHASING, 10), item(2, S.PURCHASING, 5, 20)];
+    expect(planSignedRaising(lines, covered, (i) => i.id === 2n)).toEqual(
+      raised == null ? [] : [{ itemId: 2n, buyQty: raised, orderQty: null }],
+    );
+  });
+
   it('mặc định (không cờ) KHÔNG hạ dòng đã ký', () => {
     const plan = planPurchaseRecompute([item(1, S.PURCHASING, 100, null, 20)], 30);
     expect(plan.demandDropped).toEqual({ neededQty: 50, signedQty: 100 });

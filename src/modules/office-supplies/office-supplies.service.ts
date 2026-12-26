@@ -6,6 +6,7 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
+import { warehouseNameOf } from '../../common/utils/warehouse-label.util';
 import { OfficeSupplyLedgerReason, Prisma } from '../../generated/prisma/client';
 import { Paginated } from '../../common/dto/paginated-response.dto';
 import { PaginationQueryDto } from '../../common/dto/pagination-query.dto';
@@ -177,7 +178,7 @@ export class OfficeSuppliesService {
 
   async findOne(id: string, warehouseScope: string | null): Promise<OfficeSupplyResponseDto> {
     const supply = await this.findOneOrThrow(id);
-    this.assertWarehouseScope(warehouseScope, supply.warehouse.code);
+    await this.assertWarehouseScope(warehouseScope, supply.warehouse.code);
     return this.toResponseDto(supply);
   }
 
@@ -188,7 +189,7 @@ export class OfficeSuppliesService {
   ): Promise<OfficeSupplyResponseDto> {
     const bigId = parseBigIntId(id);
     const previous = await this.findOneOrThrow(id);
-    this.assertWarehouseScope(warehouseScope, previous.warehouse.code);
+    await this.assertWarehouseScope(warehouseScope, previous.warehouse.code);
 
     // 20/11/2026: tên / đơn vị có gửi mà rỗng (hoặc toàn dấu cách) -> 400; lưu bản đã trim.
     const name = dto.name?.trim();
@@ -262,12 +263,12 @@ export class OfficeSuppliesService {
       // Đọc nhanh ngoài transaction (lần gửi lại thường tới sau khi lần đầu đã xong). Kể cả vật tư đã bị xoá sau đó.
       const replay = await this.replayAdjust(this.prisma, idempotencyKey, fingerprint);
       if (replay) {
-        this.assertWarehouseScope(warehouseScope, replay.warehouseCode);
+        await this.assertWarehouseScope(warehouseScope, replay.warehouseCode);
         return replay.dto;
       }
     }
     const existing = await this.findOneOrThrow(id);
-    this.assertWarehouseScope(warehouseScope, existing.warehouse.code);
+    await this.assertWarehouseScope(warehouseScope, existing.warehouse.code);
 
     return this.prisma.$transaction(async (tx) => {
       if (idempotencyKey) {
@@ -354,7 +355,7 @@ export class OfficeSuppliesService {
     // dialog xác nhận xóa ở FE: "Lịch sử nhập/xuất vẫn được giữ lại để tra cứu") - trước đây
     // findOneOrThrow() mặc định 404 với item đã xóa nên route này chưa từng dùng được sau khi xóa.
     const supply = await this.findOneOrThrow(id, { allowDeleted: true });
-    this.assertWarehouseScope(warehouseScope, supply.warehouse.code);
+    await this.assertWarehouseScope(warehouseScope, supply.warehouse.code);
     const bigId = parseBigIntId(id);
 
     const result = await paginate(
@@ -380,7 +381,7 @@ export class OfficeSuppliesService {
   async remove(id: string, warehouseScope: string | null): Promise<void> {
     const bigId = parseBigIntId(id);
     const supply = await this.findOneOrThrow(id);
-    this.assertWarehouseScope(warehouseScope, supply.warehouse.code);
+    await this.assertWarehouseScope(warehouseScope, supply.warehouse.code);
     await this.prisma.officeSupply.update({
       where: { id: bigId },
       data: { deletedAt: new Date(), isActive: false },
@@ -390,10 +391,13 @@ export class OfficeSuppliesService {
   /** null = tổng kho (BOSS/ADMIN) - không có gì để chặn, cùng idiom MaterialIssuesService/
    *  SteelIssuesService.assertWarehouseScope(). Khác null: phải khớp ĐÚNG kho vật lý cụ thể -
    *  vật tư văn phòng không dùng chung, thủ kho kho A không được đụng vào kho B dù cùng "họ". */
-  private assertWarehouseScope(warehouseScope: string | null, expectedWarehouseCode: string): void {
+  private async assertWarehouseScope(
+    warehouseScope: string | null,
+    expectedWarehouseCode: string,
+  ): Promise<void> {
     if (warehouseScope && warehouseScope !== expectedWarehouseCode) {
       throw new ForbiddenException(
-        `Bạn bị giới hạn ở kho '${warehouseScope}', không được thao tác vật tư văn phòng của kho '${expectedWarehouseCode}'`,
+        `Bạn bị giới hạn ở kho '${await warehouseNameOf(this.prisma, warehouseScope)}', không được thao tác vật tư văn phòng của kho '${await warehouseNameOf(this.prisma, expectedWarehouseCode)}'`,
       );
     }
   }

@@ -412,7 +412,7 @@ describe('NON_STEEL_PURCHASE_FAILED - nút làm bù', () => {
   const params = { piCode: 'MY-001', count: 1, errorMessage: 'lỗi thử' };
 
   it('dòng mua của lệnh: bấm "Tạo lại" ở Lệnh sản xuất', () => {
-    expect(def.message(params)).toContain('Vào Lệnh sản xuất, bấm "Tạo lại"');
+    expect(def.message(params)).toContain('Vào Module nghiệp vụ > Lệnh sản xuất, bấm "Tạo lại"');
     expect(def.link?.(params)).toEqual({
       module: 'admin',
       page: 'business-data',

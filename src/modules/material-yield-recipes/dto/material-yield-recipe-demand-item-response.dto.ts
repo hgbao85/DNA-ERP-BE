@@ -13,9 +13,9 @@ export class MaterialYieldRecipeDemandItemResponseDto {
   @Expose() @ApiProperty() outputMaterialName!: string;
   /** Σ BomPiece.qtyPerUnit × order.quantity qua mọi mảnh cần đan dùng outputMaterial này trong PI. */
   @Expose() @ApiProperty() requiredOutputQty!: number;
-  /** Tồn kho outputMaterial hiện có (kho của chính outputMaterial, thường là vat-tu-tp). */
+  /** Tồn outputMaterial lệnh dùng được ở kho của xưởng làm lệnh (đã chừa phần lệnh khác còn cần). */
   @Expose() @ApiProperty() onHandOutputQty!: number;
-  /** max(0, requiredOutputQty - onHandOutputQty) - phần còn thiếu, cần sản xuất thêm. */
+  /** max(0, requiredOutputQty - đã xuất đan - onHandOutputQty) - phần còn thiếu, cần sản xuất thêm. */
   @Expose() @ApiProperty() shortfallOutputQty!: number;
   @Expose() @ApiProperty() inputMaterialId!: string;
   @Expose() @ApiProperty() inputMaterialCode!: string;
@@ -24,6 +24,12 @@ export class MaterialYieldRecipeDemandItemResponseDto {
   @Expose() @ApiProperty() inputMaterialUnit!: string;
   /** ceil(shortfallOutputQty / piecesPerBar) - số đơn vị inputMaterial cần xuất để bù đủ. */
   @Expose() @ApiProperty() requiredInputQty!: number;
+
+  /** shortfallOutputQty + lệnh đã làm ra - số "Cần" để màn Phôi trừ phần đã làm (26/12/2026). */
+  @Expose() @ApiProperty() outputToMakeQty!: number;
+  /** Số nguyên liệu vào CÒN được xuất tiếp (26/12/2026): đã trừ phần đã xuất, kể cả thanh xuất rồi mà chưa làm, và không vượt
+   *  trần cả lệnh - màn kho không trừ thêm. Chân KCS loại được xuất bù trong trần. */
+  @Expose() @ApiProperty() inputToIssueQty!: number;
 
   /** Vật tư ra tính theo đơn vị đếm (22/12/2026): số cần / còn thiếu là số nguyên. */
   @Expose() @ApiProperty() countable!: boolean;

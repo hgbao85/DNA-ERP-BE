@@ -1498,6 +1498,30 @@ describe('NotificationsService', () => {
     });
   });
 
+  describe('resolveByDedupeKeyExcept', () => {
+    it('đóng phần người nhận KHÔNG nằm trong danh sách giữ lại', async () => {
+      prisma.notificationRecipient.findMany.mockResolvedValue([
+        { userId: 'user-1', notificationId: 'n1' },
+      ]);
+
+      await service.resolveByDedupeKeyExcept('PURCHASE_PROPOSAL_CREATED', 'K', ['user-2']);
+
+      const where = {
+        resolvedAt: null,
+        userId: { notIn: ['user-2'] },
+        notification: { type: 'PURCHASE_PROPOSAL_CREATED', dedupeKey: 'K' },
+      };
+      expect(prisma.notificationRecipient.updateMany).toHaveBeenCalledWith({
+        where,
+        data: { resolvedAt: expect.any(Date) as unknown },
+      });
+      expect(realtime.publishNotificationChanged).toHaveBeenCalledWith(['user-1'], {
+        action: 'RESOLVED',
+        notificationIds: ['n1'],
+      });
+    });
+  });
+
   describe('manualResolve', () => {
     const recipientRow = (type: string, resolvedAt: Date | null = null) => ({
       notificationId: 'n1',

@@ -110,7 +110,10 @@ function setup(d: Data) {
         }),
     },
     segmentProduction: { findMany: jest.fn().mockResolvedValue([]) },
-    productionInvoiceItem: { findFirst: jest.fn().mockResolvedValue({ workshopId: 3n }) },
+    productionInvoiceItem: {
+      findFirst: jest.fn().mockResolvedValue({ workshopId: 3n }),
+      count: jest.fn().mockResolvedValue(0),
+    },
     warehouse: {
       findFirst: jest
         .fn()

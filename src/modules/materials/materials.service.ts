@@ -7,6 +7,7 @@ import {
   NotFoundException,
   Optional,
 } from '@nestjs/common';
+import { warehouseNameOf } from '../../common/utils/warehouse-label.util';
 import { BUSINESS_ROLES, DEFAULT_ROLES } from '../../common/constants/roles.constant';
 import { NO_ASSIGNED_WAREHOUSE_MESSAGE } from '../../common/guards/warehouse-scope.guard';
 import {
@@ -193,7 +194,7 @@ export class MaterialsService {
     if (!wh) throw new NotFoundException(`Không tìm thấy kho ${warehouseId}`);
     if (wh.code !== actor.warehouseScope) {
       throw new ForbiddenException(
-        `Bạn phụ trách kho '${actor.warehouseScope}', không ghi tồn kho ban đầu vào "${wh.name}" được - bỏ trống số tồn ban đầu hoặc nhờ thủ kho kho đó / Admin`,
+        `Bạn phụ trách kho '${await warehouseNameOf(this.prisma, actor.warehouseScope)}', không ghi tồn kho ban đầu vào "${wh.name}" được - bỏ trống số tồn ban đầu hoặc nhờ thủ kho kho đó / Admin`,
       );
     }
   }

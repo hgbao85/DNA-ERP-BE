@@ -37,6 +37,9 @@ export const kcsDefectOverMessage = (
 ): string =>
   `${piece}: đã ghi ${recorded} lỗi, thêm ${qty} là ${recorded + qty}, nhiều hơn ${unchecked} mảnh đang chờ nhập đạt. Mảnh sửa xong lại lỗi thì xác nhận để ghi tiếp; ghi trùng thì bỏ.`;
 
+/** Khoá riêng của tin báo lỗi 1 dòng: id dòng lỗi trùng số được với id kết quả quét, không đóng theo (loại, id) được. */
+const defectNoticeKey = (id: string): string => `KCS_CK_DEFECT:${id}`;
+
 @Injectable()
 export class KcsCkDefectsService {
   private readonly logger = new Logger(KcsCkDefectsService.name);
@@ -193,6 +196,7 @@ export class KcsCkDefectsService {
     try {
       await this.notifications.emit('TRANSFER_CHECK_DEFECT_FOUND', {
         entityId: created.id.toString(),
+        dedupeKey: defectNoticeKey(created.id.toString()),
         params: {
           piCode: lenhCode,
           pieceName: bomPiece.piece.name,
@@ -220,6 +224,15 @@ export class KcsCkDefectsService {
     });
     if (count !== 1) {
       throw new ConflictException('Dòng lỗi này không có hoặc đã huỷ rồi - tải lại');
+    }
+    // T3-19 (26/12/2026): dòng ghi nhầm đã huỷ thì tin báo lỗi của nó cũng hết việc.
+    try {
+      await this.notifications.resolveByDedupeKey(
+        'TRANSFER_CHECK_DEFECT_FOUND',
+        defectNoticeKey(parseBigIntId(id).toString()),
+      );
+    } catch (error) {
+      this.logger.error(`Không đóng được tin lỗi chuyền kiểm ${id}: ${(error as Error).message}`);
     }
   }
 

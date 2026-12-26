@@ -477,12 +477,13 @@ export class MaterialsDueService {
         ),
         materialRemainingTotal: 0,
       });
+      // D13 (26/12/2026): tách theo kho nhận - đơn làm tròn riêng từng kho.
       groupKeys.push(
-        `${materialId}|${l.spec ?? ''}|${l.stockLengthMm ?? ''}|${order ? String(order.id) : ''}`,
+        `${materialId}|${l.spec ?? ''}|${l.stockLengthMm ?? ''}|${order ? String(order.id) : ''}|${whCode ?? ''}`,
       );
     }
 
-    // Tổng còn thiếu theo vật tư (quyết định 22/12): khoá materialId|spec|stockLengthMm|supplierOrderId, tính TRƯỚC khi lọc người xem / view.
+    // Tổng còn thiếu theo vật tư (quyết định 22/12): khoá materialId|spec|stockLengthMm|supplierOrderId|kho nhận, tính TRƯỚC khi lọc người xem / view.
     const totals = new Map<string, number>();
     rows.forEach((r, i) =>
       totals.set(groupKeys[i], (totals.get(groupKeys[i]) ?? 0) + r.remainingQty),

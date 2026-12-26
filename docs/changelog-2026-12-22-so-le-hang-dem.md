@@ -208,7 +208,7 @@ cảnh báo) và báo 4 lỗi. Đã sửa, test viết trước và đỏ đúng
     một phần hàng thì có thể cùng giảm số mua.
   - Sửa cách viết hoặc điền thêm quy cách nệm trong định mức SAU khi đã ký: máy coi là quy cách khác và mua đủ lại, người mua nhận tin
     "nhu cầu giảm" của quy cách cũ để chỉnh.
-  - Huỷ SKU mà vật tư (hoặc quy cách) chỉ SKU đó dùng: dòng mua về 0 nhưng phần tồn đang giữ chỉ nhả khi cả lệnh Kết thúc.
+  - Huỷ SKU mà vật tư (hoặc quy cách) chỉ SKU đó dùng: dòng mua về 0 nhưng phần tồn đang giữ chỉ nhả khi cả lệnh Kết thúc. **Đã sửa 26/12.**
   - Nút đó không hạ số cần của dòng đã ký (chỉ báo người mua "nhu cầu giảm"); huỷ SKU, nạp lại định mức và Thay phiếu (25/12) mới hạ.
   - Phần hao không được giữ chỗ: 2 lệnh đều đã đủ nhu cầu gốc, chỉ thiếu phần hao thì có thể cùng trông vào một phần tồn dư, không mua lại.
 - Không migration, không biến môi trường mới.
@@ -273,12 +273,12 @@ cảnh báo) và báo 4 lỗi. Đã sửa, test viết trước và đỏ đúng
   tsc, eslint, 18 ca vitest đạt; bấm thử hộp Thay phiếu và Lịch sử đã mua ở màn rộng và 375 px.
 - Giới hạn đã biết (có từ trước, chưa sửa):
   - Huỷ SKU đã xuất vật tư tiêu hao: phần đã xuất cho SKU huỷ vẫn được tính là "đã có" cho SKU còn chạy, nên có thể mua thiếu.
-  - Bước chạy bù sau khi máy chủ khởi động lại không hạ dòng mua của SKU huỷ, Admin bấm "Tạo lại".
-  - Trang Tệp đính kèm (Admin) ghi số 0 cho dòng Cần mua 0 đã nhận hàng.
+  - Bước chạy bù sau khi máy chủ khởi động lại không hạ dòng mua của SKU huỷ, Admin bấm "Tạo lại". **Đã sửa 26/12.**
+  - Trang Tệp đính kèm (Admin) ghi số 0 cho dòng Cần mua 0 đã nhận hàng. **Đã sửa 26/12.**
   - Sắt cây: nhu cầu tăng mà phần đặt dư đã che (cần 40, đặt 50, nay cần 48) thì "Cần mua" chưa tăng theo, Kho nhận 50 chỉ giữ cho lệnh 40;
-    xuất sắt cho lệnh bị chặn ở 40 tới lần duyệt phương án cắt sau.
+    xuất sắt cho lệnh bị chặn ở 40 tới lần duyệt phương án cắt sau. **Đã sửa 26/12.**
   - Vật tư tiêu hao có ô "Làm tròn khi mua" = có: nhận quy đổi ra số lẻ rồi tính lại thì có thể sinh thêm dòng mua dưới 1 đơn vị, ký thì
-    mua thừa 1. Ô để trống thì không bị.
+    mua thừa 1. Ô để trống thì không bị. **Đã sửa 26/12.**
   - Hai lượt cùng ghi tin "nhu cầu giảm" sát nhau thì tin có thể hiện số cũ tới lượt tính lại sau. Số mua không bị ảnh hưởng.
 - Giới hạn của bản này: nhu cầu tăng trong phần đặt dư rồi giảm về đúng mức lúc ký (ký cần 100, đặt 200, lên 150, về 100) thì vẫn báo "nhu cầu
   giảm" vì máy chỉ nhớ số cần 150. Tin đúng số, chỉ thừa. Sắt cây: Kho nhận quá số cần lúc ký rồi duyệt lại phương án cắt thì tin có thể

@@ -20,6 +20,7 @@ import { PRISMA_SERVICE, PrismaServiceType, PrismaTx } from '../../prisma/prisma
 import { CreateMaterialYieldRecipeDto } from './dto/create-material-yield-recipe.dto';
 import type { OwnGoodsSupply } from '../../common/utils/own-goods-supply.util';
 import { loadRecipeOutputSupply } from './recipe-output-supply.util';
+import { addBarNeed } from '../production-invoices/non-steel-demand.util';
 import { MaterialYieldRecipeDemandItemResponseDto } from './dto/material-yield-recipe-demand-item-response.dto';
 import { MaterialYieldRecipeResponseDto } from './dto/material-yield-recipe-response.dto';
 import { UpdateMaterialYieldRecipeDto } from './dto/update-material-yield-recipe.dto';
@@ -34,6 +35,12 @@ const RECIPE_INCLUDE = {
   },
 } satisfies Prisma.MaterialYieldRecipeInclude;
 type RecipeWithRefs = Prisma.MaterialYieldRecipeGetPayload<{ include: typeof RECIPE_INCLUDE }>;
+
+const round4 = (n: number): number => Math.round(n * 10_000) / 10_000;
+
+/** Số thanh nguyên liệu vào để ra `output` vật tư ra. */
+const barsFor = (output: number, piecesPerBar: number): number =>
+  piecesPerBar > 0 ? Math.ceil(output / piecesPerBar) : 0;
 
 /**
  * Định mức "vật tư thành phẩm không gắn piece" (2026-10-01, nhóm con VTTP của Sắt - xem doc comment
@@ -222,21 +229,14 @@ export class MaterialYieldRecipesService {
     );
     if (requiredByMaterial.size === 0) return [];
 
-    const stockRows = await this.prisma.stockQuant.findMany({
-      where: { materialId: { in: outputMaterialIds } },
-    });
-    // Chỉ tính tồn thật ở kho gốc của vật tư ra (Material.warehouseId). Kho PRODUCTION là kho ảo: vật
-    // tư ra đã sản xuất xong được ghi âm ở đó nên cộng dồn cả kho sẽ triệt tiêu tồn thật (vd 600 ở
-    // Phôi Sơn Hàn + (−600) ở PRODUCTION = 0), làm đề xuất mua đòi thêm nguyên liệu không cần thiết.
-    const onHandByMaterialWarehouse = new Map<string, number>();
-    for (const s of stockRows) {
-      if (s.materialId == null) continue;
-      const key = `${s.materialId}:${s.warehouseId}`;
-      onHandByMaterialWarehouse.set(
-        key,
-        (onHandByMaterialWarehouse.get(key) ?? 0) + s.qty.toNumber(),
-      );
-    }
+    // 26/12/2026 (D11): cùng nguồn đọc với luồng mua - kho theo xưởng của lệnh, chừa phần lệnh khác còn cần, biết phần đã đan.
+    const supplyByMaterial = await this.getOutputSupply(piId, [
+      ...new Set(
+        recipes
+          .filter((r) => requiredByMaterial.has(String(r.outputMaterialId)))
+          .map((r) => r.outputMaterialId),
+      ),
+    ]);
 
     const countableList = this.countableUnits
       ? await this.countableUnits.list()
@@ -246,10 +246,33 @@ export class MaterialYieldRecipesService {
       const key = recipe.outputMaterialId.toString();
       const requiredOutputQty = requiredByMaterial.get(key);
       if (requiredOutputQty == null) continue;
-      const ownWarehouseId = recipe.outputMaterial.warehouseId;
-      const onHandOutputQty =
-        (ownWarehouseId != null && onHandByMaterialWarehouse.get(`${key}:${ownWarehouseId}`)) || 0;
-      const shortfallOutputQty = Math.max(0, requiredOutputQty - onHandOutputQty);
+      const supply = supplyByMaterial.get(key);
+      const onHandOutputQty = supply?.usable ?? 0;
+      // Làm tròn 4 số lẻ: sai số cộng tồn không được đẻ thêm 1 thanh khi làm tròn lên.
+      const shortfallOutputQty = round4(
+        Math.max(0, requiredOutputQty - (supply?.taken ?? 0) - onHandOutputQty),
+      );
+      const requiredInputQty = barsFor(shortfallOutputQty, recipe.piecesPerBar);
+      // Trần cả lệnh trừ đã xuất - đúng công thức lúc bấm xuất (remainingQuotaInTx), nên không trừ 2 lần ở màn hình.
+      const issued = await this.prisma.materialYieldRecipeIssue.aggregate({
+        where: { productionInvoiceId: piId, recipeId: recipe.id },
+        _sum: { issuedQty: true },
+      });
+      const issuedQty = issued._sum.issuedQty?.toNumber() ?? 0;
+      const quotaLeft = round4(barsFor(requiredOutputQty, recipe.piecesPerBar) - issuedQty);
+      // Vòng 2 (26/12/2026): thanh đã xuất mà chưa làm cũng phủ phần còn thiếu (lệnh dùng được chân có sẵn trong kho thì không mời
+      // xuất thêm). Chân KCS loại đã tốn thanh như chân đạt, tính vào phần đã làm để còn xuất bù được.
+      const scrapped = await this.prisma.qcReview.aggregate({
+        where: { materialYieldStepBundle: { productionInvoiceId: piId, recipeId: recipe.id } },
+        _sum: { failedQty: true },
+      });
+      const need = { bars: 0, lifetimeBars: 0 };
+      addBarNeed(need, {
+        missing: shortfallOutputQty,
+        made: (supply?.made ?? 0) + (scrapped._sum.failedQty ?? 0),
+        perBar: recipe.piecesPerBar,
+      });
+      const barsLeft = round4(need.lifetimeBars - issuedQty);
       result.push(
         new MaterialYieldRecipeDemandItemResponseDto({
           recipeId: recipe.id.toString(),
@@ -263,7 +286,9 @@ export class MaterialYieldRecipesService {
           inputMaterialCode: recipe.inputMaterial.code,
           inputMaterialName: recipe.inputMaterial.name,
           inputMaterialUnit: recipe.inputMaterial.unit,
-          requiredInputQty: Math.ceil(shortfallOutputQty / recipe.piecesPerBar),
+          requiredInputQty,
+          outputToMakeQty: round4(shortfallOutputQty + (supply?.made ?? 0)),
+          inputToIssueQty: Math.max(0, Math.min(requiredInputQty, barsLeft, quotaLeft)),
           countable: materialRoundsUp(
             {
               unit: recipe.outputMaterial.unit,
@@ -300,7 +325,7 @@ export class MaterialYieldRecipesService {
     if (recipe.sharedPoolSince) return 0;
     const required = await this.requiredOutputByMaterial(db, piId, [recipe.outputMaterialId]);
     const output = required.get(recipe.outputMaterialId.toString()) ?? 0;
-    return recipe.piecesPerBar > 0 ? Math.ceil(output / recipe.piecesPerBar) : 0;
+    return barsFor(output, recipe.piecesPerBar);
   }
 
   /** Σ vật tư ra (theo định mức, includeInWeaving) của mọi lệnh SX thuộc PI, theo vật tư. */

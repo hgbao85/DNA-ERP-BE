@@ -59,7 +59,7 @@ describe('assertFinishedGoodsKeeper', () => {
     const call = () => assertFinishedGoodsKeeper(user, { warehouseCode: null }, null, ACTION);
     expect(call).toThrow(ForbiddenException);
     expect(call).toThrow(
-      'SKU này chưa chọn kho thành phẩm - chỉ Admin được ghi đóng gói; nhờ QLSX chọn kho thành phẩm cho SKU',
+      'SKU này chưa chọn kho thành phẩm - chỉ Admin được ghi đóng gói; nhờ KHSX chọn kho thành phẩm cho SKU',
     );
   });
 });

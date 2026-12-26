@@ -54,7 +54,7 @@ describe('MaterialIssuesService', () => {
     productionInvoiceItem: { findUniqueOrThrow: jest.Mock };
     material: { findUnique: jest.Mock };
     consumableBom: { findUnique: jest.Mock; findMany: jest.Mock };
-    warehouse: { findUniqueOrThrow: jest.Mock };
+    warehouse: { findUniqueOrThrow: jest.Mock; findUnique: jest.Mock };
     $executeRaw: jest.Mock;
     $queryRaw: jest.Mock;
     $transaction: jest.Mock;
@@ -138,6 +138,9 @@ describe('MaterialIssuesService', () => {
         findMany: jest.fn().mockResolvedValue([]),
       },
       warehouse: {
+        findUnique: jest.fn(({ where }: { where: { code: string } }) =>
+          Promise.resolve({ name: where.code === 'thanh-pham' ? 'Kho Thành phẩm' : 'Kho Vật tư' }),
+        ),
         findUniqueOrThrow: jest
           .fn()
           .mockImplementation(({ where }: { where: { code: string } }) =>
@@ -268,6 +271,13 @@ describe('MaterialIssuesService', () => {
         ForbiddenException,
       );
       expect(prisma.materialIssue.create).not.toHaveBeenCalled();
+    });
+
+    it('T3-16: câu chặn kho ghi tên kho, không ghi mã kho', async () => {
+      const err = await service.create('1', dto, 'user-1', 'thanh-pham').catch((e: Error) => e);
+      expect((err as Error).message).toBe(
+        "Bạn bị giới hạn ở kho 'Kho Thành phẩm', không được xuất vật tư tiêu hao từ kho 'Kho Vật tư'",
+      );
     });
 
     it('cho phép caller không có warehouseScope (tổng kho)', async () => {
@@ -717,6 +727,22 @@ describe('MaterialIssuesService', () => {
   });
 
   describe('getIssuePlan', () => {
+    it('T3-05: thủ kho bị gắn 1 kho chỉ thấy vật tư kho đó xuất được; không gắn kho thấy hết', async () => {
+      const other = { id: 31n, code: 'DAY-HAN', name: 'Dây hàn', warehouseId: 8n };
+      prisma.consumableBom.findMany.mockResolvedValue([
+        { ...consumableBomRow, material: { ...material, warehouseId: 2n } },
+        {
+          ...consumableBomRow,
+          materialId: 31n,
+          material: { ...other, warehouse: { id: 8n, code: 'kho-son' } },
+        },
+      ]);
+
+      const scoped = await service.getIssuePlan('1', 'vat-tu-tp');
+      expect(scoped.map((r) => r.materialId)).toEqual(['30']);
+      expect(await service.getIssuePlan('1', null)).toHaveLength(2);
+    });
+
     it('chưa xuất gì vẫn trả về 1 dòng với remainingToIssue = requiredQty', async () => {
       prisma.consumableBom.findMany.mockResolvedValue([{ ...consumableBomRow, material }]);
 

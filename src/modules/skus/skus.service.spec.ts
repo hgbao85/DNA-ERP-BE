@@ -95,6 +95,7 @@ describe('SkusService', () => {
     user: { findMany: jest.Mock };
     $transaction: jest.Mock;
     $executeRawUnsafe: jest.Mock;
+    $queryRaw: jest.Mock;
   };
 
   const mfgProduct = { id: 2n, factoryCode: 'SKU-01', name: 'Ghe A' };
@@ -244,6 +245,8 @@ describe('SkusService', () => {
       user: { findMany: jest.fn().mockResolvedValue([]) },
       $transaction: jest.fn((cb: (tx: unknown) => unknown) => Promise.resolve(cb(prisma))),
       $executeRawUnsafe: jest.fn(),
+      // T3-08: trạng thái đọc lại (khoá dòng) lúc nộp định mức.
+      $queryRaw: jest.fn().mockResolvedValue([{ status: 'IN_PROGRESS' }]),
     };
     bomRevisionsService = {
       create: jest.fn(),
@@ -604,16 +607,21 @@ describe('SkusService', () => {
       prisma.segmentSpec.upsert.mockResolvedValue({ id: 40n });
       prisma.planForm.update.mockResolvedValue(planForm({ status: 'IN_PROGRESS' }));
 
-      await service.updateManhQuota('5', {
-        pieces: [
-          {
-            name: 'Manh tua',
-            qtyPerUnit: 2,
-            segments: [{ materialId: '30', cutLengthMm: 930, qtyPerPiece: 4 }],
-          },
-        ],
-        enteredBy: 'NV Sat',
-      });
+      await service.updateManhQuota(
+        '5',
+        {
+          pieces: [
+            {
+              name: 'Manh tua',
+              qtyPerUnit: 2,
+              segments: [{ materialId: '30', cutLengthMm: 930, qtyPerPiece: 4 }],
+            },
+          ],
+          enteredBy: 'NV Sat',
+        },
+        'admin-1',
+        ['ADMIN'],
+      );
 
       expect(prisma.planForm.update).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -627,6 +635,26 @@ describe('SkusService', () => {
         }),
       );
     });
+
+    it.each(['manh', 'detail'] as const)(
+      'T3-08: đang chờ Giám đốc duyệt thì người không phải Admin nộp lại định mức %s bị 409, không ghi',
+      async (track) => {
+        prisma.planForm.findUnique.mockResolvedValue(planForm({ status: 'WAITING_BOSS_APPROVAL' }));
+        prisma.bomRevision.findFirst.mockResolvedValue({ id: 10n, status: 'DRAFT' });
+        prisma.$queryRaw.mockResolvedValue([{ status: 'WAITING_BOSS_APPROVAL' }]);
+        prisma.planForm.update.mockResolvedValue(planForm({ status: 'IN_PROGRESS' }));
+        const submit =
+          track === 'manh'
+            ? service.updateManhQuota('5', {
+                pieces: [{ name: 'Manh tua', qtyPerUnit: 2, segments: [] }],
+                enteredBy: 'NV Sat',
+              })
+            : service.updateDetailQuota('5', { detailLines: [], enteredBy: 'NV Son' });
+
+        await expect(submit).rejects.toThrow('đang chờ Giám đốc duyệt');
+        expect(prisma.planForm.update).not.toHaveBeenCalled();
+      },
+    );
 
     it('rejects a segment whose material belongs to a different group', async () => {
       prisma.planForm.findUnique.mockResolvedValue(planForm({ status: 'IN_PROGRESS' }));

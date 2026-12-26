@@ -54,6 +54,7 @@ describe('SupplierOrdersService (bản v8 mục 4.10 - đơn đặt hàng NCC)',
     applyBossApproveTx: jest.Mock;
     finishBossApprove: jest.Mock;
     notifyIfFullyPurchased: jest.Mock;
+    refreshCreatedNotice: jest.Mock;
     refreshDemandDrops: jest.Mock;
     afterSupplierOrderRevised: jest.Mock;
     afterUnneededLinesClosed: jest.Mock;
@@ -162,6 +163,7 @@ describe('SupplierOrdersService (bản v8 mục 4.10 - đơn đặt hàng NCC)',
       applyBossApproveTx: jest.fn().mockResolvedValue(undefined),
       finishBossApprove: jest.fn().mockResolvedValue({}),
       notifyIfFullyPurchased: jest.fn().mockResolvedValue(undefined),
+      refreshCreatedNotice: jest.fn().mockResolvedValue(undefined),
       refreshDemandDrops: jest.fn().mockResolvedValue(undefined),
       afterSupplierOrderRevised: jest.fn().mockResolvedValue(undefined),
       afterUnneededLinesClosed: jest.fn().mockResolvedValue(undefined),
@@ -824,6 +826,8 @@ describe('SupplierOrdersService (bản v8 mục 4.10 - đơn đặt hàng NCC)',
       expect(prisma.purchaseProposalItem.create).not.toHaveBeenCalled();
       // 13/11/2026: đề xuất đủ hàng nhờ đóng phần thiếu cũng phải báo "đủ hàng" (kiểm sau commit theo từng đề xuất).
       expect(proposals.notifyIfFullyPurchased).toHaveBeenCalledWith(300n, 'buyer-1');
+      // E10 (26/12/2026): đóng phần thiếu xong thì xét lại số trong tin "n vật tư cần mua".
+      expect(proposals.refreshCreatedNotice).toHaveBeenCalledWith(300n);
     });
 
     it('đóng xong tính lại các lệnh có dòng vừa đóng (trừ sắt cây), rồi mới báo "đủ hàng"', async () => {

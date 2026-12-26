@@ -721,6 +721,7 @@ export class SkusService {
 
     const updated = await this.prisma.$transaction(
       async (tx) => {
+        await this.assertNotWaitingBoss(tx, pf, actorRoles);
         // L7 16/11: Admin ghi đè không sửa thẳng bản ACTIVE nữa - ghi lên 1 bản sao mới rồi kích hoạt (cuối transaction),
         // lệnh đang chạy giữ bản cũ. Xem BomRevisionsService.forkForAdminOverride.
         const targetRevisionId = revision.isAdminOverride
@@ -922,6 +923,7 @@ export class SkusService {
         if (!dto.detailLines) {
           throw new BadRequestException('detail-quota yêu cầu field "detailLines"');
         }
+        await this.assertNotWaitingBoss(tx, pf, actorRoles);
         // L7 16/11: cùng cách với updateManhQuota - ghi đè lên bản sao mới, lệnh đang chạy giữ bản cũ.
         const targetRevisionId = revision.isAdminOverride
           ? (overrideRevisionId = await this.bomRevisionsService.forkForAdminOverride(
@@ -1810,6 +1812,26 @@ export class SkusService {
   }
 
   // ─── Ghi định mức quan hệ thật (Việc 2) ──────────────────────────────────────
+
+  /**
+   * T3-08 (26/12/2026, quản lý đã chốt 20/11): phiếu đang chờ Giám đốc duyệt thì người không phải Admin không nộp lại định mức
+   * được - trước đây nộp lại kéo phiếu về đang làm, Giám đốc đang xem bấm duyệt thì báo lỗi. Gọi TRONG transaction, khoá dòng
+   * phiếu để không chen với lúc gửi Giám đốc / Giám đốc duyệt.
+   */
+  private async assertNotWaitingBoss(
+    tx: PrismaTx,
+    pf: PlanFormWithRefs,
+    actorRoles: string[],
+  ): Promise<void> {
+    if (actorRoles.includes(DEFAULT_ROLES.ADMIN)) return;
+    const [row] = await tx.$queryRaw<{ status: PlanFormStatus }[]>`
+      SELECT "status"::text AS "status" FROM "plan_forms" WHERE "id" = ${pf.id} FOR UPDATE`;
+    if (row?.status === PlanFormStatus.WAITING_BOSS_APPROVAL) {
+      throw new ConflictException(
+        `SKU ${pf.mfgProduct.factoryCode} đang chờ Giám đốc duyệt - nhờ Giám đốc từ chối rồi mới sửa`,
+      );
+    }
+  }
 
   /**
    * 1 PlanForm sở hữu đúng 1 BomRevision (sourcePlanFormId @unique) - tạo lười ở lần ghi

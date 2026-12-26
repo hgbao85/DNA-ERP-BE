@@ -24,7 +24,7 @@ describe('StockLedgerService', () => {
       findMany: jest.Mock;
       count: jest.Mock;
     };
-    warehouse: { findMany: jest.Mock };
+    warehouse: { findMany: jest.Mock; findUnique: jest.Mock };
     warehouseTransfer: { findMany: jest.Mock };
     productionBatch: { findMany: jest.Mock };
     material: { findUnique: jest.Mock };
@@ -74,7 +74,10 @@ describe('StockLedgerService', () => {
         findMany: jest.fn(),
         count: jest.fn(),
       },
-      warehouse: { findMany: jest.fn().mockResolvedValue([fromWh, toWh]) },
+      warehouse: {
+        findMany: jest.fn().mockResolvedValue([fromWh, toWh]),
+        findUnique: jest.fn().mockResolvedValue({ name: 'Kho Thành phẩm' }),
+      },
       warehouseTransfer: { findMany: jest.fn().mockResolvedValue([]) },
       productionBatch: { findMany: jest.fn().mockResolvedValue([]) },
       material: { findUnique: jest.fn().mockResolvedValue(null) },
@@ -308,14 +311,14 @@ describe('StockLedgerService', () => {
     });
 
     it('rejects a scoped caller whose warehouseScope touches neither leg of the entry', async () => {
-      await expect(
-        service.adjust(
-          { fromWarehouseId: '1', toWarehouseId: '2', materialId: '10', qty: 5, note: 'kiểm kê' },
-          'idem-key-3',
-          'user-1',
-          'thanh-pham',
-        ),
-      ).rejects.toThrow(ForbiddenException);
+      const call = service.adjust(
+        { fromWarehouseId: '1', toWarehouseId: '2', materialId: '10', qty: 5, note: 'kiểm kê' },
+        'idem-key-3',
+        'user-1',
+        'thanh-pham',
+      );
+      await expect(call).rejects.toThrow(ForbiddenException);
+      await expect(call).rejects.toThrow("giới hạn ở kho 'Kho Thành phẩm'");
       expect(prisma.stockLedger.create).not.toHaveBeenCalled();
     });
 

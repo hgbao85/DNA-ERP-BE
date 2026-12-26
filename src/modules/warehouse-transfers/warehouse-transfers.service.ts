@@ -17,6 +17,7 @@ import {
   Warehouse,
   WarehouseKind,
 } from '../../generated/prisma/client';
+import { warehouseNameOf } from '../../common/utils/warehouse-label.util';
 import { Paginated } from '../../common/dto/paginated-response.dto';
 import { lockBusinessKey } from '../../common/utils/advisory-lock.util';
 import { parseBigIntId } from '../../common/utils/parse-bigint-id.util';
@@ -314,7 +315,7 @@ export class WarehouseTransfersService {
     }
 
     // Kho nguồn tạo phiếu - scope phải khớp fromWarehouse (kho đích chỉ tham gia lúc confirm()).
-    this.assertWarehouseScope(warehouseScope, fromWarehouse.code, 'tạo phiếu chuyển kho từ');
+    await this.assertWarehouseScope(warehouseScope, fromWarehouse.code, 'tạo phiếu chuyển kho từ');
 
     // Quyết định nghiệp vụ: bỏ ràng buộc chuỗi kho cố định cho vật tư tiêu hao (trước đây chỉ được
     // đi đúng 1 bước Phôi sơn hàn → Vật tư TP → Thành phẩm qua isValidTransferRoute()) - thủ kho
@@ -564,7 +565,7 @@ export class WarehouseTransfersService {
       this.findWarehouseOrThrow(toWarehouseId),
     ]);
 
-    this.assertWarehouseScope(warehouseScope, fromWarehouse.code, 'tạo phiếu chuyển kho từ');
+    await this.assertWarehouseScope(warehouseScope, fromWarehouse.code, 'tạo phiếu chuyển kho từ');
 
     // Đợt 7: mảnh Phước An hàn xong -> kho Sơn Phú An (kho Hàn chuyển sang kho Sơn của XƯỞNG KHÁC, có phiếu ký). Trong cùng xưởng
     // không lập phiếu (user chốt 09/11) - nên Hàn -> Sơn cùng xưởng không phải 1 tuyến hợp lệ.
@@ -950,7 +951,7 @@ export class WarehouseTransfersService {
     warehouseScope: string | null,
   ): Promise<WarehouseTransferDetailResponseDto> {
     const transfer = await this.findOneOrThrow(id);
-    this.assertScopeTouchesTransfer(warehouseScope, transfer);
+    await this.assertScopeTouchesTransfer(warehouseScope, transfer);
     return this.toDetailResponseDto(transfer);
   }
 
@@ -967,7 +968,7 @@ export class WarehouseTransfersService {
       );
     }
     // Kho đích xác nhận.
-    this.assertWarehouseScope(
+    await this.assertWarehouseScope(
       warehouseScope,
       transfer.toWarehouse.code,
       'xác nhận phiếu chuyển kho tới',
@@ -1138,7 +1139,7 @@ export class WarehouseTransfersService {
         `Phiếu chuyển kho ${id} đang ở trạng thái ${transfer.status} - chỉ PENDING mới từ chối được`,
       );
     }
-    this.assertWarehouseScope(
+    await this.assertWarehouseScope(
       warehouseScope,
       transfer.toWarehouse.code,
       'từ chối phiếu chuyển kho tới',
@@ -1205,7 +1206,11 @@ export class WarehouseTransfersService {
   ): Promise<WarehouseTransferResponseDto> {
     const transfer = await this.findOneOrThrow(id);
     this.assertPendingWorkshopMove(transfer);
-    this.assertWarehouseScope(warehouseScope, transfer.fromWarehouse.code, 'huỷ phiếu chuyển từ');
+    await this.assertWarehouseScope(
+      warehouseScope,
+      transfer.fromWarehouse.code,
+      'huỷ phiếu chuyển từ',
+    );
     const rejectionReason = `Kho gửi huỷ phiếu: ${reason.trim()}`;
     const cancelled = await this.prisma.$transaction(async (tx) => {
       const { count } = await tx.warehouseTransfer.updateMany({
@@ -1253,7 +1258,7 @@ export class WarehouseTransfersService {
   ): Promise<WarehouseTransferResponseDto> {
     const transfer = await this.findOneOrThrow(id);
     this.assertPendingWorkshopMove(transfer);
-    this.assertWarehouseScope(
+    await this.assertWarehouseScope(
       warehouseScope,
       transfer.fromWarehouse.code,
       'đổi nơi nhận phiếu chuyển từ',
@@ -1600,29 +1605,29 @@ export class WarehouseTransfersService {
   }
 
   /** null = tổng kho (BOSS/ADMIN), thấy mọi kho - không có gì để chặn. */
-  private assertWarehouseScope(
+  private async assertWarehouseScope(
     warehouseScope: string | null,
     requiredCode: string,
     actionLabel: string,
-  ): void {
+  ): Promise<void> {
     if (warehouseScope && warehouseScope !== requiredCode) {
       throw new ForbiddenException(
-        `Bạn bị giới hạn ở kho '${warehouseScope}', không được ${actionLabel} kho '${requiredCode}'`,
+        `Bạn bị giới hạn ở kho '${await warehouseNameOf(this.prisma, warehouseScope)}', không được ${actionLabel} kho '${await warehouseNameOf(this.prisma, requiredCode)}'`,
       );
     }
   }
 
-  private assertScopeTouchesTransfer(
+  private async assertScopeTouchesTransfer(
     warehouseScope: string | null,
     transfer: WarehouseTransferWithRefs,
-  ): void {
+  ): Promise<void> {
     if (!warehouseScope) return;
     if (
       warehouseScope !== transfer.fromWarehouse.code &&
       warehouseScope !== transfer.toWarehouse.code
     ) {
       throw new ForbiddenException(
-        `Bạn bị giới hạn ở kho '${warehouseScope}', không liên quan tới phiếu chuyển kho này`,
+        `Bạn bị giới hạn ở kho '${await warehouseNameOf(this.prisma, warehouseScope)}', không liên quan tới phiếu chuyển kho này`,
       );
     }
   }
@@ -1662,7 +1667,7 @@ export class WarehouseTransfersService {
     }
     const piId = parseBigIntId(productionInvoiceId);
     const fromWarehouse = await this.findWarehouseOrThrow(parseBigIntId(fromWarehouseId));
-    this.assertWarehouseScope(warehouseScope, fromWarehouse.code, 'tạo phiếu chuyển kho từ');
+    await this.assertWarehouseScope(warehouseScope, fromWarehouse.code, 'tạo phiếu chuyển kho từ');
 
     const transfer = await this.prisma.$transaction(
       async (tx) => {

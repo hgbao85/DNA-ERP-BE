@@ -297,8 +297,14 @@ describe('PurchaseReceiptsService.receive - rà soát 23/12', () => {
       });
       // afterItemReceipt thật: dòng vừa nhận thành PURCHASED thì gọi notifyIfFullyPurchased.
       proposals.afterItemReceipt.mockImplementation(
-        (l: ReceiveLine, _q: number, saved: { status?: PurchaseProposalStatus }) =>
-          saved.status === PurchaseProposalStatus.PURCHASED
+        (
+          l: ReceiveLine,
+          _q: number,
+          saved: { status?: PurchaseProposalStatus },
+          _u: string,
+          notifyFull = true,
+        ) =>
+          notifyFull && saved.status === PurchaseProposalStatus.PURCHASED
             ? (proposals.notifyIfFullyPurchased(l.proposal.id, 'u') as Promise<void>)
             : Promise.resolve(),
       );
@@ -318,6 +324,18 @@ describe('PurchaseReceiptsService.receive - rà soát 23/12', () => {
       const recomputeAt = order.indexOf('tx-recompute');
       expect(recomputeAt).toBeGreaterThanOrEqual(0);
       expect(recomputeAt).toBeLessThan(order.indexOf('commit'));
+    });
+
+    it('E17: 1 phiếu nhận đủ 2 dòng cùng đề xuất -> tin "đủ hàng" đúng 1 lần', async () => {
+      setup([line('Cái', 1n, 2), line('Cái', 2n, 2)]);
+      useDistinctTx();
+      proposals.applyItemReceipt.mockImplementation((_tx: unknown, input: { line: ReceiveLine }) =>
+        Promise.resolve({ id: input.line.item.id, status: PurchaseProposalStatus.PURCHASED }),
+      );
+      proposalStatus = PurchaseProposalStatus.PURCHASED;
+      await receive({ unitRateQty: 4, deliveredQty: 4 }, ['1', '2']);
+      expect(proposals.notifyIfFullyPurchased).toHaveBeenCalledTimes(1);
+      expect(order.indexOf('notify')).toBeGreaterThan(order.indexOf('commit'));
     });
 
     it('V1: tin "đủ hàng" gửi sau commit, đúng 1 lần (đề xuất 3 dòng cùng đóng phần lố)', async () => {

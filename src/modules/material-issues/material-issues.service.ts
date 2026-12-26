@@ -17,6 +17,7 @@ import {
   ProductionOrder,
   StockLedgerRefType,
 } from '../../generated/prisma/client';
+import { warehouseNameOf } from '../../common/utils/warehouse-label.util';
 import { CountableUnitsService } from '../../common/countable-units/countable-units.service';
 import {
   DEFAULT_COUNTABLE_UNITS,
@@ -47,7 +48,7 @@ import { RealtimeService } from '../../realtime/realtime.service';
 import { RealtimeEntity, RealtimeEntityAction } from '../../realtime/realtime.contract';
 import { StockLedgerService } from '../stock/stock-ledger.service';
 import { StockReservationsService } from '../stock/stock-reservations.service';
-import { WorkshopWarehouseResolver } from '../stock/workshop-warehouse.util';
+import { WarehouseLike, WorkshopWarehouseResolver } from '../stock/workshop-warehouse.util';
 import { CreateMaterialIssueDto } from './dto/create-material-issue.dto';
 import { ListMaterialIssuesQueryDto } from './dto/list-material-issues-query.dto';
 import { MaterialIssuePlanItemResponseDto } from './dto/material-issue-plan-item-response.dto';
@@ -227,7 +228,7 @@ export class MaterialIssuesService {
     );
     // Gate theo ĐÚNG instance kho vật lý của vật tư này (không chỉ cùng gia đình vat-tu-tp) - Thủ
     // kho của vat-tu-tp-2 không được xuất vật tư đang thật sự nằm ở kho vat-tu-tp gốc và ngược lại.
-    this.assertWarehouseScope(warehouseScope, warehouse.code);
+    await this.assertWarehouseScope(warehouseScope, warehouse.code);
     return { order, materialBigId, warehouse, dto, countable };
   }
 
@@ -288,7 +289,7 @@ export class MaterialIssuesService {
         throw new BadRequestException(
           `Số lượng xuất (${fmtVnQty(dto.issuedQty)}) vượt quá số lượng còn có thể xuất cho vật tư ${dto.materialId} ` +
             `công đoạn ${dto.stage} (định mức ${fmtVnQty(plannedQty)}, đã xuất ${fmtVnQty(issuedSoFar)}, còn ${fmtVnQty(cap)}` +
-            (countable && cap !== remaining
+            (countable && cap !== remaining && cap > 0
               ? ` (phần còn lại theo định mức ${fmtVnQty(remaining)}, được xuất làm tròn lên)`
               : '') +
             ')',
@@ -465,7 +466,10 @@ export class MaterialIssuesService {
   }
 
   /** "Cần xuất bao nhiêu" theo (material, stage) - query trực tiếp, không có bảng cache riêng. */
-  async getIssuePlan(productionOrderId: string): Promise<MaterialIssuePlanItemResponseDto[]> {
+  async getIssuePlan(
+    productionOrderId: string,
+    warehouseScope: string | null = null,
+  ): Promise<MaterialIssuePlanItemResponseDto[]> {
     const order = await this.findOrderOrThrow(productionOrderId);
     // Huỷ lệnh theo SKU (23/11/2026): SKU đã huỷ không còn gì để xuất (ghi đã bị chặn).
     if (isCancelledOrder(order)) return [];
@@ -476,7 +480,7 @@ export class MaterialIssuesService {
           bomRevisionId: order.bomRevisionId,
           stage: { in: [MfgStage.HAN, MfgStage.SON] },
         },
-        include: { material: true },
+        include: { material: { include: { warehouse: true } } },
       }),
       this.prisma.materialIssue.findMany({
         where: { productionOrderId: order.id },
@@ -492,7 +496,12 @@ export class MaterialIssuesService {
     }
 
     const countableList = await this.countableList();
-    return consumableBoms.map((cb) => {
+    const visible = await this.issuableByScope(
+      consumableBoms,
+      order.productionInvoiceItemId,
+      warehouseScope,
+    );
+    return visible.map((cb) => {
       const key = `${cb.stage}:${cb.materialId}`;
       const countable = materialRoundsUp(
         {
@@ -521,6 +530,32 @@ export class MaterialIssuesService {
         countable,
       });
     });
+  }
+
+  /**
+   * T3-05 (26/12/2026): thủ kho bị gắn 1 kho chỉ thấy vật tư kho đó xuất được - cùng điều kiện lúc bấm xuất (kho thật theo xưởng
+   * của lệnh trùng đúng kho được gắn). null = Admin / người không gắn kho, thấy hết.
+   */
+  private async issuableByScope<T extends { material: { warehouse: WarehouseLike | null } }>(
+    rows: T[],
+    productionInvoiceItemId: bigint,
+    warehouseScope: string | null,
+  ): Promise<T[]> {
+    if (!warehouseScope || rows.length === 0) return rows;
+    const { productionInvoiceId } = await this.prisma.productionInvoiceItem.findUniqueOrThrow({
+      where: { id: productionInvoiceItemId },
+      select: { productionInvoiceId: true },
+    });
+    const resolver = new WorkshopWarehouseResolver(this.prisma);
+    const visible: T[] = [];
+    for (const row of rows) {
+      const base = row.material.warehouse;
+      if (!base) continue;
+      // Xưởng chưa có kho cùng loại thì bấm xuất cũng bị chặn -> không liệt kê.
+      const real = await resolver.resolveIssueForPi(base, productionInvoiceId).catch(() => null);
+      if (real?.code === warehouseScope) visible.push(row);
+    }
+    return visible;
   }
 
   /** Flat, KHÔNG cần productionOrderId - xem ListMaterialIssuesQueryDto tại sao endpoint này tồn
@@ -606,10 +641,13 @@ export class MaterialIssuesService {
    *  WeavingIssuesService.assertWarehouseScope(). Khác null: phải khớp ĐÚNG kho vật lý cụ thể mà
    *  vật tư này đang nằm (expectedWarehouseCode, đọc từ Material.warehouseId) - không chỉ cùng gia
    *  đình vat-tu-tp, để Thủ kho của kho phụ không xuất nhầm vật tư đang thật sự ở kho khác. */
-  private assertWarehouseScope(warehouseScope: string | null, expectedWarehouseCode: string): void {
+  private async assertWarehouseScope(
+    warehouseScope: string | null,
+    expectedWarehouseCode: string,
+  ): Promise<void> {
     if (warehouseScope && warehouseScope !== expectedWarehouseCode) {
       throw new ForbiddenException(
-        `Bạn bị giới hạn ở kho '${warehouseScope}', không được xuất vật tư tiêu hao từ kho '${expectedWarehouseCode}'`,
+        `Bạn bị giới hạn ở kho '${await warehouseNameOf(this.prisma, warehouseScope)}', không được xuất vật tư tiêu hao từ kho '${await warehouseNameOf(this.prisma, expectedWarehouseCode)}'`,
       );
     }
   }

@@ -22,6 +22,7 @@ import { PaginationQueryDto } from '../../common/dto/pagination-query.dto';
 import { AppClsStore } from '../../common/interfaces/cls-store.interface';
 import { lockBusinessKey } from '../../common/utils/advisory-lock.util';
 import { toMaterialChoiceRef } from '../../common/utils/material-choice-ref.util';
+import { isInvoiceFinished } from '../../common/utils/finished-invoice.util';
 import { vnDayKey } from '../../common/utils/floor-stats.util';
 import { loadLenhDisplayCodes } from '../../common/utils/lenh-code.util';
 import { parseBigIntId } from '../../common/utils/parse-bigint-id.util';
@@ -878,6 +879,8 @@ export class ProductionOrdersService {
    * (xem StockReservationsService.releaseByProductionInvoice - không nhả thì phần dư chặn oan PI khác).
    * Không bọc chung transaction với việc đổi floorStage: 2 lệnh cùng PI Kết thúc gần đồng thời thì ít nhất
    * 1 lượt thấy "đã xong hết" (mỗi lượt đã commit floorStage của mình trước khi đếm) và việc nhả idempotent.
+   * 26/12/2026: còn SKU chưa huỷ chưa có lệnh SX (tạo lệnh lỗi lúc duyệt) thì lệnh chưa xong - không nhả, không ghi DONE (không có
+   * đường nào đưa DONE về PRODUCING, tổ Hàn / Sơn sẽ không thấy SKU đó).
    * Best-effort - lỗi chỉ log, không được làm hỏng việc Kết thúc đã ghi (cùng recordFloorChange).
    */
   async releaseReservationsIfPiFinished(productionInvoiceItemId: bigint): Promise<void> {
@@ -889,13 +892,7 @@ export class ProductionOrdersService {
       });
       piId = item.productionInvoiceId;
       if (piId == null) return;
-      const unfinished = await this.prisma.productionOrder.count({
-        where: {
-          productionInvoiceItem: { productionInvoiceId: piId },
-          floorStage: { not: 'FINISHED' },
-        },
-      });
-      if (unfinished > 0) return;
+      if (!(await isInvoiceFinished(this.prisma, piId))) return;
     } catch (error) {
       this.logger.error(
         `Failed to release reservations after finishing PI of item ${productionInvoiceItemId}: ${(error as Error).message}`,

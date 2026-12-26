@@ -49,9 +49,8 @@ export class WarehouseScopeGuard implements CanActivate {
       request.params?.[paramName] ?? request.query?.[paramName] ?? body?.[paramName];
 
     if (resourceScope !== undefined && resourceScope !== callerScope) {
-      throw new ForbiddenException(
-        `Tài khoản đang làm việc ở kho '${callerScope}', không được thao tác dữ liệu của kho khác`,
-      );
+      // Không in mã kho: người dùng không biết mã nội bộ (26/12/2026).
+      throw new ForbiddenException('Bạn chỉ thao tác được dữ liệu của kho mình phụ trách');
     }
 
     return true;

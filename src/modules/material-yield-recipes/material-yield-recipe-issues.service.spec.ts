@@ -165,6 +165,21 @@ describe('MaterialYieldRecipeIssuesService - trần định mức (XK3)', () => 
     expect(tx.materialYieldRecipeIssue.create).not.toHaveBeenCalled();
   });
 
+  it('D13a: còn xuất được 0 thì câu lỗi không nói "phần còn lại ... được xuất làm tròn lên"', async () => {
+    tx.materialYieldRecipeIssue.aggregate.mockResolvedValue({
+      _sum: { issuedQty: { toNumber: () => 2 } },
+    });
+    const err = await service
+      .createInTx(
+        tx as never,
+        { ...prepared, plannedQty: 2.0001, issuedQty: 1, countable: true },
+        'u1',
+      )
+      .catch((e: Error) => e);
+    expect((err as Error).message).toContain('còn 0)');
+    expect((err as Error).message).not.toContain('phần còn lại');
+  });
+
   it('HS3 18/11: khoá đúng ô tồn chiều dài 0 + quy cách rỗng', async () => {
     tx.materialYieldRecipeIssue.aggregate.mockResolvedValue({
       _sum: { issuedQty: { toNumber: () => 0 } },

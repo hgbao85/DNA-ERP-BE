@@ -238,6 +238,10 @@ export interface PiNotificationParams {
   errorMessage?: string;
   /** Lượt mua gộp tồn chung lỗi: làm bù bằng nút "Tính mua tồn chung", không phải "Tạo lại". */
   sharedPoolOnly?: boolean;
+  /** 26/12/2026: lệnh đã huỷ mà chưa đóng xong dòng mua - làm bù bằng nút "Đóng nốt dòng mua". */
+  cancelledInvoice?: boolean;
+  /** 26/12/2026: lệnh do KHSX gửi thẳng Sếp (không qua QLSX). */
+  sentByPlanner?: boolean;
   /** 05/12/2026 (E05): mã PI thật khi `piCode` đã là số LSX (lệnh bị xoá trước khi emit nên withLenhCode không tra được). */
   piRawCode?: string;
 }
@@ -1248,7 +1252,8 @@ const notificationTypeDefinitions = {
     severity: 'INFO',
     entityType: 'PRODUCTION_INVOICE',
     title: (p: PiNotificationParams) => `${piLabel(p)} chờ Sếp duyệt`,
-    message: () => 'QLSX đã gửi - vào xử lý.',
+    message: (p: PiNotificationParams) =>
+      `${p.sentByPlanner ? 'KHSX' : 'QLSX'} đã gửi - vào xử lý.`,
     link: () => ({ module: 'boss', page: 'cho-duyet' }),
     recipients: () => ({ roles: [BUSINESS_ROLES.BOSS] }),
   } satisfies NotificationTypeDef<PiNotificationParams>,
@@ -1328,13 +1333,17 @@ const notificationTypeDefinitions = {
     severity: 'WARNING',
     entityType: 'PRODUCTION_INVOICE',
     title: (p: PiNotificationParams) =>
-      p.sharedPoolOnly
-        ? `${p.piCode}: mua gộp tồn chung tính chưa xong`
-        : `${p.piCode}: dòng mua ngoài sắt tính chưa xong`,
+      p.cancelledInvoice
+        ? `${p.piCode}: lệnh đã huỷ chưa đóng xong dòng mua`
+        : p.sharedPoolOnly
+          ? `${p.piCode}: mua gộp tồn chung tính chưa xong`
+          : `${p.piCode}: dòng mua ngoài sắt tính chưa xong`,
     message: (p: PiNotificationParams) =>
-      p.sharedPoolOnly
-        ? `Số mua chốt, pat của xưởng có thể còn thừa do bước "${p.errorMessage ?? 'không rõ'}" bị lỗi. Vào Danh mục hệ thống > Định mức vật tư thành phẩm, bấm "Tính mua tồn chung".`
-        : `Số mua của lệnh có thể thiếu hoặc còn thừa, chưa xong ở: ${p.errorMessage ?? 'không rõ'}. Vào Lệnh sản xuất, bấm "Tạo lại" ở dòng lệnh này.`,
+      p.cancelledInvoice
+        ? 'Lệnh đã huỷ nhưng dòng mua chưa đóng xong, người mua có thể đặt nhầm. Vào Module nghiệp vụ > Lệnh sản xuất, bấm "Đóng nốt dòng mua" ở dòng lệnh này.'
+        : p.sharedPoolOnly
+          ? `Số mua chốt, pat của xưởng có thể còn thừa do bước "${p.errorMessage ?? 'không rõ'}" bị lỗi. Vào Danh mục hệ thống > Định mức vật tư thành phẩm, bấm "Tính mua tồn chung".`
+          : `Số mua của lệnh có thể thiếu hoặc còn thừa, chưa xong ở: ${p.errorMessage ?? 'không rõ'}. Vào Module nghiệp vụ > Lệnh sản xuất, bấm "Tạo lại" ở dòng lệnh này.`,
     link: (p: PiNotificationParams) => ({
       module: 'admin',
       page: p.sharedPoolOnly ? 'master-data' : 'business-data',
@@ -1352,8 +1361,8 @@ const notificationTypeDefinitions = {
     entityType: 'PRODUCTION_INVOICE',
     title: (p: PiNotificationParams) => `${p.piCode}: phương án cắt chưa duyệt được`,
     message: () =>
-      `Sếp đã duyệt lệnh nhưng phương án cắt sắt chưa duyệt xong - chưa giữ chỗ / chưa tạo dòng mua sắt, Phôi chưa xuất sắt được. ` +
-      `Vào Lệnh sản xuất, bấm "Tạo lại" ở dòng lệnh này.`,
+      `Máy tính xong phương án cắt sắt nhưng duyệt bị lỗi - chưa giữ chỗ / chưa tạo dòng mua sắt, Phôi chưa xuất sắt được. ` +
+      `Vào Module nghiệp vụ > Lệnh sản xuất, bấm "Tạo lại" ở dòng lệnh này.`,
     link: () => ({
       module: 'admin',
       page: 'business-data',

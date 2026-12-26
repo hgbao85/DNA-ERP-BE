@@ -1,11 +1,7 @@
 import { BadRequestException, ConflictException, Inject, Injectable } from '@nestjs/common';
-import {
-  Prisma,
-  ProductionOrderFloorStage,
-  ReservationStatus,
-  StockReservationRefType,
-} from '../../generated/prisma/client';
+import { Prisma, ReservationStatus, StockReservationRefType } from '../../generated/prisma/client';
 import { PRISMA_SERVICE, PrismaServiceType, PrismaTx } from '../../prisma/prisma.service';
+import { isInvoiceFinished } from '../../common/utils/finished-invoice.util';
 import { frameDeadlineOf } from '../../common/utils/frame-deadline.util';
 
 export interface ReserveInput {
@@ -438,7 +434,7 @@ export class StockReservationsService {
     }
     // 26/12/2026: lệnh đã Kết thúc hết thì hàng về vào tồn chung. Giữ chỗ chỉ được nhả 1 lần lúc Kết thúc, giữ thêm sau đó là
     // đứng tên lệnh đã xong mãi, lệnh khác không xuất được.
-    if (await this.isProductionInvoiceFinished(tx, input.productionInvoiceId)) return;
+    if (await isInvoiceFinished(tx, input.productionInvoiceId)) return;
     // Rà soát 14/11 CK1 (nhóm B 16/11): chỉ cộng vào dòng của pool Ở ĐÚNG KHO NHẬN - trước đây cộng vào dòng đầu của pool bất
     // kể kho, lệnh vừa đổi xưởng nhận hàng ở kho mới thì giữ chỗ lại nằm ở kho cũ (không có hàng).
     const pool = await this.loadPool(
@@ -617,7 +613,7 @@ export class StockReservationsService {
       );
     }
     let remainingToConsume = input.qty;
-    // Sang review 19/12 (L1): rút ô ĐÚNG chiều dài trước, ô không ghi chiều dài (0) sau - ô 0 dùng chung cho mọi chiều dài, rút
+    // Rà soát 19/12 (L1): rút ô ĐÚNG chiều dài trước, ô không ghi chiều dài (0) sau - ô 0 dùng chung cho mọi chiều dài, rút
     // trước thì phiếu chiều dài khác (đã lập hợp lệ) không còn gì để xác nhận. Khoá vẫn theo thứ tự loadPool ở trên.
     const lenOf = new Map(pool.map((r) => [r.id, r.stockLengthMm]));
     const consumeOrder =
@@ -990,26 +986,12 @@ export class StockReservationsService {
     return count;
   }
 
-  /** Mọi lệnh sản xuất của PI đã "Kết thúc" - cùng điều kiện với ProductionOrdersService.releaseReservationsIfPiFinished. */
-  private async isProductionInvoiceFinished(
-    db: PrismaTx,
-    productionInvoiceId: bigint,
-  ): Promise<boolean> {
-    const orders = await db.productionOrder.findMany({
-      where: { productionInvoiceItem: { productionInvoiceId } },
-      select: { floorStage: true },
-    });
-    return (
-      orders.length > 0 && orders.every((o) => o.floorStage === ProductionOrderFloorStage.FINISHED)
-    );
-  }
-
   /**
    * Gọi SAU KHI lượt nhận hàng đã commit: lệnh bấm Kết thúc đúng lúc đang nhận thì lượt nhả lúc Kết thúc chưa thấy phần vừa
    * giữ - nhả nốt ở đây. Đọc sau commit nên bên nào xong sau cũng thấy bên kia, không cần khoá lệnh sản xuất.
    */
   async releaseIfProductionInvoiceFinished(productionInvoiceId: bigint): Promise<number> {
-    if (!(await this.isProductionInvoiceFinished(this.prisma, productionInvoiceId))) return 0;
+    if (!(await isInvoiceFinished(this.prisma, productionInvoiceId))) return 0;
     return this.releaseByProductionInvoice(this.prisma, productionInvoiceId);
   }
 }

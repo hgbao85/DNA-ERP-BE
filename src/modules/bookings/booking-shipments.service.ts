@@ -7,6 +7,7 @@ import {
   Logger,
   NotFoundException,
 } from '@nestjs/common';
+import { warehouseNameOf } from '../../common/utils/warehouse-label.util';
 import { ClsService } from 'nestjs-cls';
 import { AuditAction, BookingStatus } from '../../generated/prisma/client';
 import { AppClsStore } from '../../common/interfaces/cls-store.interface';
@@ -178,7 +179,7 @@ export class BookingShipmentsService {
         }
         if (scope && scope !== booking.warehouseCode) {
           throw new ForbiddenException(
-            `Booking ${booking.bookingNo} gom hàng ở kho '${booking.warehouseCode}', bạn phụ trách kho '${scope}'`,
+            `Booking ${booking.bookingNo} gom hàng ở kho '${await warehouseNameOf(tx, booking.warehouseCode)}', bạn phụ trách kho '${await warehouseNameOf(tx, scope)}'`,
           );
         }
 

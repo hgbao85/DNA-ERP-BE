@@ -1473,7 +1473,7 @@ describe('IssueSlipsService - phiếu xuất XK (Đợt 6, bản v8 YC4)', () =>
             expect.anything(),
             500n,
             33n,
-            // Sang review 19/12 (L1): kèm cây chờ ký của chiều dài khác (ở đây không có).
+            // Rà soát 19/12 (L1): kèm cây chờ ký của chiều dài khác (ở đây không có).
             { stockLengthMm: 6000, warehouseId: 6n, pendingOtherByLength: new Map() },
           );
           expect(prisma.issueSlip.create).not.toHaveBeenCalled();

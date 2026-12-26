@@ -93,7 +93,8 @@ describe('ProductionInvoicesService', () => {
     workshop: { findUnique: jest.Mock; findMany: jest.Mock };
     steelIssue: { count: jest.Mock };
     materialYieldIssue: { count: jest.Mock };
-    stockReservation: { count: jest.Mock };
+    stockReservation: { count: jest.Mock; findMany: jest.Mock };
+    cuttingProposalLine: { findMany: jest.Mock };
     purchaseProposalItem: { count: jest.Mock };
     productionInvoiceItemStage: { upsert: jest.Mock; findFirst: jest.Mock };
     mfgProduct: { findUnique: jest.Mock };
@@ -103,7 +104,7 @@ describe('ProductionInvoicesService', () => {
       findMany: jest.Mock;
       count: jest.Mock;
     };
-    purchaseProposal: { findFirst: jest.Mock };
+    purchaseProposal: { findFirst: jest.Mock; findMany: jest.Mock };
     bomPiece: { findMany: jest.Mock; findUnique: jest.Mock; findFirst: jest.Mock };
     assemblyRecord: { aggregate: jest.Mock; groupBy: jest.Mock };
     piece: { findUnique: jest.Mock };
@@ -148,6 +149,7 @@ describe('ProductionInvoicesService', () => {
     assertPreSolvedOddBarsInTx: jest.Mock;
     releaseForInvoice: jest.Mock;
     approve: jest.Mock;
+    approveStuckAutoDraft: jest.Mock;
     registerInterruptedSolveFollowUp: jest.Mock;
   };
   let pieceMaterialYieldPurchaseService: { computeAndUpsertProposals: jest.Mock };
@@ -259,8 +261,12 @@ describe('ProductionInvoicesService', () => {
       },
       steelIssue: { count: jest.fn().mockResolvedValue(0) },
       materialYieldIssue: { count: jest.fn().mockResolvedValue(0) },
-      stockReservation: { count: jest.fn().mockResolvedValue(0) },
+      stockReservation: {
+        count: jest.fn().mockResolvedValue(0),
+        findMany: jest.fn().mockResolvedValue([]),
+      },
       purchaseProposalItem: { count: jest.fn().mockResolvedValue(0) },
+      cuttingProposalLine: { findMany: jest.fn().mockResolvedValue([]) },
       productionInvoiceItemStage: {
         upsert: jest.fn(),
         findFirst: jest.fn().mockResolvedValue(null),
@@ -277,7 +283,10 @@ describe('ProductionInvoicesService', () => {
         count: jest.fn().mockResolvedValue(1),
       },
       // Không có đề xuất mua mở: bước hạ dòng vật tư không còn dùng dừng ngay.
-      purchaseProposal: { findFirst: jest.fn().mockResolvedValue(null) },
+      purchaseProposal: {
+        findFirst: jest.fn().mockResolvedValue(null),
+        findMany: jest.fn().mockResolvedValue([]),
+      },
       bomPiece: {
         findMany: jest.fn(),
         findUnique: jest.fn(),
@@ -383,6 +392,7 @@ describe('ProductionInvoicesService', () => {
       assertPreSolvedOddBarsInTx: jest.fn().mockResolvedValue(undefined),
       releaseForInvoice: jest.fn().mockResolvedValue(undefined),
       approve: jest.fn().mockResolvedValue({ id: '1000' }),
+      approveStuckAutoDraft: jest.fn().mockResolvedValue(false),
     };
     pieceMaterialYieldPurchaseService = {
       computeAndUpsertProposals: jest.fn().mockResolvedValue([]),
@@ -455,9 +465,45 @@ describe('ProductionInvoicesService', () => {
         [(piId: bigint) => Promise<void>],
       ];
       const spy = jest.spyOn(service, 'computeNonSteelPurchaseProposals').mockResolvedValue();
+      // Lệnh không có SKU huỷ.
+      prisma.productionOrder.count.mockResolvedValue(0);
       await hook(50n);
       expect(spy).toHaveBeenCalledWith(50n, 'khởi động lại máy chủ');
+      expect(workshopMove.notifyOutsourceMovesNeeded).toHaveBeenCalledWith(50n);
       expect(productionOrdersService.registerBomResyncedFollowUp).toHaveBeenCalledTimes(1);
+    });
+
+    describe('H3 (26/12): chạy bù sau khởi động lại ở lệnh có SKU huỷ', () => {
+      const run = async (running: number) => {
+        service.onModuleInit();
+        const [[hook]] = cuttingProposalsService.registerInterruptedSolveFollowUp.mock.calls as [
+          [(piId: bigint) => Promise<void>],
+        ];
+        prisma.productionOrder.count.mockImplementation(
+          ({ where }: { where: { status?: unknown } }) =>
+            Promise.resolve(where.status === 'CANCELLED' ? 1 : running),
+        );
+        const compute = jest.spyOn(service, 'computeNonSteelPurchaseProposals').mockResolvedValue();
+        const lower = jest.spyOn(service, 'lowerPurchasesAfterCancel').mockResolvedValue([]);
+        await hook(50n);
+        expect(workshopMove.notifyOutsourceMovesNeeded).toHaveBeenCalledWith(50n);
+        return { compute, lower };
+      };
+
+      it('còn SKU chạy -> hạ cả dòng đã ký và vật tư không còn dùng', async () => {
+        const { compute, lower } = await run(1);
+        expect(compute).toHaveBeenCalledWith(50n, 'khởi động lại máy chủ', {
+          lowerSignedOnDrop: true,
+          dropUnneeded: true,
+        });
+        expect(lower).not.toHaveBeenCalled();
+      });
+
+      it('không còn SKU chạy -> chỉ hạ, không mua thêm', async () => {
+        const { compute, lower } = await run(0);
+        expect(lower).toHaveBeenCalledWith(50n, 'khởi động lại máy chủ');
+        expect(compute).not.toHaveBeenCalled();
+      });
     });
 
     describe('rà soát 18/12 V1: sau "Nạp lại định mức"', () => {
@@ -3775,6 +3821,24 @@ describe('ProductionInvoicesService', () => {
       prisma.productionInvoiceItem.updateMany.mockResolvedValue({ count: 2 });
     });
 
+    it('S6 (26/12): khoá đề xuất mua (merge rồi mutate) TRƯỚC khoá dòng lệnh, giao dịch chờ lâu như mua hàng', async () => {
+      prisma.productionInvoice.findUnique.mockResolvedValue(sentPi());
+      prisma.purchaseProposal.findMany.mockResolvedValue([{ id: 10n }]);
+
+      await service.changeWorkshop('7', '4', 'lý do', 'user-khsx');
+
+      expect(prisma.$executeRaw.mock.calls.map((c: unknown[]) => String(c[1]))).toEqual(
+        expect.arrayContaining(['purchase-proposal-merge:7', 'purchase-proposal-mutate:10']),
+      );
+      expect(prisma.$executeRaw.mock.invocationCallOrder[1]).toBeLessThan(
+        (lockPisForIssue as jest.Mock).mock.invocationCallOrder.at(-1)!,
+      );
+      expect(prisma.$transaction).toHaveBeenCalledWith(expect.any(Function), {
+        maxWait: 10_000,
+        timeout: 30_000,
+      });
+    });
+
     it('đổi xưởng mọi dòng, audit từng dòng, emit PI_WORKSHOP_CHANGED đúng params, trả PI mới', async () => {
       prisma.productionInvoice.findUnique.mockResolvedValue(
         sentPi([{}, { prodApprovalStatus: 'APPROVED' }]),
@@ -4507,6 +4571,25 @@ describe('ProductionInvoicesService', () => {
       });
     });
 
+    it('T3-17 (26/12): danh sách bỏ lệnh đã huỷ / mọi SKU đã Kết thúc', async () => {
+      prisma.productionInvoice.findMany.mockResolvedValue([]);
+      await service.listCuttingRecheckPending();
+      const [[{ where }]] = prisma.productionInvoice.findMany.mock.calls as [[{ where: unknown }]];
+      expect(where).toEqual({
+        cuttingRecheckRequired: true,
+        status: { not: 'CANCELLED' },
+        items: {
+          some: {
+            cancelledAt: null,
+            OR: [
+              { productionOrder: { is: null } },
+              { productionOrder: { is: { floorStage: { not: 'FINISHED' } } } },
+            ],
+          },
+        },
+      });
+    });
+
     it('listCuttingRecheckPending không lọc theo trạng thái duyệt: lệnh chưa duyệt có cờ vẫn hiện', async () => {
       prisma.productionInvoice.findMany.mockResolvedValue([
         pi({
@@ -4519,7 +4602,9 @@ describe('ProductionInvoicesService', () => {
       const rows = await service.listCuttingRecheckPending();
 
       expect(prisma.productionInvoice.findMany).toHaveBeenCalledWith(
-        expect.objectContaining({ where: { cuttingRecheckRequired: true } }),
+        expect.objectContaining({
+          where: expect.objectContaining({ cuttingRecheckRequired: true }) as unknown,
+        }),
       );
       expect(rows).toHaveLength(1);
       expect(rows[0].workshopName).toBe('Mỹ Yến');

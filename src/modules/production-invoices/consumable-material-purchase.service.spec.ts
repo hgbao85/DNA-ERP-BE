@@ -10,6 +10,7 @@ import { PrismaServiceType } from '../../prisma/prisma.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { StockReservationsService } from '../stock/stock-reservations.service';
 import { ConsumableMaterialPurchaseService } from './consumable-material-purchase.service';
+import { PreviewContext } from './non-steel-demand.util';
 
 describe('ConsumableMaterialPurchaseService', () => {
   let service: ConsumableMaterialPurchaseService;
@@ -27,6 +28,7 @@ describe('ConsumableMaterialPurchaseService', () => {
     consumableBom: { findMany: jest.Mock };
     bomAccessoryItem: { findMany: jest.Mock };
     bomOption: { findMany: jest.Mock };
+    stockReservation: { findMany: jest.Mock };
     material: { findMany: jest.Mock };
     warehouse: { findMany: jest.Mock };
     purchaseProposal: {
@@ -95,6 +97,8 @@ describe('ConsumableMaterialPurchaseService', () => {
       // Tick loại dây/nệm của định mức - mặc định SKU không tick gì (không lọc dòng nào).
       bomOption: { findMany: jest.fn().mockResolvedValue([]) },
       material: { findMany: jest.fn().mockResolvedValue([day]) },
+      // Giữ chỗ còn mở của lệnh (26/12/2026, tìm quy cách nệm chỉ còn trên giữ chỗ) - mặc định không có.
+      stockReservation: { findMany: jest.fn().mockResolvedValue([]) },
       // Kho thành phẩm QLSX chọn (13/11/2026) - tra id theo mã để đọc tồn/giữ chỗ đúng kho đó; mặc định không có.
       warehouse: { findMany: jest.fn().mockResolvedValue([]) },
       purchaseProposal: {
@@ -1483,6 +1487,144 @@ describe('ConsumableMaterialPurchaseService', () => {
         service.computeAndUpsertProposals('1', { shortClosedMaterialIds: [999_999n] }),
       ).resolves.toEqual([]);
       expect(prisma.purchaseProposal.findFirst).not.toHaveBeenCalled();
+    });
+  });
+
+  // H2 (26/12/2026): quy cách nệm chỉ SKU huỷ dùng, đã đủ tồn nên không còn dòng mua mở - trước đây giữ chỗ nằm lại tới khi cả lệnh
+  // Kết thúc.
+  it('H2: quy cách chỉ còn trên giữ chỗ (không còn dòng mua mở) được tính lại để nhả, không sinh dòng mua số 0', async () => {
+    const nem = { id: 63n, code: 'VTK-340', warehouse: { id: 94n, code: 'kho-nem' } };
+    prisma.pieceMaterialItem.findMany.mockResolvedValue([]);
+    prisma.bomAccessoryItem.findMany.mockResolvedValue([
+      {
+        bomRevisionId: 5n,
+        materialId: nem.id,
+        kind: AccessoryItemKind.ACCESSORY,
+        qtyPerUnit: decimal(1),
+        spec: 'Y',
+      },
+    ]);
+    prisma.material.findMany.mockResolvedValue([nem]);
+    prisma.stockReservation.findMany.mockResolvedValue([
+      { materialId: nem.id, spec: 'X', quantity: decimal(50), consumedQty: decimal(0) },
+      // Đã xuất hết phần giữ: không còn gì để nhả.
+      { materialId: nem.id, spec: 'Z', quantity: decimal(5), consumedQty: decimal(5) },
+    ]);
+
+    await service.computeAndUpsertProposals('1');
+
+    const specs = (
+      stockReservationsService.releaseOwnHoldsForRecompute.mock.calls as [
+        unknown,
+        { spec: string },
+      ][]
+    ).map(([, input]) => input.spec);
+    expect(specs).toEqual(['X', 'Y']);
+    const [createArgs] = prisma.purchaseProposal.create.mock.calls[0] as unknown as [
+      { data: { items: { create: { spec: string | null; buyQty: number }[] } } },
+    ];
+    expect(createArgs.data.items.create.map((i) => [i.spec, i.buyQty])).toEqual([['Y', 20]]);
+  });
+
+  // D6 (26/12/2026): làm tròn số thiếu TRƯỚC khi trừ hàng đang về sinh dòng mua dưới 1 đơn vị, duyệt đơn thành mua thừa 1.
+  describe('D6: vật tư "làm tròn khi mua" đã nhận số lẻ rồi tính lại', () => {
+    const signed = () => ({
+      id: 950n,
+      materialId: day.id,
+      spec: null,
+      status: PurchaseProposalStatus.PURCHASING,
+      buyQty: decimal(100),
+      orderQty: null,
+      receivedQty: decimal(40.27),
+      supplierOrderId: null,
+      sharedPool: false,
+    });
+    /** Lệnh cần `need` (20 SKU x 2 mảnh), trong kho còn đúng 40,27 đã nhận. */
+    const setup = (need: number) => {
+      prisma.pieceMaterialItem.findMany.mockResolvedValue([
+        { bomRevisionId: 5n, pieceId: 40n, materialId: day.id, qtyPerPiece: decimal(need / 40) },
+      ]);
+      prisma.material.findMany.mockResolvedValue([{ ...day, purchaseRoundUp: true }]);
+      prisma.purchaseProposal.findFirst.mockResolvedValue({
+        id: 900n,
+        status: PurchaseProposalStatus.NEW,
+        items: [signed()],
+      });
+      stockReservationsService.getAvailableQty.mockResolvedValue(40.27);
+    };
+    const createdQty = () =>
+      (prisma.purchaseProposalItem.create.mock.calls as [{ data: { buyQty: number } }][]).map(
+        ([a]) => a.data.buyQty,
+      );
+
+    it('ký 100, nhận 40,27, cần 100: không sinh dòng mua mới', async () => {
+      setup(100);
+      await service.computeAndUpsertProposals('1');
+      expect(createdQty()).toEqual([]);
+    });
+
+    it('ký 100, nhận 40,27, cần 120: dòng mới đúng 20', async () => {
+      setup(120);
+      await service.computeAndUpsertProposals('1');
+      expect(createdQty()).toEqual([20]);
+    });
+
+    // B5 (vòng 2, 26/12/2026): hết thiếu (0) cũng tính theo số nguyên - 99,5 làm tròn là 100, không phải "nhu cầu giảm".
+    it('ký 100, nhận đủ nhu cầu 99,5 (tồn 99,6): không sinh dòng, không báo nhu cầu giảm', async () => {
+      setup(99.5);
+      prisma.purchaseProposal.findFirst.mockResolvedValue({
+        id: 900n,
+        status: PurchaseProposalStatus.NEW,
+        items: [{ ...signed(), receivedQty: decimal(99.6) }],
+      });
+      stockReservationsService.getAvailableQty.mockResolvedValue(99.6);
+      // Đủ dữ liệu để tin "nhu cầu giảm" phát được nếu lượt tính coi là giảm.
+      Object.assign(prisma.material, {
+        findUnique: jest
+          .fn()
+          .mockResolvedValue({ code: day.code, name: 'Dây', unit: 'Kg', buyerId: 'u-buyer' }),
+      });
+      prisma.productionInvoice.findUnique.mockResolvedValue({ id: 1n, code: 'PI-1' });
+      await service.computeAndUpsertProposals('1');
+      expect(createdQty()).toEqual([]);
+      expect(notificationsService.emit).not.toHaveBeenCalledWith(
+        'PURCHASE_DEMAND_DROPPED',
+        expect.anything(),
+      );
+    });
+
+    it('xem trước ra cùng số với lúc ghi (cần 100 -> mua thêm 0)', async () => {
+      setup(100);
+      Object.assign(prisma, {
+        stockQuant: {
+          findMany: jest
+            .fn()
+            .mockResolvedValue([
+              { warehouseId: day.warehouse.id, materialId: day.id, spec: '', qty: decimal(40.27) },
+            ]),
+        },
+      });
+      Object.assign(stockReservationsService, {
+        getReservedQtyMap: jest.fn().mockResolvedValue(new Map()),
+      });
+
+      const preview = await service.previewDemand(
+        1n,
+        [
+          {
+            id: 10n,
+            bomRevisionId: 5n,
+            quantity: 20,
+            wireMaterialId: null,
+            cushionMaterialId: null,
+            warehouseCode: null,
+          },
+        ],
+        new PreviewContext([signed()]),
+      );
+
+      expect(preview.errors).toEqual([]);
+      expect(preview.lines.map((l) => l.buyQty)).toEqual([0]);
     });
   });
 });

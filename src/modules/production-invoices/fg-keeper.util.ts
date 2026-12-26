@@ -32,7 +32,7 @@ export function assertFinishedGoodsKeeper(
   if (isFinishedGoodsKeeper(actor, item)) return;
   if (item.warehouseCode == null) {
     throw new ForbiddenException(
-      `SKU này chưa chọn kho thành phẩm - chỉ Admin được ${action}; nhờ QLSX chọn kho thành phẩm cho SKU`,
+      `SKU này chưa chọn kho thành phẩm - chỉ Admin được ${action}; nhờ KHSX chọn kho thành phẩm cho SKU`,
     );
   }
   const label = warehouseName ?? `kho '${item.warehouseCode}'`;

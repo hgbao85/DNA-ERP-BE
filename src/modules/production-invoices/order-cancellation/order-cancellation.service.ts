@@ -30,12 +30,6 @@ import { AppClsStore } from '../../../common/interfaces/cls-store.interface';
 import { lockBusinessKey } from '../../../common/utils/advisory-lock.util';
 import { loadLenhDisplayCodes } from '../../../common/utils/lenh-code.util';
 import { parseBigIntId } from '../../../common/utils/parse-bigint-id.util';
-import {
-  applySignedLowering,
-  isUnsignedStatus,
-  planSignedLowering,
-  toRecomputeItem,
-} from '../../../common/utils/purchase-recompute.util';
 import { PRISMA_SERVICE, PrismaServiceType, PrismaTx } from '../../../prisma/prisma.service';
 import { writeAuditLog } from '../../../prisma/extensions/audit-log.extension';
 import { RealtimeService } from '../../../realtime/realtime.service';
@@ -43,11 +37,9 @@ import { CuttingProposalsService } from '../../cutting-proposals/cutting-proposa
 import { SHARED_POOL_PURCHASE_FAILED_KEY } from '../../notifications/notification-types';
 import { NotificationsService } from '../../notifications/notifications.service';
 import { ProductionOrdersService } from '../../production-orders/production-orders.service';
-import { cancelEmptiedDraftOrders } from '../../purchase-proposals/supplier-order-cleanup.util';
-import { recomputeProposalStatus } from '../../purchase-proposals/purchase-proposal-status.util';
 import { supplierOrderCode } from '../../purchase-proposals/supplier-order-code.util';
 import { ProductionInvoicesService } from '../production-invoices.service';
-import { PURCHASE_TX_OPTIONS } from '../purchase-tx-options';
+import { closePurchaseLinesOfCancelledInvoice } from '../close-cancelled-purchase-lines.util';
 import { SegmentProductionService } from '../../segment-stock/segment-production.service';
 import { StockLedgerService } from '../../stock/stock-ledger.service';
 import { WovenStockService } from '../../woven-stock/woven-stock.service';
@@ -1489,9 +1481,15 @@ export class OrderCancellationService {
       await this.step('gỡ phương án cắt chưa duyệt', () =>
         this.prisma.$transaction((tx) => this.cuttingProposals.releaseForInvoice(tx, piId)),
       );
-      await this.step('đóng dòng mua của lệnh huỷ', async () => {
+      // 26/12/2026: bước này lỗi mà chỉ ghi log thì người mua vẫn đặt hàng cho lệnh đã huỷ - báo Admin bấm làm bù.
+      try {
         outcome.signedLineCount = await this.closePurchaseLinesOfCancelledInvoice(piId);
-      });
+      } catch (error) {
+        this.logger.error(`Huỷ lệnh - đóng dòng mua lỗi (PI ${piId}): ${(error as Error).message}`);
+        outcome.replanNote =
+          'Lệnh không còn SKU nào chạy nên cả lệnh đã huỷ; dòng mua của lệnh chưa đóng xong, Admin đã được báo để đóng nốt';
+        await this.step('báo Admin dòng mua chưa đóng', () => this.emitCancelledCloseFailed(piId));
+      }
       // Nhả lần nữa: lượt tính lại dòng mua đang chạy lúc huỷ có thể vừa giữ chỗ sau lần nhả ở trên (25/12/2026). Bước đóng dòng mua đã
       // chờ khoá của lượt đó, và từ đây lượt tính lại nào cũng thấy lệnh đã huỷ.
       await this.productionOrders.releaseReservationsIfPiFinished(outcome.itemId);
@@ -1507,7 +1505,8 @@ export class OrderCancellationService {
     // án, dòng mua chỉ hạ phần của SKU huỷ (tính lại như thường thì giữ chỗ trở lại và có thể mua thêm cho lệnh đã xong, không còn
     // lần Kết thúc nào để nhả).
     if (!(await this.hasUnfinishedLiveOrder(piId))) {
-      const finishedNote = 'Các SKU còn lại của lệnh đã Kết thúc nên không tính lại phương án cắt';
+      const finishedNote =
+        'Các SKU còn lại của lệnh đã Kết thúc hoặc chưa có lệnh sản xuất nên không tính lại phương án cắt';
       outcome.replanNote = `${finishedNote}; chưa hạ xong dòng mua ngoài sắt của SKU huỷ`;
       await this.step('hạ dòng mua ngoài sắt của SKU huỷ', async () => {
         const failed = await this.productionInvoices.lowerPurchasesAfterCancel(
@@ -1594,29 +1593,27 @@ export class OrderCancellationService {
       const created = await this.cuttingProposals.requestForInvoice(piId, {
         requestedById: actorId,
         onComplete: async () => {
-          // Lỗi Cao 1: trong lúc tính, lượt duyệt huỷ SKU cuối của lệnh có thể đã huỷ cả lệnh - không duyệt thay, không tính mua.
-          if (await this.isInvoiceCancelled(piId)) {
-            this.logger.warn(`Bỏ duyệt thay phương án sau ${context}: lệnh ${piId} đã huỷ hẳn`);
-            return;
-          }
-          if (proposalId != null) {
-            // Duyệt thay lỗi (vd xung đột chiều dài cây) cũng coi như "giữ phương án cũ" - vẫn báo KHSX và vẫn tính lại mua
-            // ngoài sắt bên dưới (lỗi ném ra ở đây trước kia bỏ qua cả 2, thử sống 23/11).
-            let res: { approved: boolean; reason?: string };
-            try {
-              res = await this.cuttingProposals.approveCancellationReplan(proposalId, actorId);
-            } catch (error) {
-              res = { approved: false, reason: (error as Error).message };
+          try {
+            // Lỗi Cao 1: trong lúc tính, lượt duyệt huỷ SKU cuối của lệnh có thể đã huỷ cả lệnh - không duyệt thay, không tính mua.
+            if (await this.isInvoiceCancelled(piId)) {
+              this.logger.warn(`Bỏ duyệt thay phương án sau ${context}: lệnh ${piId} đã huỷ hẳn`);
+              return;
             }
-            if (!res.approved) {
-              this.logger.warn(`Không thay phương án cắt sau ${context}: ${res.reason}`);
-              await this.emitReplanKept(piId, res.reason ?? 'không rõ');
+            if (proposalId != null) await this.applyCancellationReplan(piId, proposalId, actorId);
+            // 26/12/2026: các SKU còn lại có thể đã Kết thúc trong lúc tính - chỉ hạ phần của SKU huỷ, không mua thêm.
+            if (await this.hasUnfinishedLiveOrder(piId)) {
+              await this.productionInvoices.computeNonSteelPurchaseProposals(piId, context, {
+                lowerSignedOnDrop: true,
+                dropUnneeded: true,
+              });
+            } else {
+              await this.productionInvoices.lowerPurchasesAfterCancel(piId, context);
+              await this.recomputeSharedPoolAfterCancel(piId);
             }
+          } finally {
+            // Nút Kết thúc bấm đúng lúc đang duyệt thay thì giữ chỗ vừa ghi không còn ai nhả (hàm tự đếm SKU chưa Kết thúc).
+            await this.productionOrders.releaseReservationsIfPiFinished(outcome.itemId);
           }
-          await this.productionInvoices.computeNonSteelPurchaseProposals(piId, context, {
-            lowerSignedOnDrop: true,
-            dropUnneeded: true,
-          });
         },
       });
       proposalId = BigInt(created.id);
@@ -1629,6 +1626,49 @@ export class OrderCancellationService {
       outcome.replanNote = `Chưa tính lại được phương án cắt (${(error as Error).message}) - giữ phương án cũ`;
       return false;
     }
+  }
+
+  /**
+   * Duyệt thay phương án tính lại sau huỷ SKU. Không thay được (kể cả lỗi ném ra, vd xung đột chiều dài cây - thử sống 23/11) thì giữ
+   * phương án cũ và báo KHSX; không ném lỗi để bước mua ngoài sắt vẫn chạy.
+   */
+  private async applyCancellationReplan(
+    piId: bigint,
+    proposalId: bigint,
+    actorId: string,
+  ): Promise<void> {
+    let res: { approved: boolean; reason?: string };
+    try {
+      // 26/12/2026: thủ kho xuất sắt trong lúc máy đang tính -> giữ phương án cũ, cùng luật với lúc bắt đầu huỷ (đã xuất thì giữ).
+      const issued = await this.prisma.steelIssue.count({ where: { productionInvoiceId: piId } });
+      res =
+        issued > 0
+          ? {
+              approved: false,
+              reason:
+                'lệnh đã xuất sắt trong lúc đang tính: tổ cắt cắt hết theo phương án cũ, phần của SKU huỷ thành dư',
+            }
+          : await this.cuttingProposals.approveCancellationReplan(proposalId, actorId);
+    } catch (error) {
+      res = { approved: false, reason: (error as Error).message };
+    }
+    if (!res.approved) {
+      this.logger.warn(`Không thay phương án cắt sau huỷ SKU (PI ${piId}): ${res.reason}`);
+      await this.emitReplanKept(piId, res.reason ?? 'không rõ');
+    }
+  }
+
+  /** Cả lệnh huỷ mà bước đóng dòng mua lỗi: báo Admin bấm "Đóng nốt dòng mua" (đóng tin khi làm bù xong). */
+  private async emitCancelledCloseFailed(piId: bigint): Promise<void> {
+    const pi = await this.prisma.productionInvoice.findUnique({
+      where: { id: piId },
+      select: { code: true },
+    });
+    await this.notifications.emit('NON_STEEL_PURCHASE_FAILED', {
+      entityId: piId.toString(),
+      dedupeKey: `NON_STEEL_PURCHASE_FAILED:${piId}`,
+      params: { piCode: pi?.code ?? `#${piId}`, count: 1, cancelledInvoice: true },
+    });
   }
 
   private async isInvoiceCancelled(piId: bigint): Promise<boolean> {
@@ -1702,6 +1742,7 @@ export class OrderCancellationService {
         'PURCHASE_RECEIVE_WAREHOUSE_CHANGED',
         'PO_CANCEL_REPLAN_KEPT',
         'CUTTING_SOLVE_INTERRUPTED',
+        'PRESOLVED_CUTTING_APPROVE_FAILED',
       ],
     });
   }
@@ -1742,69 +1783,9 @@ export class OrderCancellationService {
     }
   }
 
-  /**
-   * Cả lệnh huỷ: dòng mua chưa ký -> đóng (số mua 0, rời đơn đặt hàng nháp); dòng đã ký -> hạ "số cần" về số đã nhận (phần còn về
-   * thành tồn chung, "Đóng phần thiếu" không sinh dòng mua bù) và giữ nguyên số đã ký với NCC. Trả số dòng đã ký còn chờ hàng.
-   * Lỗi C: dòng mua tồn chung (sharedPool) KHÔNG đóng / hạ ở đây - lượt mua gộp chạy lại sau đó tự hạ phần thừa.
-   * Khoá trước, đọc dòng sau (25/12/2026), cùng thứ tự với tính lại dòng mua và duyệt đơn: không ghi đè dòng vừa ký, không khoá chéo.
-   */
-  private async closePurchaseLinesOfCancelledInvoice(piId: bigint): Promise<number> {
-    return this.prisma.$transaction(async (tx) => {
-      await lockBusinessKey(tx, `purchase-proposal-merge:${piId}`);
-      const proposals = await tx.purchaseProposal.findMany({
-        where: { productionInvoiceId: piId },
-        select: { id: true },
-        orderBy: { id: 'asc' },
-      });
-      for (const { id } of proposals) await lockBusinessKey(tx, `purchase-proposal-mutate:${id}`);
-      const items = await tx.purchaseProposalItem.findMany({
-        where: {
-          proposal: { productionInvoiceId: piId },
-          status: { not: PurchaseProposalStatus.PURCHASED },
-        },
-        select: {
-          id: true,
-          proposalId: true,
-          status: true,
-          buyQty: true,
-          orderQty: true,
-          receivedQty: true,
-          supplierOrderId: true,
-          sharedPool: true,
-        },
-        orderBy: { id: 'asc' },
-      });
-      const detachedOrderIds: (bigint | null)[] = [];
-      let signedPending = 0;
-      const now = new Date();
-      for (const it of items) {
-        // Lỗi C: dòng mua tồn chung phủ nhu cầu CẢ XƯỞNG, không phải của riêng lệnh này - không đóng / hạ (chưa ký lẫn đã ký);
-        // phần thừa do lệnh huỷ để lượt mua gộp (recomputeSharedPoolAfterCancel) tự hạ.
-        if (it.sharedPool) continue;
-        if (isUnsignedStatus(it.status)) {
-          detachedOrderIds.push(it.supplierOrderId);
-          await tx.purchaseProposalItem.update({
-            where: { id: it.id },
-            data: {
-              buyQty: 0,
-              orderQty: null,
-              status: PurchaseProposalStatus.PURCHASED,
-              purchasedAt: now,
-              supplierOrderId: null,
-            },
-          });
-        } else if (it.status === PurchaseProposalStatus.PURCHASING) {
-          const rec = toRecomputeItem(it);
-          if (rec.receivedQty < (rec.orderQty ?? rec.buyQty)) signedPending += 1;
-          await applySignedLowering(tx, planSignedLowering([rec], rec.receivedQty));
-        }
-      }
-      await cancelEmptiedDraftOrders(tx, detachedOrderIds, 'Huỷ lệnh sản xuất: mọi dòng đã đóng');
-      for (const { id } of proposals) {
-        if (items.some((i) => i.proposalId === id)) await recomputeProposalStatus(tx, id);
-      }
-      return signedPending;
-    }, PURCHASE_TX_OPTIONS);
+  /** Đóng / hạ dòng mua của lệnh huỷ - xem close-cancelled-purchase-lines.util (nút "Đóng nốt dòng mua" gọi cùng hàm). */
+  private closePurchaseLinesOfCancelledInvoice(piId: bigint): Promise<number> {
+    return closePurchaseLinesOfCancelledInvoice(this.prisma, piId);
   }
 
   // ─── Kiểm ──────────────────────────────────────────────────────────────────────────────────────────────────────────────

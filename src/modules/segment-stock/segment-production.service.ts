@@ -4,11 +4,11 @@ import {
   CutBundleStatus,
   ProcessStep,
   ProductionInvoiceStatus,
-  ProductionOrderFloorStage,
   ProductionOrderStatus,
   StepBundleStatus,
 } from '../../generated/prisma/client';
 import { lockBusinessKey, lockBusinessKeyShared } from '../../common/utils/advisory-lock.util';
+import { isInvoiceFinished } from '../../common/utils/finished-invoice.util';
 import {
   compareSegmentCodes,
   normalizeSegmentSteps,
@@ -258,14 +258,13 @@ export class SegmentProductionService {
       }),
       db.productionOrder.findMany({
         where: { productionInvoiceItem: { productionInvoiceId } },
-        select: { id: true, bomRevisionId: true, quantity: true, floorStage: true, status: true },
+        select: { id: true, bomRevisionId: true, quantity: true, status: true },
       }),
     ]);
     const closed =
       invoice.status === ProductionInvoiceStatus.DONE ||
       invoice.status === ProductionInvoiceStatus.CANCELLED ||
-      (orders.length > 0 &&
-        orders.every((o) => o.floorStage === ProductionOrderFloorStage.FINISHED));
+      (await isInvoiceFinished(db, productionInvoiceId));
     const anyCancelled = orders.some((o) => o.status === ProductionOrderStatus.CANCELLED);
     const surplusOnly = closed && anyCancelled;
     // Q2: SKU đã huỷ không còn cần đoạn - số cần chỉ tính SKU còn hiệu lực, đoạn đã cắt cho SKU huỷ thành dư. Chế độ chỉ-dư: không

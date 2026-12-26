@@ -448,6 +448,30 @@ describe('MaterialYieldRecipePurchaseService - mua gộp tồn chung (lỗi C)',
   });
 });
 
+describe('MaterialYieldRecipePurchaseService - tin "nhập lại số mua" của dòng tồn chung (E11, 26/12/2026)', () => {
+  const env = (openItems: OpenItem[]) =>
+    build({ orders: [[1n, 501n, 1n, 30]], outputStock: 30, inputOnHand: 0, openItems });
+
+  it('lượt mua chung đưa dòng về 0 và không còn dòng chưa ký nào phải mua: đóng tin đang mở', async () => {
+    const { service, notifications } = env([openItem(5n, 501n, 'NEW', 8)]);
+    await service.computeAndUpsertProposals('501');
+    expect(notifications.resolveByDedupeKey).toHaveBeenCalledWith(
+      'PURCHASE_ORDER_QTY_RESET',
+      `PURCHASE_ORDER_QTY_RESET:501:${IN}`,
+    );
+  });
+
+  it('còn dòng chưa ký khác của lệnh phải mua: giữ tin', async () => {
+    const { prisma, service, notifications } = env([openItem(5n, 501n, 'NEW', 8)]);
+    prisma.purchaseProposalItem.count.mockResolvedValue(1);
+    await service.computeAndUpsertProposals('501');
+    expect(notifications.resolveByDedupeKey).not.toHaveBeenCalledWith(
+      'PURCHASE_ORDER_QTY_RESET',
+      expect.anything(),
+    );
+  });
+});
+
 describe('MaterialYieldRecipePurchaseService.recomputeSharedPoolPurchase (Admin)', () => {
   it('đặt dòng vào lệnh duyệt gần nhất ở xưởng có nhu cầu; trả need / available / incoming / added', async () => {
     const { prisma, service } = build({

@@ -81,7 +81,7 @@ describe('G1-b - STALE_PENDING_TRANSFER gồm phiếu chuyển hàng của SKU h
 describe('G5 - chữ mô tả CANCELLED_PI_UNBOUGHT_PURCHASE', () => {
   it('G5: mô tả nêu dòng đã ký với nhà cung cấp và dòng mua gộp tồn chung không tính', () => {
     expect(byCode('CANCELLED_PI_UNBOUGHT_PURCHASE').description).toContain(
-      'Không tính dòng đã ký với nhà cung cấp (giữ lại chờ hàng về) và dòng mua gộp tồn chung (hệ thống tự hạ sau).',
+      'Dòng đã ký với nhà cung cấp chỉ tính khi số cần mua còn lớn hơn số đã nhận (hàng về vào tồn chung, dễ dư). Không tính dòng mua gộp tồn chung (hệ thống tự hạ sau).',
     );
   });
 });

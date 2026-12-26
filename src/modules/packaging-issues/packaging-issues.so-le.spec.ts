@@ -197,6 +197,14 @@ describe('PackagingIssuesService - số lẻ hàng đếm (P3-AC8)', () => {
     await expect(create(2)).rejects.toThrow(/vượt quá/);
   });
 
+  it('D13a: còn xuất được 0 (định mức 2,0001 đã xuất 2) thì câu lỗi không có ngoặc "phần còn lại"', async () => {
+    qtyPerUnit = 0.20001;
+    issuedSoFar = 2;
+    const err = await create(1).catch((e: Error) => e);
+    expect((err as Error).message).toContain('còn 0');
+    expect((err as Error).message).not.toContain('phần còn lại');
+  });
+
   it('vật tư Kg giữ trần lẻ: định mức 5,5 Kg, xuất 6 bị chặn', async () => {
     material.unit = 'Kg';
     await expect(create(6)).rejects.toThrow(/vượt quá/);

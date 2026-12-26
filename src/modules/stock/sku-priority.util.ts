@@ -5,6 +5,7 @@ import {
   purchaseDeadlineOf,
   purchaseGroupOf,
 } from '../../common/utils/frame-deadline.util';
+import { fmtVnQty } from '../../common/utils/count-qty.util';
 
 /**
  * YC11 (bản v8 mục 11.1/11.3, 05/11/2026): trong 1 lệnh gộp (1 PI nhiều SKU), vật tư tiêu hao / đóng gói / đan / vật tư thành
@@ -116,8 +117,9 @@ export async function loadSkuPriorityHoldback(
     const item = sib.productionInvoiceItem;
     const rank: OrderRank = { deadline: deadlineOf(item), itemId: item.id };
     if (!ranksBefore(rank, own)) continue;
-    const qty = Math.max(0, await input.remainingOf(sib));
-    if (qty <= 0) continue;
+    const qty = Math.round(Math.max(0, await input.remainingOf(sib)) * 10000) / 10000;
+    // 26/12/2026: còn cần dưới 0,001 là nhiễu số lẻ (định mức 2,0001 đã xuất 2), không chừa.
+    if (qty < 0.001) continue;
     holders.push({
       productionOrderId: sib.id.toString(),
       lenhCode: item.lsxCode?.trim() || sib.poNumber,
@@ -146,10 +148,10 @@ export function skuHoldbackMessage(
 ): string {
   const left = Math.max(0, Math.round((availableQty - holdback.qty) * 10000) / 10000);
   const who = holdback.holders
-    .map((h) => `${h.qty} cho lệnh ${h.lenhCode} (${deadlineLabel(h.deadline)})`)
+    .map((h) => `${fmtVnQty(h.qty)} cho lệnh ${h.lenhCode} (${deadlineLabel(h.deadline)})`)
     .join(', ');
   return (
-    `Tồn kho khả dụng ${availableQty} vật tư ${materialLabel}, đang chừa ${who} - SKU cần sớm hơn trong cùng lệnh gộp được ` +
-    `xuất trước. Lệnh này chỉ còn xuất được ${left}, không đủ ${requestedQty}`
+    `Tồn kho khả dụng ${fmtVnQty(availableQty)} vật tư ${materialLabel}, đang chừa ${who} - SKU cần sớm hơn trong cùng lệnh gộp được ` +
+    `xuất trước. Lệnh này chỉ còn xuất được ${fmtVnQty(left)}, không đủ ${fmtVnQty(requestedQty)}`
   );
 }

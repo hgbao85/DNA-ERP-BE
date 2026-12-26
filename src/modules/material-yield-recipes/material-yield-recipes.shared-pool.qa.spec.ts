@@ -90,7 +90,9 @@ describe('MaterialYieldRecipesService - tồn chung (QA lỗi C)', () => {
           return Promise.resolve(merged);
         })),
       },
-      material: { findUnique: jest.fn() },
+      material: { findUnique: jest.fn(), findMany: jest.fn().mockResolvedValue([]) },
+      materialYieldRecipeIssue: model([]),
+      $queryRaw: jest.fn().mockResolvedValue([]),
       pieceMaterialItem: model([]),
       purchaseProposalItem: model([]),
       stockQuant: model([]),
@@ -213,6 +215,7 @@ describe('MaterialYieldRecipesService - tồn chung (QA lỗi C)', () => {
           ]),
         },
         bomPiece: model([{ bomRevisionId: 10n, pieceId: 20n, qtyPerUnit: 1 }]),
+        qcReview: { aggregate: jest.fn().mockResolvedValue({ _sum: { failedQty: null } }) },
       });
     };
 

@@ -57,6 +57,9 @@ export interface EmitNotificationOptions {
    *  hoặc "báo mà rollback" (mục 5.3 changelog 2026-09-25). Bỏ trống cho luồng best-effort ngoài
    *  request (vd solver cắt sắt chạy nền). */
   tx?: PrismaTx;
+  /** Chỉ cho loại mà mỗi người nhận có phần việc riêng (26/12/2026): lượt gộp mở lại phần đã đóng của đúng người nhận lần này,
+   *  và chỉ bật "chưa đọc" / phát realtime cho họ. Bỏ trống = gộp như cũ. */
+  reopenResolved?: boolean;
 }
 
 export interface ResolveNotificationCriteria {
@@ -242,6 +245,7 @@ export class NotificationsService {
           existing.id,
           { title, message, link, params },
           recipientIds,
+          options.reopenResolved,
         );
         if (!options.tx) {
           this.publishCreated(
@@ -438,6 +442,7 @@ export class NotificationsService {
       params: Record<string, unknown>;
     },
     recipientIds: string[],
+    reopenResolved = false,
   ): Promise<string[]> {
     await client.notification.update({
       where: { id: notificationId },
@@ -449,9 +454,15 @@ export class NotificationsService {
       },
     });
     await client.notificationRecipient.updateMany({
-      where: { notificationId },
+      where: { notificationId, ...(reopenResolved ? { userId: { in: recipientIds } } : {}) },
       data: { readAt: null },
     });
+    if (reopenResolved) {
+      await client.notificationRecipient.updateMany({
+        where: { notificationId, userId: { in: recipientIds }, resolvedAt: { not: null } },
+        data: { resolvedAt: null },
+      });
+    }
     const existingRecipients = await client.notificationRecipient.findMany({
       where: { notificationId },
       select: { userId: true },
@@ -463,7 +474,57 @@ export class NotificationsService {
         data: newIds.map((userId) => ({ notificationId, userId })),
       });
     }
-    return [...existingIds, ...newIds];
+    return reopenResolved ? recipientIds : [...existingIds, ...newIds];
+  }
+
+  /**
+   * Mở lại phần tin của người lại có việc trong thông báo gộp mới nhất theo (type, dedupeKey), kể cả khi cả nhóm đã đóng
+   * (26/12/2026). Người nhận tính từ `params` như emit(). Giữ nguyên trạng thái đã đọc; `addMissing` thì thêm cả người chưa từng
+   * nhận. Không có thông báo nào thì thôi - không phát tin mới. Nội dung tin do người gọi sửa bằng updateOpenContent().
+   */
+  async reopenByDedupeKey(
+    type: NotificationType,
+    dedupeKey: string,
+    params: Record<string, unknown>,
+    { addMissing }: { addMissing: boolean },
+  ): Promise<void> {
+    const def = NOTIFICATION_TYPES[type];
+    if (!def) {
+      this.logger.error(`reopenByDedupeKey(): không tìm thấy NOTIFICATION_TYPES["${type}"].`);
+      return;
+    }
+    const notification = await this.prisma.notification.findFirst({
+      where: { type, dedupeKey },
+      orderBy: { createdAt: 'desc' },
+    });
+    if (!notification) return;
+    const userIds = await this.recipientResolver.resolve(def.recipients(params), []);
+    const rows = await this.prisma.notificationRecipient.findMany({
+      where: { notificationId: notification.id },
+      select: { userId: true, resolvedAt: true },
+    });
+    const byUser = new Map(rows.map((r) => [r.userId, r]));
+    const reopened = userIds.filter((id) => byUser.get(id)?.resolvedAt != null);
+    const added = addMissing ? userIds.filter((id) => !byUser.has(id)) : [];
+    if (reopened.length > 0) {
+      await this.prisma.notificationRecipient.updateMany({
+        where: { notificationId: notification.id, userId: { in: reopened } },
+        data: { resolvedAt: null },
+      });
+    }
+    if (added.length > 0) {
+      await this.prisma.notificationRecipient.createMany({
+        data: added.map((userId) => ({ notificationId: notification.id, userId })),
+      });
+    }
+    const changed = [...reopened, ...added];
+    if (changed.length === 0) return;
+    const shown = await this.withLenhCode(type, params, this.prisma);
+    this.publishCreated(
+      { ...notification, title: def.title(shown), message: def.message(shown) },
+      changed,
+      true,
+    );
   }
 
   /**
@@ -518,6 +579,28 @@ export class NotificationsService {
     if (open.length === 0) return;
     await client.notificationRecipient.updateMany({ where, data: { resolvedAt: new Date() } });
     if (!tx) this.publishResolved(open);
+  }
+
+  /**
+   * Như resolveByDedupeKey nhưng GIỮ tin cho `keepUserIds`: chỉ đóng phần của người không còn việc trong tin gộp (26/12/2026).
+   */
+  async resolveByDedupeKeyExcept(
+    type: NotificationType,
+    dedupeKey: string,
+    keepUserIds: string[],
+  ): Promise<void> {
+    const where = {
+      resolvedAt: null,
+      userId: { notIn: keepUserIds },
+      notification: { type, dedupeKey },
+    };
+    const open = await this.prisma.notificationRecipient.findMany({
+      where,
+      select: { userId: true, notificationId: true },
+    });
+    if (open.length === 0) return;
+    await this.prisma.notificationRecipient.updateMany({ where, data: { resolvedAt: new Date() } });
+    this.publishResolved(open);
   }
 
   private publishResolved(open: Array<{ userId: string; notificationId: string }>): void {

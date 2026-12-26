@@ -1,6 +1,15 @@
 import { Prisma } from '../../generated/prisma/client';
+import { NOT_CANCELLED_ORDER } from '../../common/utils/cancelled-order.util';
+import { isSteelBarMaterial } from '../../common/utils/countable-unit.util';
+import { lenhDisplayCode } from '../../common/utils/lenh-code.util';
 import type { PrismaServiceType } from '../../prisma/prisma.service';
 import { SHARED_POOL_PURCHASE_FAILED_KEY } from '../notifications/notification-types';
+import {
+  loadConsumableDemandData,
+  loadCuttingSteelIds,
+  loadMaterialIdsUsedByOrders,
+  toDemandOrder,
+} from '../production-invoices/non-steel-demand.util';
 import type { DataHealthAreaCode } from './data-health.areas';
 import { ROW_LIMIT } from './data-health.constants';
 import { loadStaleKcsRows } from './data-health.kcs';
@@ -64,11 +73,17 @@ export type DataHealthCheck = DataHealthCheckBase &
 const MATERIAL_ROW = Prisma.sql`"materialId" IS NOT NULL AND "segmentSpecId" IS NULL AND "pieceId" IS NULL
   AND "productVariantId" IS NULL`;
 
-/** PI mà MỌI lệnh sản xuất đã "Kết thúc" (floorStage FINISHED) - cùng điều kiện nhả giữ chỗ của ProductionOrdersService. */
+/**
+ * PI đã xong: MỌI lệnh sản xuất đã "Kết thúc" (floorStage FINISHED) và không còn SKU chưa huỷ nào thiếu lệnh sản xuất - cùng điều
+ * kiện với `isInvoiceFinished` (src/common/utils/finished-invoice.util.ts), chỗ quyết định nhả và giữ hàng.
+ */
 const FINISHED_PI_CTE = Prisma.sql`finished_pi AS (
   SELECT i."productionInvoiceId" AS pid
   FROM production_orders o JOIN production_invoice_items i ON i.id = o."productionInvoiceItemId"
   WHERE i."productionInvoiceId" IS NOT NULL
+    AND NOT EXISTS (SELECT 1 FROM production_invoice_items x
+      WHERE x."productionInvoiceId" = i."productionInvoiceId" AND x."cancelledAt" IS NULL
+        AND NOT EXISTS (SELECT 1 FROM production_orders xo WHERE xo."productionInvoiceItemId" = x.id))
   GROUP BY 1 HAVING bool_and(o."floorStage" = 'FINISHED'))`;
 
 /** Vật tư (cột `materialRef`) là vật tư RA của công thức đã bật tồn chung (chốt / pat) - tồn âm của nó là cảnh báo, không phải lỗi. */
@@ -95,6 +110,169 @@ const lenhCodeSql = (piIdExpr: string) =>
 function formatVnDateTime(d: Date): string {
   const v = new Date(d.getTime() + 7 * 3_600_000).toISOString();
   return `${v.slice(8, 10)}/${v.slice(5, 7)}/${v.slice(0, 4)} ${v.slice(11, 16)}`;
+}
+
+/**
+ * Dòng mua chưa ký của vật tư ngoài sắt mà lệnh không còn dùng (26/12/2026) - cùng cách xét "còn dùng" với bước hạ dòng thừa
+ * (dropUnneededNonSteelLines). Bỏ qua lệnh còn SKU chưa huỷ mà chưa có lệnh sản xuất: chưa biết định mức của SKU đó. CHỈ ĐỌC.
+ */
+async function loadUnusedPurchaseLineRows(
+  db: PrismaServiceType,
+): Promise<Record<string, unknown>[]> {
+  const items = await db.purchaseProposalItem.findMany({
+    where: {
+      status: { in: ['NEW', 'QUOTING', 'SUBMITTED', 'REJECTED'] },
+      sharedPool: false,
+      buyQty: { gt: 0 },
+      proposal: { productionInvoice: { status: { not: 'CANCELLED' } } },
+    },
+    orderBy: { id: 'asc' },
+    select: {
+      id: true,
+      materialId: true,
+      buyQty: true,
+      stockLengthMm: true,
+      material: {
+        select: {
+          code: true,
+          name: true,
+          steelSubGroup: true,
+          materialGroup: { select: { systemKey: true } },
+        },
+      },
+      proposal: { select: { productionInvoiceId: true } },
+    },
+  });
+  const piIds = [
+    ...new Set(
+      items.flatMap((i) =>
+        i.proposal.productionInvoiceId != null ? [i.proposal.productionInvoiceId] : [],
+      ),
+    ),
+  ];
+  if (piIds.length === 0) return [];
+  const invoices = await db.productionInvoice.findMany({
+    where: { id: { in: piIds } },
+    select: {
+      id: true,
+      code: true,
+      items: {
+        orderBy: { id: 'asc' },
+        select: { lsxCode: true, cancelledAt: true, productionOrder: { select: { id: true } } },
+      },
+    },
+  });
+  const comparable = invoices.filter((pi) =>
+    pi.items.every((it) => it.cancelledAt != null || it.productionOrder != null),
+  );
+  const orders = await db.productionOrder.findMany({
+    where: {
+      productionInvoiceItem: { productionInvoiceId: { in: comparable.map((p) => p.id) } },
+      ...NOT_CANCELLED_ORDER,
+    },
+    include: {
+      productionInvoiceItem: { select: { warehouseCode: true, productionInvoiceId: true } },
+    },
+  });
+  const groups = new Map<string, ReturnType<typeof toDemandOrder>[]>(
+    comparable.map((pi) => [pi.id.toString(), []]),
+  );
+  for (const order of orders) {
+    const piId = order.productionInvoiceItem.productionInvoiceId;
+    if (piId != null) groups.get(piId.toString())?.push(toDemandOrder(order));
+  }
+  const used = await loadMaterialIdsUsedByOrders(db, groups);
+  const cuttingSteel = new Map<string, Set<string>>();
+  for (const pi of comparable) {
+    cuttingSteel.set(pi.id.toString(), new Set(await loadCuttingSteelIds(db, pi.id)));
+  }
+  const codes = new Map(comparable.map((pi) => [pi.id.toString(), lenhDisplayCode(pi, pi.items)]));
+  const rows: Record<string, unknown>[] = [];
+  for (const item of items) {
+    const piKey = item.proposal.productionInvoiceId?.toString() ?? '';
+    const materialId = item.materialId.toString();
+    if (!codes.has(piKey)) continue;
+    const steelBar = isSteelBarMaterial({
+      stockLengthMm: item.stockLengthMm,
+      steelSubGroup: item.material.steelSubGroup,
+      groupSystemKey: item.material.materialGroup?.systemKey,
+    });
+    if (steelBar) continue;
+    if (used.get(piKey)?.has(materialId) || cuttingSteel.get(piKey)?.has(materialId)) continue;
+    rows.push({
+      entity_key: `ppi:${item.id}`,
+      lenh: codes.get(piKey),
+      vat_tu: item.material.code,
+      ten: item.material.name,
+      can_mua: item.buyQty.toNumber(),
+    });
+    if (rows.length >= ROW_LIMIT) break;
+  }
+  return rows;
+}
+
+/**
+ * Vật tư thuộc từ 2 nguồn mua trở lên (26/12/2026): định mức theo mảnh, tiêu hao (cùng cách gom với lượt tính mua), nguyên liệu
+ * của công thức làm theo lệnh (công thức tồn chung mua dòng riêng nên không tính), phương án cắt đã duyệt. Định mức lấy bản đang
+ * dùng. CHỈ ĐỌC.
+ */
+async function loadTwoSourceMaterialRows(
+  db: PrismaServiceType,
+): Promise<Record<string, unknown>[]> {
+  const revisions = await db.bomRevision.findMany({
+    where: { status: 'ACTIVE' },
+    select: { id: true },
+  });
+  const revisionIds = revisions.map((r) => r.id);
+  const [consumable, byPiece, recipes, cutting] = await Promise.all([
+    loadConsumableDemandData(db, revisionIds),
+    db.pieceMaterialYield.findMany({
+      where: { bomRevisionId: { in: revisionIds } },
+      select: { materialId: true },
+    }),
+    db.materialYieldRecipe.findMany({
+      where: { isActive: true, sharedPoolSince: null },
+      select: { inputMaterialId: true },
+    }),
+    db.cuttingProposalLine.findMany({
+      where: { cuttingProposal: { status: 'APPROVED' } },
+      select: { materialId: true },
+    }),
+  ]);
+  const sources: [string, bigint[]][] = [
+    ['theo mảnh', byPiece.map((r) => r.materialId)],
+    [
+      'tiêu hao',
+      [
+        ...consumable.pieceMaterialItems,
+        ...consumable.consumableBoms,
+        ...consumable.accessoryItems,
+      ].map((r) => r.materialId),
+    ],
+    ['công thức theo lệnh', recipes.map((r) => r.inputMaterialId)],
+    ['cắt sắt', cutting.map((r) => r.materialId)],
+  ];
+  const byMaterial = new Map<string, Set<string>>();
+  for (const [label, ids] of sources) {
+    for (const id of ids) {
+      const key = id.toString();
+      byMaterial.set(key, (byMaterial.get(key) ?? new Set<string>()).add(label));
+    }
+  }
+  const doubled = [...byMaterial].filter(([, set]) => set.size > 1);
+  if (doubled.length === 0) return [];
+  const materials = await db.material.findMany({
+    where: { id: { in: doubled.map(([id]) => BigInt(id)) } },
+    orderBy: { code: 'asc' },
+    take: ROW_LIMIT,
+    select: { id: true, code: true, name: true },
+  });
+  return materials.map((m) => ({
+    entity_key: `material:${m.id}`,
+    vat_tu: m.code,
+    ten: m.name,
+    nguon: [...(byMaterial.get(m.id.toString()) ?? [])].join(', '),
+  }));
 }
 
 /**
@@ -387,7 +565,7 @@ export const DATA_HEALTH_CHECKS: DataHealthCheck[] = [
     severity: 'MEDIUM',
     description:
       'Mọi lệnh của PI đã "Kết thúc" nhưng phần giữ còn dư vẫn đứng tên PI - chặn oan PI khác xuất số tồn thật đó. Từ 28/10 hệ thống tự nhả lúc bấm Kết thúc lệnh cuối; PI kết thúc trước đó cần nhả bù.',
-    hint: 'Báo kỹ thuật nhả bù phần giữ còn dư của PI (chưa có nút trong app).',
+    hint: 'Lệnh đã huỷ: Admin vào Module nghiệp vụ > Lệnh sản xuất, bấm "Đóng nốt dòng mua" ở lệnh này. Lệnh đã Kết thúc: báo kỹ thuật nhả bù phần giữ còn dư (chưa có nút trong app).',
     columns: [
       { key: 'pi', label: 'PI' },
       { key: 'vat_tu', label: 'Vật tư' },
@@ -904,11 +1082,11 @@ export const DATA_HEALTH_CHECKS: DataHealthCheck[] = [
   {
     code: 'CANCELLED_PI_UNBOUGHT_PURCHASE',
     area: 'MUA_HANG',
-    title: 'Lệnh đã huỷ còn dòng mua chưa mua',
+    title: 'Lệnh đã huỷ còn dòng mua chưa đóng',
     severity: 'MEDIUM',
     description:
-      'Lệnh đã huỷ nhưng vẫn còn dòng đề xuất mua chưa mua (mới tạo, đang báo giá, đã gửi duyệt hoặc bị từ chối) với số cần mua lớn hơn 0. Người mua vẫn thấy việc phải mua cho lệnh không còn làm nên dễ mua thừa. Bình thường khi huỷ lệnh hệ thống tự đóng các dòng này; còn dòng nghĩa là bước đó đã hỏng. Không tính dòng đã ký với nhà cung cấp (giữ lại chờ hàng về) và dòng mua gộp tồn chung (hệ thống tự hạ sau).',
-    hint: 'Báo kỹ thuật đóng dòng mua này (huỷ lệnh không tự đóng được); Mua hàng đừng đặt mua dòng này.',
+      'Lệnh đã huỷ nhưng vẫn còn dòng đề xuất mua chưa mua (mới tạo, đang báo giá, đã gửi duyệt hoặc bị từ chối) với số cần mua lớn hơn 0. Người mua vẫn thấy việc phải mua cho lệnh không còn làm nên dễ mua thừa. Bình thường khi huỷ lệnh hệ thống tự đóng các dòng này; còn dòng nghĩa là bước đó đã hỏng. Dòng đã ký với nhà cung cấp chỉ tính khi số cần mua còn lớn hơn số đã nhận (hàng về vào tồn chung, dễ dư). Không tính dòng mua gộp tồn chung (hệ thống tự hạ sau).',
+    hint: 'Admin vào Module nghiệp vụ > Lệnh sản xuất, bấm "Đóng nốt dòng mua" ở lệnh này; Mua hàng đừng đặt mua dòng này.',
     columns: [
       { key: 'lenh', label: 'Lệnh' },
       { key: 'vat_tu', label: 'Mã vật tư' },
@@ -920,16 +1098,50 @@ export const DATA_HEALTH_CHECKS: DataHealthCheck[] = [
       SELECT concat('ppi:', it.id) AS entity_key, ${lenhCodeSql('pi.id')} AS lenh,
         m.code AS vat_tu, m.name AS ten,
         CASE it.status::text WHEN 'NEW' THEN 'Mới tạo' WHEN 'QUOTING' THEN 'Đang báo giá'
-          WHEN 'SUBMITTED' THEN 'Đã gửi duyệt' ELSE 'Bị từ chối' END AS trang_thai,
+          WHEN 'SUBMITTED' THEN 'Đã gửi duyệt' WHEN 'PURCHASING' THEN 'Đã ký, chờ hàng'
+          ELSE 'Bị từ chối' END AS trang_thai,
         it."buyQty" AS can_mua
       FROM production_invoices pi
       JOIN purchase_proposals pp ON pp."productionInvoiceId" = pi.id
       JOIN purchase_proposal_items it ON it."proposalId" = pp.id
-        AND it.status IN ('NEW', 'QUOTING', 'SUBMITTED', 'REJECTED') AND NOT it."sharedPool" AND it."buyQty" > 0
+        AND NOT it."sharedPool"
+        AND ((it.status IN ('NEW', 'QUOTING', 'SUBMITTED', 'REJECTED') AND it."buyQty" > 0)
+          OR (it.status = 'PURCHASING' AND it."buyQty" > it."receivedQty"))
       JOIN materials m ON m.id = it."materialId"
       WHERE pi.status = 'CANCELLED'
       ORDER BY pi.id, m.code
       LIMIT ${ROW_LIMIT}`,
+  },
+  {
+    code: 'PURCHASE_LINE_MATERIAL_UNUSED',
+    area: 'MUA_HANG',
+    title: 'Dòng mua của vật tư không SKU nào của lệnh còn dùng',
+    severity: 'MEDIUM',
+    description:
+      'Dòng mua chưa ký, còn số cần mua, mà không SKU chưa huỷ nào của lệnh dùng vật tư đó (huỷ SKU hoặc nạp lại định mức bị ngắt giữa chừng). Người mua đặt theo là thừa. Không tính sắt cây và dòng mua gộp tồn chung.',
+    hint: 'Admin bấm "Tạo lại" ở Module nghiệp vụ > Lệnh sản xuất; Mua hàng đừng đặt mua dòng này. Lệnh đã Kết thúc hết mà không có SKU huỷ thì nút này không hạ được dòng: báo kỹ thuật kèm số lệnh và mã vật tư.',
+    columns: [
+      { key: 'lenh', label: 'Lệnh' },
+      { key: 'vat_tu', label: 'Mã vật tư' },
+      { key: 'ten', label: 'Tên' },
+      { key: 'can_mua', label: 'Cần mua' },
+    ],
+    load: loadUnusedPurchaseLineRows,
+  },
+  {
+    code: 'MATERIAL_TWO_PURCHASE_SOURCES',
+    area: 'MUA_HANG',
+    title: 'Vật tư lấy từ 2 nguồn mua',
+    severity: 'MEDIUM',
+    description:
+      'Một vật tư cùng lúc được tính mua từ 2 nguồn trở lên (định mức theo mảnh, tiêu hao, nguyên liệu của công thức làm theo lệnh, phương án cắt sắt). Các nguồn ghi chung 1 dòng mua nên lượt tính sau ghi đè lượt trước, có thể mua thiếu. Phép kiểm chỉ báo, không đổi số.',
+    hint: 'Mua hàng kiểm lại số cần mua của vật tư này trước khi đặt; báo kỹ thuật kèm mã vật tư.',
+    columns: [
+      { key: 'vat_tu', label: 'Mã vật tư' },
+      { key: 'ten', label: 'Tên' },
+      { key: 'nguon', label: 'Các nguồn mua' },
+    ],
+    load: loadTwoSourceMaterialRows,
   },
   {
     code: 'PI_STATUS_MISMATCH',
@@ -1031,7 +1243,7 @@ export const DATA_HEALTH_CHECKS: DataHealthCheck[] = [
     severity: 'HIGH',
     description:
       'Có tin báo lỗi việc chạy nền (tạo lệnh sản xuất sau khi Sếp duyệt, tạo dòng mua ngoài sắt, duyệt phương án cắt tính sẵn, tính cắt bị gián đoạn, tin sáng không gửi được) đã quá 1 ngày mà chưa người nhận nào xử lý xong. Việc chạy nền hỏng nghĩa là một bước của luồng bị bỏ dở; nếu không ai làm bù thì luồng đứng im.',
-    hint: 'Dòng mua ngoài sắt / phương án cắt tính sẵn lỗi: vào Module nghiệp vụ > Lệnh sản xuất, bấm "Tạo lại" ở dòng lệnh (nút chỉ hiện khi lệnh đã có ít nhất một SKU có lệnh sản xuất), làm bù xong tin tự đóng, bấm rồi mà tin vẫn còn thì báo kỹ thuật. Mua gộp tồn chung tính chưa xong: vào Danh mục hệ thống > Định mức vật tư thành phẩm, bấm "Tính mua tồn chung". Tạo lệnh sản xuất lỗi: app chưa có nút tạo lại cho đúng SKU lỗi (nút "Tạo lại" chạy cho SKU khác của lệnh), báo kỹ thuật kèm số lệnh và mã SKU. Tính cắt bị gián đoạn: vào Module nghiệp vụ > Cắt sắt, bấm "Tính lại" ở dòng "Cần xử lý" của lệnh đó, không còn gì để tính thì bấm "Đã xử lý" trên tin. Tin sáng Giám đốc: bấm "Gửi lại tin sáng Giám đốc" ở Tình trạng hệ thống. Tin sáng tổ Phôi / vật tư sắp thiếu: máy tự thử lại mỗi giờ, quá 1 ngày vẫn còn thì báo kỹ thuật.',
+    hint: 'Dòng mua ngoài sắt / phương án cắt tính sẵn lỗi: vào Module nghiệp vụ > Lệnh sản xuất, bấm "Tạo lại" ở dòng lệnh (nút chỉ hiện khi lệnh đã có ít nhất một SKU được duyệt), làm bù xong tin tự đóng, bấm rồi mà tin vẫn còn thì báo kỹ thuật. Mua gộp tồn chung tính chưa xong: vào Danh mục hệ thống > Định mức vật tư thành phẩm, bấm "Tính mua tồn chung". Tạo lệnh sản xuất lỗi: cũng bấm "Tạo lại" ở dòng lệnh (nút chạy cho SKU đã duyệt chưa có lệnh sản xuất), vẫn lỗi thì báo kỹ thuật kèm số lệnh và mã SKU. Tính cắt bị gián đoạn: vào Module nghiệp vụ > Cắt sắt, bấm "Tính lại" ở dòng "Cần xử lý" của lệnh đó, không còn gì để tính thì bấm "Đã xử lý" trên tin. Tin sáng Giám đốc: bấm "Gửi lại tin sáng Giám đốc" ở Tình trạng hệ thống. Tin sáng tổ Phôi / vật tư sắp thiếu: máy tự thử lại mỗi giờ, quá 1 ngày vẫn còn thì báo kỹ thuật.',
     columns: [
       { key: 'loai', label: 'Loại lỗi' },
       { key: 'tin', label: 'Tiêu đề tin' },
