@@ -29,6 +29,7 @@ describe('StockReservationsService', () => {
     cuttingProposal: { findMany: jest.Mock };
     warehouseTransferReservation: { findMany: jest.Mock };
     warehouse: { findMany: jest.Mock };
+    productionOrder: { findMany: jest.Mock };
     $queryRaw: jest.Mock;
   };
 
@@ -46,6 +47,7 @@ describe('StockReservationsService', () => {
       cuttingProposal: { findMany: jest.fn().mockResolvedValue([]) },
       warehouseTransferReservation: { findMany: jest.fn().mockResolvedValue([]) },
       warehouse: { findMany: jest.fn().mockResolvedValue([]) },
+      productionOrder: { findMany: jest.fn().mockResolvedValue([{ floorStage: 'ACTIVE' }]) },
       $queryRaw: jest.fn().mockResolvedValue([]),
     };
     service = new StockReservationsService(prisma as unknown as PrismaServiceType);
@@ -1483,6 +1485,63 @@ describe('StockReservationsService', () => {
         where: { refType: 'CUTTING_PROPOSAL', refId: '18', status: 'ACTIVE' },
         data: { status: 'RELEASED', releasedAt: expect.any(Date) as Date },
       });
+    });
+  });
+  describe('lệnh đã Kết thúc (26/12/2026 - hàng về vào tồn chung)', () => {
+    const credit = () =>
+      service.creditPool(prisma as unknown as PrismaTx, {
+        productionInvoiceId: 50n,
+        materialId: 30n,
+        warehouseId: 800n,
+        qty: 5,
+      });
+
+    it('mọi SKU đã Kết thúc: creditPool không giữ gì, không mở lại dòng đã nhả', async () => {
+      prisma.productionOrder.findMany.mockResolvedValue([
+        { floorStage: 'FINISHED' },
+        { floorStage: 'FINISHED' },
+      ]);
+      prisma.stockReservation.findUnique.mockResolvedValue({
+        id: 1n,
+        status: 'RELEASED',
+        consumedQty: decimal(0),
+        stockLengthMm: 0,
+      });
+
+      await credit();
+
+      expect(prisma.stockReservation.create).not.toHaveBeenCalled();
+      expect(prisma.stockReservation.update).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      {
+        name: 'còn 1 SKU đang làm',
+        orders: [{ floorStage: 'FINISHED' }, { floorStage: 'ACTIVE' }],
+      },
+      {
+        name: 'còn 1 SKU tạm dừng',
+        orders: [{ floorStage: 'FINISHED' }, { floorStage: 'PAUSED' }],
+      },
+      { name: 'chưa có lệnh sản xuất nào', orders: [] },
+    ])('$name: vẫn giữ như thường, không nhả', async ({ orders }) => {
+      prisma.productionOrder.findMany.mockResolvedValue(orders);
+
+      await credit();
+      expect(prisma.stockReservation.create).toHaveBeenCalledTimes(1);
+
+      expect(await service.releaseIfProductionInvoiceFinished(50n)).toBe(0);
+      expect(prisma.stockReservation.updateMany).not.toHaveBeenCalled();
+    });
+
+    it('releaseIfProductionInvoiceFinished: đã Kết thúc hết thì nhả phần còn dư', async () => {
+      prisma.productionOrder.findMany.mockResolvedValue([{ floorStage: 'FINISHED' }]);
+      prisma.stockReservation.findMany.mockResolvedValue([
+        { id: 7n, quantity: decimal(5), consumedQty: decimal(0) },
+      ]);
+      prisma.stockReservation.updateMany.mockResolvedValue({ count: 1 });
+
+      expect(await service.releaseIfProductionInvoiceFinished(50n)).toBe(1);
     });
   });
   describe('releaseByProductionInvoice (2026-10-28 - nhả phần dư của PI đã xong)', () => {

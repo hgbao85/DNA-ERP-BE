@@ -59,7 +59,10 @@ describe('PurchaseProposalsService', () => {
     $transaction: jest.Mock;
   };
   let stockLedgerService: { postEntry: jest.Mock };
-  let stockReservationsService: { creditPool: jest.Mock };
+  let stockReservationsService: {
+    creditPool: jest.Mock;
+    releaseIfProductionInvoiceFinished: jest.Mock;
+  };
   let cls: { isActive: jest.Mock; get: jest.Mock; getId: jest.Mock };
   let cloudinaryService: { deleteByUrl: jest.Mock };
   let notificationsService: {
@@ -240,7 +243,10 @@ describe('PurchaseProposalsService', () => {
       $transaction: jest.fn((cb: (tx: unknown) => unknown) => cb(prisma)),
     };
     stockLedgerService = { postEntry: jest.fn() };
-    stockReservationsService = { creditPool: jest.fn() };
+    stockReservationsService = {
+      creditPool: jest.fn(),
+      releaseIfProductionInvoiceFinished: jest.fn().mockResolvedValue(0),
+    };
     cls = { isActive: jest.fn().mockReturnValue(false), get: jest.fn(), getId: jest.fn() };
     cloudinaryService = { deleteByUrl: jest.fn().mockResolvedValue(undefined) };
     notificationsService = {
@@ -1441,6 +1447,29 @@ describe('PurchaseProposalsService', () => {
         spec: '',
         stockLengthMm: 0,
       });
+    });
+
+    it('sau khi ghi nhận thì nhả phần giữ nếu lệnh vừa Kết thúc; bước nhả lỗi không làm hỏng lượt nhận', async () => {
+      prisma.purchaseProposal.findUnique.mockResolvedValue(
+        proposal({
+          productionInvoiceId: 50n,
+          items: [item({ status: PurchaseProposalStatus.PURCHASING, buyQty: decimal(8) })],
+        }),
+      );
+      prisma.purchaseProposalItem.update.mockResolvedValue(
+        item({ buyQty: decimal(8), receivedQty: decimal(5), quotes: [] }),
+      );
+      stockReservationsService.releaseIfProductionInvoiceFinished.mockRejectedValue(
+        new Error('db down'),
+      );
+
+      await receiveItem('300', '400', { unitRateQty: 5 }, 'user-1', 'key-1', null);
+
+      const release = stockReservationsService.releaseIfProductionInvoiceFinished;
+      expect(release).toHaveBeenCalledWith(50n);
+      expect(release.mock.invocationCallOrder[0]).toBeGreaterThan(
+        stockReservationsService.creditPool.mock.invocationCallOrder[0],
+      );
     });
 
     // Phú Tài 14/12/2026: hàng mua của lệnh vừa về -> nhắc chuyển sang xưởng gia công ngoài (WorkshopMoveService tự bỏ qua lệnh thường).

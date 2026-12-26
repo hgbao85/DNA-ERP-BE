@@ -1156,6 +1156,17 @@ export class PurchaseProposalsService {
     userId: string,
   ): Promise<void> {
     const { proposal, item } = line;
+    if (proposal.productionInvoiceId != null) {
+      try {
+        await this.stockReservationsService.releaseIfProductionInvoiceFinished(
+          proposal.productionInvoiceId,
+        );
+      } catch (error) {
+        this.logger.error(
+          `Không nhả được giữ chỗ của lệnh đã Kết thúc (PI ${proposal.productionInvoiceId}): ${(error as Error).message}`,
+        );
+      }
+    }
     const piCode = await this.resolvePiCodeFor(proposal.id);
     // 05/12 (E03): gộp "hàng về kho" theo lệnh + ngày VN; `linesToday` = số dòng của lệnh đã nhận trong ngày.
     const piId = proposal.productionInvoiceId;
