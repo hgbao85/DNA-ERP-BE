@@ -771,6 +771,13 @@ describe('PackagingIssuesService', () => {
       );
     });
 
+    it('28/12: vật tư xuất dùng chung không hiện trong danh sách xuất theo lệnh', async () => {
+      prisma.bomAccessoryItem.findMany.mockResolvedValue([
+        { ...accessoryRow, material: { ...material, sharedIssue: true } },
+      ]);
+      expect(await service.getBulkPlan(['1'])).toHaveLength(0);
+    });
+
     it('materialWarehouseCode phản ánh đúng kho THẬT của vật tư (Material.warehouseId), không phải hằng số cố định', async () => {
       const result = await service.getBulkPlan(['1']);
       expect(result[0].materialWarehouseCode).toBe('vat-tu-tp');

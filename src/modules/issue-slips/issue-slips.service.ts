@@ -129,7 +129,15 @@ type SlipRow = Prisma.IssueSlipGetPayload<{ include: typeof SLIP_INCLUDE }>;
 type PreparedLine =
   | { lineId: bigint; kind: 'STEEL'; prepared: PreparedSteelIssue }
   | { lineId: bigint; kind: 'CONSUMABLE'; prepared: PreparedMaterialIssue }
-  | { lineId: bigint; kind: 'SHARED'; materialId: bigint; warehouseId: bigint; qty: number }
+  | {
+      lineId: bigint;
+      kind: 'SHARED';
+      materialId: bigint;
+      warehouseId: bigint;
+      qty: number;
+      /** Vật tư đánh dấu "Xuất dùng chung": lấy theo tồn thật, bỏ qua phần giữ theo lệnh. */
+      fromPhysicalStock: boolean;
+    }
   | { lineId: bigint; kind: 'WEAVING_PIECE'; prepared: PreparedWeavingPiece }
   | { lineId: bigint; kind: 'WEAVING_MATERIAL'; prepared: PreparedWeavingMaterial }
   | { lineId: bigint; kind: 'PACKAGING'; prepared: PreparedPackagingIssue }
@@ -148,6 +156,8 @@ interface CheckedLine {
   productionInvoiceId: bigint | null;
   productionOrderId: bigint | null;
   recipeId?: bigint | null;
+  /** Dòng "Dùng chung" của vật tư đánh dấu "Xuất dùng chung" - kiểm tồn thật ngay lúc lập phiếu. */
+  sharedFromPhysicalStock?: boolean;
   /** Dòng mảnh xuất đan - kiểm trần trong transaction tạo phiếu. */
   weavingPiece?: PreparedWeavingPiece;
   /** Dòng đóng gói / vật tư kèm đan - kiểm tồn khả dụng ngay lúc lập phiếu (RPK.2). */
@@ -289,6 +299,31 @@ export class IssueSlipsService {
     }
   }
 
+  /** Vật tư đánh dấu "Xuất dùng chung" (28/12/2026) không xuất theo lệnh nữa - chặn ở lúc LẬP; phiếu chờ ký lập trước đó vẫn xác nhận được. */
+  private async assertNotSharedIssueMaterials(
+    lines: { kind: string; materialId: bigint | null }[],
+  ): Promise<void> {
+    const PER_ORDER: string[] = [
+      IssueSlipLineKind.PACKAGING,
+      IssueSlipLineKind.ACCESSORY,
+      IssueSlipLineKind.CONSUMABLE,
+    ];
+    const ids = lines
+      .filter((l) => l.materialId != null && PER_ORDER.includes(l.kind))
+      .map((l) => l.materialId as bigint);
+    if (ids.length === 0) return;
+    const materials = await this.prisma.material.findMany({
+      where: { id: { in: [...new Set(ids)] } },
+      select: { code: true, sharedIssue: true },
+    });
+    const shared = materials.filter((m) => m.sharedIssue);
+    if (shared.length > 0) {
+      throw new BadRequestException(
+        `Vật tư ${shared.map((m) => m.code).join(', ')} xuất dùng chung, không xuất theo lệnh - thêm bằng dòng "Dùng chung"`,
+      );
+    }
+  }
+
   async create(dto: CreateIssueSlipDto, userId: string, scope: string | null) {
     const header = await this.checkWeavingHeader(dto);
     // Người nhận bắt buộc (chạy thử 04/12): phiếu xuất đan lấy tên điểm đan, phiếu khác phải nhập. Chặn trước khi cấp số.
@@ -299,6 +334,9 @@ export class IssueSlipsService {
     await this.assertWholeIssueQuantities(
       checked.map((c) => ({ kind: c.dto.kind, materialId: c.materialId, qty: c.dto.qty })),
       'create',
+    );
+    await this.assertNotSharedIssueMaterials(
+      checked.map((c) => ({ kind: c.dto.kind, materialId: c.materialId })),
     );
     if (header) this.assertNoDuplicateWeavingLines(checked);
     this.assertNoDuplicateHandoverLines(checked);
@@ -339,6 +377,16 @@ export class IssueSlipsService {
               steelOnSlip.get(k) ?? 0,
             );
             steelOnSlip.set(k, (steelOnSlip.get(k) ?? 0) + c.dto.qty);
+          }
+          // Vật tư xuất dùng chung: báo thiếu tồn ngay lúc lập, khỏi in và ký phiếu rồi mới bị chặn.
+          if (c.sharedFromPhysicalStock && c.materialId != null) {
+            const k = `${c.warehouseId}:${c.materialId}`;
+            const before = otherOnSlip.get(k) ?? 0;
+            const left = round4(
+              (await this.physicalStockLeft(tx, c.warehouseId, c.materialId)) - before,
+            );
+            if (c.dto.qty > left) await this.throwSharedShort(tx, c.materialId, left, c.dto.qty);
+            otherOnSlip.set(k, before + c.dto.qty);
           }
           if (c.weavingPiece) await this.weaving.assertPieceCapInTx(tx, c.weavingPiece, null);
           // RPK.2: đóng gói + vật tư kèm đan kiểm tồn cả lúc lập (trước đây chỉ lúc xác nhận - lập
@@ -1748,6 +1796,7 @@ export class IssueSlipsService {
       warehouseId: material.warehouseId,
       productionInvoiceId: null,
       productionOrderId: null,
+      sharedFromPhysicalStock: material.sharedIssue,
     };
   }
 
@@ -1867,12 +1916,15 @@ export class IssueSlipsService {
       materialId,
       warehouseId: material.warehouseId,
       qty,
+      fromPhysicalStock: material.sharedIssue,
     };
   }
 
   /**
    * Dòng "Dùng chung" (4.9): không trừ định mức lệnh nào, chỉ lấy từ tồn CHƯA giữ cho lệnh nào -
    * tồn khả dụng trừ MỌI giữ chỗ (không loại trừ PI nào, khác luồng xuất theo lệnh).
+   * Vật tư đánh dấu "Xuất dùng chung" (28/12/2026): hàng mua về đều giữ theo lệnh nên lấy theo tồn THẬT, chỉ trừ hàng đang nằm trên
+   * phiếu chuyển kho.
    */
   private async issueShared(
     tx: PrismaTx,
@@ -1887,12 +1939,13 @@ export class IssueSlipsService {
       FOR UPDATE
     `;
     const onHand = stockRow?.qty.toNumber() ?? 0;
-    const available = await this.reservations.getAvailableQty(
-      tx,
-      p.warehouseId,
-      p.materialId,
-      onHand,
-    );
+    if (p.fromPhysicalStock) {
+      const left = await this.physicalStockLeft(tx, p.warehouseId, p.materialId, onHand);
+      if (p.qty > left) await this.throwSharedShort(tx, p.materialId, left, p.qty, slipCode);
+    }
+    const available = p.fromPhysicalStock
+      ? Number.POSITIVE_INFINITY
+      : await this.reservations.getAvailableQty(tx, p.warehouseId, p.materialId, onHand);
     if (p.qty > available) {
       const material = await tx.material.findUniqueOrThrow({
         where: { id: p.materialId },
@@ -1920,6 +1973,41 @@ export class IssueSlipsService {
     );
   }
 
+  /** Tồn thật trừ hàng đang nằm trên phiếu chuyển kho chờ nhận (KHÔNG trừ phần giữ theo lệnh). */
+  private async physicalStockLeft(
+    tx: PrismaTx,
+    warehouseId: bigint,
+    materialId: bigint,
+    lockedOnHand?: number,
+  ): Promise<number> {
+    const onHand =
+      lockedOnHand ??
+      (
+        await tx.stockQuant.findFirst({
+          where: { warehouseId, materialId, stockLengthMm: 0, spec: '' },
+          select: { qty: true },
+        })
+      )?.qty.toNumber() ??
+      0;
+    return this.reservations.getSharedIssueQty(tx, warehouseId, materialId, onHand);
+  }
+
+  private async throwSharedShort(
+    tx: PrismaTx,
+    materialId: bigint,
+    left: number,
+    qty: number,
+    slipCode?: string,
+  ): Promise<never> {
+    const material = await tx.material.findUniqueOrThrow({
+      where: { id: materialId },
+      select: { code: true },
+    });
+    throw new ConflictException(
+      `${slipCode ? `Phiếu ${slipCode}: k` : 'K'}ho chỉ còn ${fmtVnQty(Math.max(0, left))} ${material.code} - không đủ xuất dùng chung ${fmtVnQty(qty)}`,
+    );
+  }
+
   /**
    * Dòng "Dùng chung" lấy ở kho CÙNG LOẠI với kho mặc định của vật tư, thuộc xưởng của thủ kho (thủ
    * kho Hàn Phước An lấy dây hàn ở kho mình). Lúc xác nhận dùng đúng kho đã ghi trên phiếu
@@ -1935,6 +2023,7 @@ export class IssueSlipsService {
       select: {
         code: true,
         warehouseId: true,
+        sharedIssue: true,
         warehouse: { select: { id: true, code: true, kind: true, workshopId: true } },
         materialGroup: { select: { systemKey: true } },
       },
@@ -1955,9 +2044,10 @@ export class IssueSlipsService {
     }
     // Thủ kho Phôi/Hàn/Sơn xuất "Dùng chung" từ CHÍNH kho mình (vd đá cắt kho mặc định kho Phôi, đã
     // chuyển một phần sang kho Hàn bằng phiếu chuyển kho) - đủ hay không do bước xác nhận kiểm tồn
-    // khả dụng của kho đó.
+    // khả dụng của kho đó. Vật tư "Xuất dùng chung" (28/12/2026): kho nào cũng vậy (vật tư chỉ khai 1 kho mặc định, vd màng PE
+    // khai kho Thành phẩm Phú An nhưng kho Tây Xuân cũng dùng).
     const scopeWarehouse =
-      !slipWarehouse && scope && warehouseFamilyOf(scope) === STEEL_FAMILY
+      !slipWarehouse && scope && (m.sharedIssue || warehouseFamilyOf(scope) === STEEL_FAMILY)
         ? await this.prisma.warehouse.findUnique({
             where: { code: scope },
             select: { id: true, code: true },
@@ -1980,7 +2070,7 @@ export class IssueSlipsService {
         `Bạn không phụ trách kho '${await warehouseNameOf(this.prisma, real.code)}' của vật tư ${m.code}`,
       );
     }
-    return { warehouseId: real.id };
+    return { warehouseId: real.id, sharedIssue: m.sharedIssue === true };
   }
 
   private async assertSteelScope(scope: string | null): Promise<void> {

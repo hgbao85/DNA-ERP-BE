@@ -410,7 +410,7 @@ export class OutsourceBatchesService {
             consumedQty: true,
             stockLengthMm: true,
             spec: true,
-            material: { select: { code: true, name: true } },
+            material: { select: { code: true, name: true, sharedIssue: true } },
             warehouse: { select: { code: true } },
           },
         });
@@ -422,6 +422,7 @@ export class OutsourceBatchesService {
             materialId: bigint;
             materialCode: string;
             materialName: string;
+            sharedIssue: boolean;
             stockLengthMm: number;
             spec: string;
             qty: number;
@@ -437,6 +438,7 @@ export class OutsourceBatchesService {
             materialId: r.materialId,
             materialCode: r.material.code,
             materialName: r.material.name,
+            sharedIssue: r.material.sharedIssue,
             stockLengthMm: r.stockLengthMm,
             spec: r.spec,
             qty: 0,
@@ -446,6 +448,17 @@ export class OutsourceBatchesService {
         }
         const out: OutsourceCloseResultDto['lines'] = [];
         for (const g of groups.values()) {
+          // Vật tư xuất dùng chung (28/12/2026): thủ kho đã trừ kho theo phiếu "Dùng chung" - chỉ nhả giữ chỗ, ghi ra nữa là trừ 2 lần.
+          if (g.sharedIssue) {
+            await this.reservations.drainPoolBestEffort(tx, {
+              productionInvoiceId: piId,
+              materialId: g.materialId,
+              qty: g.qty,
+              spec: g.spec,
+              warehouseId: g.warehouseId,
+            });
+            continue;
+          }
           const quant = await tx.stockQuant.findFirst({
             where: {
               warehouseId: g.warehouseId,

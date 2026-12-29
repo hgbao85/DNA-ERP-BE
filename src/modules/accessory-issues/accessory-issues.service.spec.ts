@@ -390,6 +390,15 @@ describe('AccessoryIssuesService', () => {
       );
     });
 
+    it('28/12: phụ kiện xuất dùng chung không hiện trong danh sách xuất theo lệnh', async () => {
+      const before = await service.getBulkPlan(['1']);
+      expect(before.some((r) => r.materialId === '30')).toBe(true);
+      const rows = (await prisma.material.findMany.mock.results[0].value) as object[];
+      prisma.material.findMany.mockResolvedValue(rows.map((m) => ({ ...m, sharedIssue: true })));
+      const after = await service.getBulkPlan(['1']);
+      expect(after.some((r) => r.materialId === '30')).toBe(false);
+    });
+
     it('lệnh đã huỷ bị lọc ở truy vấn -> danh sách rỗng', async () => {
       prisma.productionOrder.findMany.mockResolvedValue([]);
       await expect(service.getBulkPlan(['1'])).resolves.toEqual([]);

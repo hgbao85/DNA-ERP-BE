@@ -787,6 +787,28 @@ export class StockReservationsService {
   }
 
   /**
+   * Tồn dùng được của vật tư đánh dấu "Xuất dùng chung" (28/12/2026): tồn thật trừ hàng đang nằm trên phiếu chuyển kho chờ nhận, KHÔNG trừ
+   * phần giữ theo lệnh - hàng mua về đều giữ theo lệnh trong khi thủ kho xuất / chuyển theo nhu cầu chung. Chỉ dùng cho xuất và chuyển kho;
+   * phần tính mua vẫn dùng getAvailableQty() để lệnh sau không lấy nhầm hàng mua cho lệnh trước.
+   */
+  async getSharedIssueQty(
+    tx: PrismaTx,
+    warehouseId: bigint,
+    materialId: bigint,
+    onHand: number,
+    spec = '',
+  ): Promise<number> {
+    const moving = await tx.warehouseTransferReservation.aggregate({
+      where: { warehouseId, materialId, spec, status: ReservationStatus.ACTIVE },
+      _sum: { quantity: true },
+    });
+    return Math.max(
+      0,
+      Math.round((onHand - (moving._sum.quantity?.toNumber() ?? 0)) * 1e4) / 1e4 + 0,
+    );
+  }
+
+  /**
    * Tổng phần CÒN GIỮ của 1 ô tồn (kho, vật tư, chiều dài, quy cách) - cộng CẢ HAI bảng giữ chỗ. getAvailableQty() = onHand trừ số
    * này; tách riêng (K3 16/11) để "Sửa nhanh tồn kho" báo được tồn mới thấp hơn phần đang giữ bao nhiêu (getAvailableQty kẹp về 0
    * nên không cho biết thiếu bao nhiêu). Vẫn là ĐÚNG MỘT chỗ cộng 2 bảng - xem docstring getAvailableQty().

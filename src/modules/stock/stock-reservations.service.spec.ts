@@ -681,6 +681,21 @@ describe('StockReservationsService', () => {
     });
   });
 
+  describe('getSharedIssueQty (28/12/2026 - vật tư xuất dùng chung)', () => {
+    const txWith = (moving: number | null) => ({
+      warehouseTransferReservation: {
+        aggregate: jest.fn().mockResolvedValue({
+          _sum: { quantity: moving == null ? null : { toNumber: () => moving } },
+        }),
+      },
+    });
+    it('chỉ trừ hàng đang trên phiếu chuyển kho, không đọc phần giữ theo lệnh', async () => {
+      expect(await service.getSharedIssueQty(txWith(8) as never, 4n, 67n, 10)).toBe(2);
+      expect(await service.getSharedIssueQty(txWith(null) as never, 4n, 67n, 10)).toBe(10);
+      expect(await service.getSharedIssueQty(txWith(12) as never, 4n, 67n, 10)).toBe(0);
+    });
+  });
+
   describe('creditPool (L5, 2026-08-26 - thay topUpFromReceipt)', () => {
     // MUA1 rà soát 18/11: hàng nhận về LUÔN vào dòng PRODUCTION_INVOICE - dòng phương án cắt bị nhả cả khi "Tính lại" rồi
     // duyệt phương án mới, cộng vào đó thì mất luôn phần hàng vừa nhận (mua thiếu sắt).

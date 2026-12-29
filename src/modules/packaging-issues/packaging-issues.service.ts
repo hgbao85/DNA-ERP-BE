@@ -584,7 +584,11 @@ export class PackagingIssuesService {
     for (const order of orders) {
       const excluded = excludedByOrder.get(order.id.toString());
       const items = accessoryItems.filter(
-        (a) => a.bomRevisionId === order.bomRevisionId && !excluded?.has(a.materialId.toString()),
+        (a) =>
+          a.bomRevisionId === order.bomRevisionId &&
+          !excluded?.has(a.materialId.toString()) &&
+          // Vật tư xuất dùng chung (28/12/2026) đi dòng "Dùng chung", không xuất theo lệnh.
+          !a.material.sharedIssue,
       );
       const checkedUnits = checkedUnitsByOrder.get(order.id.toString()) ?? 0;
       for (const item of items) {

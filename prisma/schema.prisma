@@ -677,6 +677,9 @@ model Material {
   /// Số đơn vị trong 1 hộp khi cấp kèm đan (26/12/2026, vd đinh F10: 3358 cây / hộp). Có số này thì trần cấp kèm tính theo CẢ LỆNH và
   /// làm tròn lên hộp chẵn; định mức, tồn, mua vẫn theo đơn vị gốc. NULL = cấp theo từng mảnh như thường.
   issuePackQty              Int?
+  /// Xuất dùng chung (28/12/2026, vd bánh đá, màng PE, băng keo, sơn dặm): thủ kho xuất bằng dòng "Dùng chung" theo tồn thật của kho mình,
+  /// không hiện trong danh sách xuất theo lệnh. Mua và giữ chỗ vẫn tính theo định mức từng lệnh (giữ chỗ nhả khi PI kết thúc).
+  sharedIssue               Boolean             @default(false)
   imageUrl                  String?
   isActive                  Boolean             @default(true)
   deletedAt                 DateTime?

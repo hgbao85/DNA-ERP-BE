@@ -296,6 +296,9 @@ export class WorkshopMoveService {
       where: {
         status: ReservationStatus.ACTIVE,
         productionInvoiceId: filter.productionInvoiceId ?? { not: null },
+        // Vật tư xuất dùng chung (28/12/2026) ở lại kho cũ: số giữ theo lệnh không còn là hàng thật (đã xuất chung), đưa vào phiếu
+        // thì cả phiếu của lệnh bị chặn vì thiếu tồn.
+        material: { sharedIssue: false },
         warehouse: {
           kind: { in: BOUND_KINDS },
           ...(filter.fromWarehouseCode ? { code: filter.fromWarehouseCode } : {}),

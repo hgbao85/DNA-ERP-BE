@@ -31,6 +31,8 @@ export class MaterialResponseDto {
   @Expose() @ApiPropertyOptional({ nullable: true }) purchaseRoundUp!: boolean | null;
   /** Số đơn vị trong 1 hộp khi cấp kèm đan (26/12/2026). null = không cấp theo hộp. */
   @Expose() @ApiPropertyOptional({ nullable: true }) issuePackQty!: number | null;
+  /** Xuất dùng chung (28/12/2026) - xuất bằng dòng "Dùng chung", không xuất theo lệnh. */
+  @Expose() @ApiProperty() sharedIssue!: boolean;
   /** Vật tư tính theo đơn vị đếm (22/12/2026) - số mua / nhận / xuất / tồn là số nguyên. Sắt cây luôn false. */
   @Expose() @ApiProperty() countable!: boolean;
   @Expose() @ApiPropertyOptional({ nullable: true }) imageUrl!: string | null;

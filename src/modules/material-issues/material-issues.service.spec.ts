@@ -743,6 +743,13 @@ describe('MaterialIssuesService', () => {
       expect(await service.getIssuePlan('1', null)).toHaveLength(2);
     });
 
+    it('28/12: vật tư xuất dùng chung không hiện trong kế hoạch xuất theo lệnh', async () => {
+      prisma.consumableBom.findMany.mockResolvedValue([
+        { ...consumableBomRow, material: { ...material, sharedIssue: true } },
+      ]);
+      expect(await service.getIssuePlan('1')).toEqual([]);
+    });
+
     it('chưa xuất gì vẫn trả về 1 dòng với remainingToIssue = requiredQty', async () => {
       prisma.consumableBom.findMany.mockResolvedValue([{ ...consumableBomRow, material }]);
 

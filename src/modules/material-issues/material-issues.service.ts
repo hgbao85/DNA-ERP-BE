@@ -497,7 +497,8 @@ export class MaterialIssuesService {
 
     const countableList = await this.countableList();
     const visible = await this.issuableByScope(
-      consumableBoms,
+      // Vật tư xuất dùng chung (28/12/2026) đi dòng "Dùng chung", không xuất theo lệnh.
+      consumableBoms.filter((cb) => !cb.material.sharedIssue),
       order.productionInvoiceItemId,
       warehouseScope,
     );
