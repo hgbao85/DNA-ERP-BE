@@ -555,6 +555,8 @@ export const DATA_HEALTH_CHECKS: DataHealthCheck[] = [
       JOIN warehouses w ON w.id = t."warehouseId"
       JOIN materials m ON m.id = t."materialId"
       WHERE t.qty > COALESCE(quant.qty, 0)
+        -- Vật tư xuất dùng chung lấy theo tồn thật nên phần giữ theo lệnh lớn hơn tồn là bình thường (nhả khi PI kết thúc).
+        AND NOT m."sharedIssue"
       ORDER BY w.code, m.code
       LIMIT ${ROW_LIMIT}`,
   },

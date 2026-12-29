@@ -127,4 +127,12 @@ export class CreateMaterialDto {
   @Min(2)
   @Max(1_000_000)
   issuePackQty?: number | null;
+
+  @ApiPropertyOptional({
+    description:
+      'Xuất dùng chung (bánh đá, màng PE, băng keo...): xuất bằng dòng "Dùng chung" theo tồn thật, không xuất theo lệnh. Không áp cho nhóm Sắt.',
+  })
+  @IsOptional()
+  @IsBoolean()
+  sharedIssue?: boolean;
 }

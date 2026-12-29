@@ -89,6 +89,21 @@ describe('StockQuantService', () => {
     expect(result).toEqual([expect.objectContaining({ qty: 42.5, availableQty: 10 })]);
   });
 
+  it('28/12: vật tư xuất dùng chung chỉ trừ hàng đang chuyển kho, không trừ phần giữ theo lệnh', async () => {
+    const row = quantRow();
+    prisma.stockQuant.findMany.mockResolvedValue([
+      { ...row, material: { ...row.material, sharedIssue: true } },
+    ]);
+    stockReservationsService.getReservedQtyMap.mockResolvedValue(
+      new Map([
+        [key('', 0), 32.5],
+        [key(''), 2.5],
+      ]),
+    );
+    const result = await service.findAll({ warehouseId: '1' });
+    expect(result[0].availableQty).toBe(40);
+  });
+
   it('K5: phần giữ tách theo quy cách, available kẹp về 0, nhiều dòng chỉ 1 lần lấy giữ chỗ', async () => {
     prisma.stockQuant.findMany.mockResolvedValue([
       quantRow({ id: 1n, spec: 'A' }),

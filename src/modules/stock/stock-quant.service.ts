@@ -148,23 +148,22 @@ export class StockQuantService {
     // getAvailableQty() (hàm này bắt buộc materialId: bigint, không nhận null).
     // Cùng công thức getAvailableQty(), không loại PI nào. 17/11/2026 (lỗi C3): trừ giữ chỗ cắt sắt của ĐÚNG ô chiều dài cây
     // của dòng (row.stockLengthMm) + giữ chỗ chuyển kho - trước đây chỉ trừ ô 0 nên cột "Khả dụng" của sắt bằng tồn.
+    // Vật tư xuất dùng chung (28/12/2026): chỉ trừ hàng trên phiếu chuyển kho, cùng phép tính lúc xuất / chuyển (getSharedIssueQty).
+    const heldQty = !row.materialId
+      ? 0
+      : row.material?.sharedIssue
+        ? (reserved.get(
+            StockReservationsService.reservedKey(row.warehouseId, row.materialId, row.spec),
+          ) ?? 0)
+        : StockReservationsService.reservedFor(
+            reserved,
+            row.warehouseId,
+            row.materialId,
+            row.spec,
+            row.stockLengthMm,
+          );
     const availableQty = row.materialId
-      ? Math.max(
-          0,
-          Math.round(
-            (qty -
-              StockReservationsService.reservedFor(
-                reserved,
-                row.warehouseId,
-                row.materialId,
-                row.spec,
-                row.stockLengthMm,
-              )) *
-              1e4,
-          ) /
-            1e4 +
-            0,
-        )
+      ? Math.max(0, Math.round((qty - heldQty) * 1e4) / 1e4 + 0)
       : qty;
     return new StockQuantResponseDto({
       id: row.id.toString(),

@@ -203,4 +203,28 @@ describe('OutsourceBatchesService', () => {
       expect.objectContaining({ materialCode: 'SAT-002', heldQty: 20, writtenOffQty: 12 }),
     ]);
   });
+
+  it('29/12: kết thúc lệnh - vật tư xuất dùng chung chỉ nhả giữ chỗ, không trừ kho lần nữa', async () => {
+    (
+      prisma as unknown as { stockReservation: { findMany: jest.Mock } }
+    ).stockReservation.findMany.mockResolvedValue([
+      {
+        warehouseId: 30n,
+        materialId: 67n,
+        quantity: { toNumber: () => 5 },
+        consumedQty: { toNumber: () => 0 },
+        stockLengthMm: 0,
+        spec: '',
+        material: { code: 'MANG-PE', name: 'Màng PE', sharedIssue: true },
+        warehouse: { code: 'phoi-son-han-phoi-pt' },
+      },
+    ]);
+    const r = await service.closeSteel('140', 'u1', ['PRODUCTION_PLANNER']);
+    expect(stockLedger.postEntry).not.toHaveBeenCalled();
+    expect(reservations.drainPoolBestEffort).toHaveBeenCalledWith(
+      prisma,
+      expect.objectContaining({ materialId: 67n, qty: 5, warehouseId: 30n }),
+    );
+    expect(r.lines).toEqual([]);
+  });
 });

@@ -422,6 +422,7 @@ export class AccessoryIssuesService {
         name: true,
         unit: true,
         purchaseRoundUp: true,
+        sharedIssue: true,
         steelSubGroup: true,
         materialGroup: { select: { systemKey: true } },
         warehouse: { select: { id: true, code: true } },
@@ -493,7 +494,8 @@ export class AccessoryIssuesService {
     for (const order of orders) {
       for (const line of planByOrder.get(order.id.toString()) ?? []) {
         const m = materialById.get(line.materialId.toString());
-        if (!m) continue;
+        // Vật tư xuất dùng chung (28/12/2026) đi dòng "Dùng chung", không xuất theo lệnh.
+        if (!m || m.sharedIssue) continue;
         const sourceCode = sourceCodeOf(m, order.productionInvoiceItem.warehouseCode);
         const sourceId = sourceCode ? warehouseIdByCode.get(sourceCode) : undefined;
         const countable = materialRoundsUp(

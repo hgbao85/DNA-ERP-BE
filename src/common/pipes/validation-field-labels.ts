@@ -187,6 +187,7 @@ export const FIELD_LABELS: Record<string, string> = {
   purchaseWastePercentage: 'hao hụt khi mua (%)',
   purchaseRoundUp: 'có làm tròn lên khi mua',
   issuePackQty: 'số lượng mỗi hộp khi cấp kèm đan',
+  sharedIssue: 'xuất dùng chung',
   // Booking / container
   productionInvoiceItemId: 'dòng phiếu sản xuất',
   url: 'đường dẫn',

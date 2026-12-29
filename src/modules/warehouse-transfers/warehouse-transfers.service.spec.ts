@@ -22,7 +22,7 @@ describe('WarehouseTransfersService', () => {
   let service: WarehouseTransfersService;
   let realtimeStub: { publishEntityChanged: jest.Mock; publishNotificationCreated: jest.Mock };
   let stockLedgerService: { postEntry: jest.Mock };
-  let stockReservationsService: { getAvailableQty: jest.Mock };
+  let stockReservationsService: { getAvailableQty: jest.Mock; getSharedIssueQty: jest.Mock };
   let notificationsService: { emit: jest.Mock; resolve: jest.Mock };
   let workshopMove: {
     moveReservationsInTx: jest.Mock;
@@ -187,6 +187,7 @@ describe('WarehouseTransfersService', () => {
     // Mặc định trả nguyên onHand (không giữ chỗ nào) - khớp hành vi cũ trước H1 fix cho các test
     // không quan tâm tới reservation.
     stockReservationsService = {
+      getSharedIssueQty: jest.fn(),
       getAvailableQty: jest.fn((_tx, _warehouseId, _materialId, onHand: number) =>
         Promise.resolve(onHand),
       ),
@@ -417,6 +418,23 @@ describe('WarehouseTransfersService', () => {
         /xin 50 .*chỉ còn khả dụng 25/,
       );
       expect(prisma.warehouseTransfer.create).not.toHaveBeenCalled();
+    });
+
+    it('28/12: vật tư xuất dùng chung chuyển kho được dù tồn đang giữ hết cho lệnh', async () => {
+      prisma.material.findMany.mockImplementation((args: { where: { id: { in: bigint[] } } }) =>
+        Promise.resolve(
+          args.where.id.in.map((id) => ({ id, name: 'Màng PE', unit: 'Cuộn', sharedIssue: true })),
+        ),
+      );
+      prisma.$queryRaw.mockResolvedValue([{ qty: { toNumber: () => 60 }, stockLengthMm: 0 }]);
+      stockReservationsService.getAvailableQty.mockResolvedValue(0);
+      stockReservationsService.getSharedIssueQty.mockResolvedValue(60);
+      prisma.warehouseTransfer.create.mockResolvedValue(transferRow());
+
+      await service.create(dto, null, 'user-1', 'idem-key-1');
+
+      expect(prisma.warehouseTransfer.create).toHaveBeenCalled();
+      expect(stockReservationsService.getAvailableQty).not.toHaveBeenCalled();
     });
 
     it('19/11: xin đúng bằng khả dụng -> lập phiếu đủ số', async () => {

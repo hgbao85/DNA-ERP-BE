@@ -353,6 +353,12 @@ describe('WorkshopMoveService', () => {
       }),
     );
     expect(plan.lines.map((l) => `${l.stockLengthMm}:${l.qty}`)).toEqual(['6000:12', '5850:4']);
+    // 28/12: vật tư xuất dùng chung không đi theo phiếu đổi xưởng (hàng giữ có thể đã xuất chung hết).
+    expect(prisma.stockReservation.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ material: { sharedIssue: false } }) as object,
+      }),
+    );
   });
 
   it('getPlans: KHSX chưa bấm "Đã kiểm" phương án cắt -> recheckPending', async () => {

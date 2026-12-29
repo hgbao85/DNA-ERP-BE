@@ -188,6 +188,26 @@ describe('MaterialsService', () => {
       expect(createdCode(prisma.material.create)).toBe('SAT-004');
     });
 
+    it('28/12: nhóm Sắt không đánh dấu xuất dùng chung được', async () => {
+      prisma.materialGroup.findUnique.mockResolvedValue({
+        id: 7n,
+        systemKey: 'STEEL_BAR',
+        codePrefix: 'SAT',
+      });
+      prisma.material.findUnique.mockResolvedValue(null);
+      await expect(
+        service.create({
+          code: 'SAT-09',
+          name: 'Sat vuong',
+          unit: 'cay',
+          materialGroupId: '7',
+          steelSubGroup: 'SOFTWARE',
+          sharedIssue: true,
+        }),
+      ).rejects.toThrow(/nhóm Sắt xuất theo lệnh/);
+      expect(prisma.material.create).not.toHaveBeenCalled();
+    });
+
     it('rejects a missing name/unit with a clean 400', async () => {
       await expect(service.create({ code: 'SAT-03' } as any)).rejects.toThrow(BadRequestException);
       expect(prisma.material.create).not.toHaveBeenCalled();

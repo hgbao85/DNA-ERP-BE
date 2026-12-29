@@ -133,6 +133,7 @@ describe('IssueSlipsService - phiếu xuất XK (Đợt 6, bản v8 YC4)', () =>
           materialGroup: { systemKey: null },
         }),
         findUniqueOrThrow: jest.fn().mockResolvedValue({ code: 'GAS-01' }),
+        findMany: jest.fn().mockResolvedValue([]),
       },
       warehouse: {
         findUniqueOrThrow: jest.fn().mockResolvedValue({ id: 99n }),

@@ -419,7 +419,7 @@ export class WarehouseTransfersService {
             where: {
               id: { in: [...itemsByMaterial.values()].map((i) => parseBigIntId(i.materialId)) },
             },
-            select: { id: true, name: true, unit: true },
+            select: { id: true, name: true, unit: true, sharedIssue: true },
           })
         ).map((m) => [m.id.toString(), m]),
       );
@@ -463,15 +463,24 @@ export class WarehouseTransfersService {
         // nhau cùng lô hàng mà không ai phát hiện. getAvailableQty() là hàm DUY NHẤT được phép
         // cộng cả 2 bảng (xem comment ở đầu hàm đó). Bucket 0 tường minh - chặn ở trên đã đảm bảo
         // mọi tồn còn lại của vật tư này đều ở bucket 0.
-        const available = await this.stockReservationsService.getAvailableQty(
-          tx,
-          fromWarehouseId,
-          materialId,
-          onHand,
-          0,
-          undefined,
-          item.spec,
-        );
+        // Vật tư xuất dùng chung (28/12/2026) không bị phần giữ theo lệnh chặn - kho Tây Xuân lấy hàng mua về ở Phú An bằng phiếu này.
+        const available = catalogMaterial.sharedIssue
+          ? await this.stockReservationsService.getSharedIssueQty(
+              tx,
+              fromWarehouseId,
+              materialId,
+              onHand,
+              item.spec,
+            )
+          : await this.stockReservationsService.getAvailableQty(
+              tx,
+              fromWarehouseId,
+              materialId,
+              onHand,
+              0,
+              undefined,
+              item.spec,
+            );
         // Test toàn hệ thống 19/11 (việc chia lại trong IT): xin vượt khả dụng thì BÁO, không âm thầm cắt bớt - trước đây phiếu
         // tạo ra ít hơn số đã nhập (FE chỉ đối chiếu được dòng đầu), thủ kho tưởng đã chuyển đủ.
         if (item.quantity > available) {

@@ -109,6 +109,7 @@ export class MaterialsService {
     const detailKind = this.resolveDetailKind(systemKey, dto.detailKind, null);
     const steelSubGroup = this.resolveSteelSubGroup(systemKey, dto.steelSubGroup, null);
     const wasteFields = this.resolveWasteFields(systemKey, steelSubGroup, dto);
+    this.assertSharedIssueAllowed(systemKey, dto.sharedIssue);
 
     const existing = await this.prisma.material.findUnique({ where: { code } });
     if (existing) {
@@ -141,6 +142,7 @@ export class MaterialsService {
             purchaseWastePercentage: wasteFields.purchaseWastePercentage,
             purchaseRoundUp: dto.purchaseRoundUp,
             issuePackQty: dto.issuePackQty,
+            sharedIssue: dto.sharedIssue ?? undefined,
             imageUrl: dto.imageUrl,
           },
           include: MATERIAL_RELATIONS_INCLUDE,
@@ -258,6 +260,14 @@ export class MaterialsService {
       );
     }
     return candidate;
+  }
+
+  private assertSharedIssueAllowed(systemKey: string | null, sharedIssue?: boolean | null): void {
+    if (sharedIssue && systemKey === MATERIAL_GROUP_SYSTEM_KEYS.STEEL_BAR) {
+      throw new BadRequestException(
+        'Vật tư nhóm Sắt xuất theo lệnh, không đánh dấu "Xuất dùng chung" được',
+      );
+    }
   }
 
   /**
@@ -390,6 +400,7 @@ export class MaterialsService {
       previous.steelSubGroup,
     );
     const wasteFields = this.resolveWasteFields(systemKey, steelSubGroup, dto);
+    this.assertSharedIssueAllowed(systemKey, dto.sharedIssue ?? previous.sharedIssue);
 
     // Đính chính audit độc lập 09/09 (Cao/H1): PHẢI phân biệt "field không có trong body"
     // (undefined - giữ nguyên) với "field có trong body nhưng rỗng/null" (chủ động gỡ gán - ghi
@@ -424,6 +435,7 @@ export class MaterialsService {
         purchaseWastePercentage: wasteFields.purchaseWastePercentage,
         purchaseRoundUp: dto.purchaseRoundUp,
         issuePackQty: dto.issuePackQty,
+        sharedIssue: dto.sharedIssue ?? undefined,
         imageUrl: dto.imageUrl,
         isActive: dto.isActive,
       },
@@ -743,6 +755,7 @@ export class MaterialsService {
       purchaseWastePercentage: material.purchaseWastePercentage?.toNumber() ?? null,
       purchaseRoundUp: material.purchaseRoundUp ?? null,
       issuePackQty: material.issuePackQty ?? null,
+      sharedIssue: material.sharedIssue ?? false,
       // Hàng đếm (22/12/2026): FE nhập / hiện số nguyên. Sắt cây luôn false.
       countable: materialRoundsUp(
         {
