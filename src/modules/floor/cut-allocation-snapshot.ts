@@ -24,6 +24,7 @@ import { comparePriority, reportedSegmentKey, type CutMachineType } from './cut-
 
 export const PROPOSAL_SELECT = {
   id: true,
+  source: true,
   productionInvoiceId: true,
   productionOrder: {
     select: {
@@ -159,10 +160,7 @@ export function heldInOtherWorkshop(
   return warehouseWorkshopId != null && warehouseWorkshopId !== workshopId;
 }
 
-export function materialLabel(m: { name: string; spec: string | null }): string {
-  const spec = m.spec?.trim();
-  return spec ? `${m.name} · ${spec}` : m.name;
-}
+export { materialLabel } from '../../common/utils/material-code.util';
 
 export function toMachineType(t: SolverMachine | null): CutMachineType {
   return t === SolverMachine.tu_dong ? 'tu_dong' : 'laser';

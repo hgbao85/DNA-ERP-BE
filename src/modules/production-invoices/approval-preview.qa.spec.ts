@@ -262,6 +262,7 @@ describe('Việc 1 - ProductionInvoicesService.getApprovalPreview (xem trước 
       findPreSolvedForInvoice: jest.fn().mockResolvedValue(null),
       approve: jest.fn().mockResolvedValue({ id: '1' }),
       releaseForInvoice: jest.fn().mockResolvedValue(undefined),
+      notifyImportsReturned: jest.fn().mockResolvedValue(undefined),
     };
     notificationsService = {
       emit: jest.fn().mockResolvedValue(undefined),

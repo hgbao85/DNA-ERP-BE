@@ -640,7 +640,7 @@ describe('MaterialsService', () => {
       });
     });
 
-    it('chọn nguyên nhóm Sắt: 400 nêu rõ ngưỡng do KHSX quyết - không ghi gì', async () => {
+    it('chọn nguyên nhóm Sắt: 400 nêu rõ ngưỡng là mức chung - không ghi gì', async () => {
       prisma.material.findMany.mockResolvedValueOnce([
         { id: 10n, materialGroupId: 7n },
         { id: 11n, materialGroupId: 7n },
@@ -648,7 +648,7 @@ describe('MaterialsService', () => {
       prisma.materialGroup.findMany.mockResolvedValueOnce([{ id: 7n, systemKey: 'STEEL_BAR' }]);
 
       await expect(service.bulkUpdateWaste({ materialGroupId: '7', value: 1.5 })).rejects.toThrow(
-        /KHSX quyết định/,
+        /một mức chung/,
       );
       expect(prisma.material.updateMany).not.toHaveBeenCalled();
     });

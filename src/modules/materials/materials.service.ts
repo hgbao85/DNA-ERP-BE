@@ -513,7 +513,7 @@ export class MaterialsService {
     // hiểu; chọn tay lẫn Sắt phần mềm thì bỏ qua và trả số đã bỏ qua (skippedSteel) để FE nói lại.
     if (otherIds.length === 0) {
       throw new BadRequestException(
-        'Vật tư nhóm Sắt không có % hao hụt để sửa - ngưỡng hao hụt cắt do KHSX quyết định ở màn "Tối ưu cắt sắt"',
+        'Vật tư nhóm Sắt không có % hao hụt để sửa - ngưỡng hao hụt khi cắt là một mức chung, không đặt theo từng vật tư',
       );
     }
 

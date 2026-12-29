@@ -69,6 +69,24 @@ export class MachineByWorkshopConstraint implements ValidatorConstraintInterface
 }
 
 /**
+ * `cutPlanSourceByWorkshop`: object thường, khoá = chuỗi không rỗng (mã xưởng), giá trị 'SOLVER' |
+ * 'IMPORT'; {} hợp lệ.
+ */
+@ValidatorConstraint({ name: 'cutPlanSourceByWorkshop', async: false })
+export class CutPlanSourceByWorkshopConstraint implements ValidatorConstraintInterface {
+  validate(value: unknown): boolean {
+    if (value === null || typeof value !== 'object' || Array.isArray(value)) return false;
+    return Object.entries(value).every(
+      ([code, source]) => code.trim() !== '' && (source === 'SOLVER' || source === 'IMPORT'),
+    );
+  }
+
+  defaultMessage(): string {
+    return 'cutPlanSourceByWorkshop phải là object { "<mã xưởng>": "SOLVER" | "IMPORT" }, khoá không được rỗng';
+  }
+}
+
+/**
  * `solverBundleFactorsBySpec`: object thường; khoá (sau khi viết hoa/bỏ khoảng trắng) là V<cạnh> |
  * H<a>-<b> | FI<đường kính>;
  * giá trị là mảng 1..12 số nguyên trong [2, 500], không trùng; {} hợp lệ.
@@ -393,6 +411,18 @@ export class UpdateSystemConfigDto {
   @IsOptional()
   @Validate(MachineByWorkshopConstraint)
   solverMachineByWorkshop?: Record<string, 'laser' | 'tu_dong' | 'laser_tu_dong'>;
+
+  @ApiPropertyOptional({
+    type: 'object',
+    additionalProperties: { type: 'string', enum: ['SOLVER', 'IMPORT'] },
+    example: { PHU_AN: 'IMPORT' },
+    description:
+      'Bảng cắt lấy từ đâu theo xưởng: khoá = mã xưởng (Workshop.code), giá trị SOLVER (ERP tự tính) | IMPORT (thống kê Phôi nhập từ tool). ' +
+      'Xưởng không có khoá = SOLVER; {} = mọi xưởng ERP tự tính. Không gửi field = giữ nguyên.',
+  })
+  @ValidateIf((_, value) => value !== undefined)
+  @Validate(CutPlanSourceByWorkshopConstraint)
+  cutPlanSourceByWorkshop?: Record<string, 'SOLVER' | 'IMPORT'>;
 
   @ApiPropertyOptional({
     type: 'object',

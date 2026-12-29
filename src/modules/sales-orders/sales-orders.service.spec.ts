@@ -948,6 +948,7 @@ describe('SalesOrdersService', () => {
     const openSolveRow = {
       productionInvoiceItemId: 7n,
       productionInvoiceItem: { salesOrderId: 10n },
+      cuttingProposal: { source: 'SOLVER' },
     };
 
     it('findOne: deleteBlockedReason nêu lượt tính chưa dùng và màn Tối ưu cắt sắt', async () => {
@@ -969,6 +970,30 @@ describe('SalesOrdersService', () => {
           },
         }),
       );
+    });
+
+    it('dòng nằm trong bảng cắt nhập từ tool: chỉ sang chỗ thống kê Phôi xoá bảng', async () => {
+      prisma.salesOrder.findUnique.mockResolvedValue(orderWithItems());
+      prisma.cuttingProposalItem.findMany.mockResolvedValue([
+        { ...openSolveRow, cuttingProposal: { source: 'IMPORT' } },
+      ]);
+
+      const { deleteBlockedReason } = await service.findOne('10');
+      expect(deleteBlockedReason).toContain('1 dòng đang nằm trong bảng cắt đã nhập');
+      expect(deleteBlockedReason).toContain('"Nhập bảng cắt" > "Đã nhập"');
+      expect(deleteBlockedReason).not.toContain('Tối ưu cắt sắt');
+    });
+
+    it('đơn có cả dòng ERP tính lẫn dòng trong bảng đã nhập: chỉ đếm dòng của bảng đang báo', async () => {
+      prisma.salesOrder.findUnique.mockResolvedValue(orderWithItems());
+      prisma.cuttingProposalItem.findMany.mockResolvedValue([
+        openSolveRow,
+        { ...openSolveRow, productionInvoiceItemId: 8n },
+        { ...openSolveRow, productionInvoiceItemId: 9n, cuttingProposal: { source: 'IMPORT' } },
+      ]);
+
+      const { deleteBlockedReason } = await service.findOne('10');
+      expect(deleteBlockedReason).toContain('có 1 dòng đang nằm trong bảng cắt đã nhập');
     });
 
     it('findAll: 1 truy vấn cho cả trang, chỉ đơn có lượt tính mới bị báo', async () => {

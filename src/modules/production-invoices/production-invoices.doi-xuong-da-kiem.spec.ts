@@ -33,7 +33,8 @@ describe('ProductionInvoicesService.confirmCuttingRecheck - đổi xưởng rồ
   let prisma: {
     productionInvoice: { findUnique: jest.Mock; updateMany: jest.Mock };
     productionInvoiceItem: { findMany: jest.Mock };
-    cuttingProposal: { findUnique: jest.Mock };
+    cuttingProposal: { findUnique: jest.Mock; findMany: jest.Mock };
+    systemConfig: { findUnique: jest.Mock };
     workshop: { findUnique: jest.Mock };
     auditLog: { create: jest.Mock };
     $transaction: jest.Mock;
@@ -110,7 +111,9 @@ describe('ProductionInvoicesService.confirmCuttingRecheck - đổi xưởng rồ
         updateMany: jest.fn().mockResolvedValue({ count: 1 }),
       },
       productionInvoiceItem: { findMany: jest.fn().mockResolvedValue([]) },
-      cuttingProposal: { findUnique: jest.fn() },
+      cuttingProposal: { findUnique: jest.fn(), findMany: jest.fn().mockResolvedValue([]) },
+      // "Bảng cắt lấy từ": null = xưởng nào cũng ERP tự tính.
+      systemConfig: { findUnique: jest.fn().mockResolvedValue(null) },
       workshop: {
         findUnique: jest.fn(({ where }: { where: { id: bigint } }) =>
           Promise.resolve(
@@ -328,5 +331,31 @@ describe('ProductionInvoicesService.confirmCuttingRecheck - đổi xưởng rồ
     expect(message).not.toContain('đổi lệnh về lại');
     expect(message).not.toContain('sang Xưởng Phú An');
     expectNothingWritten();
+  });
+
+  describe('Phú An nhập bảng cắt từ tool, Phước An ERP tự tính', () => {
+    beforeEach(() => {
+      prisma.systemConfig.findUnique.mockResolvedValue({
+        cutPlanSourceByWorkshop: { PHU_AN: 'IMPORT' },
+      });
+    });
+
+    it('đổi từ Phước An sang Phú An mà thiếu tồn: chỉ sang thống kê Phôi nhập lại', async () => {
+      arrange({
+        pi: { items: [piItem({ workshopId: 1n, workshop: workshopPhuAn })] },
+        solverOptions: { workshopId: '2' },
+        reason: REASON,
+      });
+      await expect(service.confirmCuttingRecheck('7', 'user-khsx')).rejects.toThrow(
+        'rồi thống kê Phôi nhập lại bảng cắt ở mục "Nhập bảng cắt" cho Xưởng Phú An',
+      );
+    });
+
+    it('đổi từ Phú An sang Phước An mà thiếu tồn: vẫn để QLSX tính lại', async () => {
+      arrange({ reason: REASON });
+      await expect(service.confirmCuttingRecheck('7', 'user-khsx')).rejects.toThrow(
+        'để QLSX tính lại phương án theo Xưởng Phước An',
+      );
+    });
   });
 });

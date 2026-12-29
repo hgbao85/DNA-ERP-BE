@@ -464,12 +464,20 @@ export class FloorAlertsService implements OnModuleInit, OnModuleDestroy {
     if (candidates.length === 0) return;
     const pis = await this.prisma.productionInvoice.findMany({
       where: { id: { in: candidates.map(([piId]) => BigInt(piId)) } },
-      select: { id: true, code: true, cuttingRecheckRequired: true },
+      select: {
+        id: true,
+        code: true,
+        cuttingRecheckRequired: true,
+        cutReimportAt: true,
+        _count: { select: { steelIssues: true } },
+      },
     });
     const byId = new Map(pis.map((p) => [p.id.toString(), p]));
     for (const [piId, gaps] of candidates) {
       const pi = byId.get(piId);
       if (!pi || pi.cuttingRecheckRequired) continue;
+      // Chờ nhập lại bảng cắt: số cây sắp đổi nên chưa giục xuất.
+      if (pi.cutReimportAt != null && pi._count.steelIssues === 0) continue;
       try {
         await this.reconcilePullSteelOrder(piId, pi.code, workshopId, gaps);
       } catch (e) {

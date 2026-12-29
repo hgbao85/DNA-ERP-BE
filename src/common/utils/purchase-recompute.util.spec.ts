@@ -266,15 +266,14 @@ describe('planSignedLowering / lowerSignedOnDrop', () => {
     expect(planSignedLowering([first, item(2, S.PURCHASING, left, 50)], need)).toEqual([]);
   });
 
-  // Vòng 2 (26/12/2026): dòng 1 là cây khác cỡ, đang về 10; dòng 2 cần 5 đặt 20. Lệnh cần 15 là đã đủ, không nâng thêm.
   it.each([
     { covered: 15, raised: null },
     { covered: 18, raised: 8 },
     { covered: 40, raised: 20 },
-  ])('chỉ nâng dòng 2, cần $covered: dòng 1 vẫn tính là đang về', ({ covered, raised }) => {
+  ])('nâng không quá số đã đặt: dòng 1 cần 10, dòng 2 cần 5 đặt 20, lệnh cần $covered', (row) => {
     const lines = [item(1, S.PURCHASING, 10), item(2, S.PURCHASING, 5, 20)];
-    expect(planSignedRaising(lines, covered, (i) => i.id === 2n)).toEqual(
-      raised == null ? [] : [{ itemId: 2n, buyQty: raised, orderQty: null }],
+    expect(planSignedRaising(lines, row.covered)).toEqual(
+      row.raised == null ? [] : [{ itemId: 2n, buyQty: row.raised, orderQty: null }],
     );
   });
 

@@ -51,6 +51,7 @@ describe('SystemConfigService', () => {
     solverLaserMinTailMm: 100,
     solverMaxSizesPerBarByWorkshop: { PHUOC_AN: 2 },
     solverMachineByWorkshop: { PHUOC_AN: 'tu_dong' },
+    cutPlanSourceByWorkshop: {},
     solverBundleFactorsBySpec: { V10: [60, 64], 'H10-20': [20] },
     solverMergeWindowDays: 3,
     solverMergeMaxSkus: 5,
@@ -414,6 +415,66 @@ describe('SystemConfigService', () => {
           solverBundleFactorsBySpec: { VUONG20: [10] },
         }),
       ).rejects.toThrow('Mã quy cách "VUONG20" không hợp lệ');
+      expect(prisma.systemConfig.update).not.toHaveBeenCalled();
+    });
+  });
+  describe('bảng cắt lấy từ đâu theo xưởng (29/12/2026)', () => {
+    it('findOne trả theo mã xưởng, bỏ giá trị lạ; sai dạng -> {}', async () => {
+      prisma.systemConfig.findUnique.mockResolvedValue({
+        ...seededConfig,
+        cutPlanSourceByWorkshop: { PHU_AN: 'IMPORT', PHUOC_AN: 'SOLVER', PHU_TAI: 'TOOL' },
+      });
+      expect((await service.findOne()).cutPlanSourceByWorkshop).toEqual({
+        PHU_AN: 'IMPORT',
+        PHUOC_AN: 'SOLVER',
+      });
+      prisma.systemConfig.findUnique.mockResolvedValue({
+        ...seededConfig,
+        cutPlanSourceByWorkshop: ['IMPORT'],
+      });
+      expect((await service.findOne()).cutPlanSourceByWorkshop).toEqual({});
+    });
+
+    it('update lưu theo mã xưởng có thật và trả lại', async () => {
+      prisma.systemConfig.findUnique.mockResolvedValue(seededConfig);
+      prisma.systemConfig.update.mockResolvedValue({
+        ...seededConfig,
+        cutPlanSourceByWorkshop: { PHU_AN: 'IMPORT' },
+      });
+      const r = await service.update({
+        companyName: 'DNA Steel',
+        cutPlanSourceByWorkshop: { PHU_AN: 'IMPORT' },
+      });
+      expect(prisma.systemConfig.update).toHaveBeenCalledWith({
+        where: { id: 1 },
+        data: { companyName: 'DNA Steel', cutPlanSourceByWorkshop: { PHU_AN: 'IMPORT' } },
+      });
+      expect(r.cutPlanSourceByWorkshop).toEqual({ PHU_AN: 'IMPORT' });
+    });
+
+    it('{} hợp lệ = mọi xưởng ERP tự tính (không tra xưởng)', async () => {
+      prisma.systemConfig.findUnique.mockResolvedValue(seededConfig);
+      prisma.systemConfig.update.mockResolvedValue({
+        ...seededConfig,
+        cutPlanSourceByWorkshop: {},
+      });
+      const r = await service.update({ companyName: 'DNA Steel', cutPlanSourceByWorkshop: {} });
+      expect(r.cutPlanSourceByWorkshop).toEqual({});
+      expect(prisma.workshop.findMany).not.toHaveBeenCalled();
+    });
+
+    it('mã xưởng không có -> 400 tiếng Việt, không ghi gì', async () => {
+      prisma.systemConfig.findUnique.mockResolvedValue(seededConfig);
+      await expect(
+        service.update({
+          companyName: 'DNA Steel',
+          cutPlanSourceByWorkshop: { PHU_AN: 'IMPORT', XUONG_MA: 'IMPORT' },
+        }),
+      ).rejects.toThrow(
+        new BadRequestException(
+          'Không có xưởng với mã: XUONG_MA (nơi lấy bảng cắt phải khai theo mã xưởng đang có)',
+        ),
+      );
       expect(prisma.systemConfig.update).not.toHaveBeenCalled();
     });
   });

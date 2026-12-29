@@ -109,13 +109,16 @@ export class CutAllocationFollowUpService {
     }
   }
 
-  /** Lệnh đang chờ KHSX kiểm lại phương án cắt; lỗi tra cứu thì coi như không có (vẫn báo). */
+  /** Lệnh đang chờ KHSX kiểm lại phương án cắt, hoặc chưa xuất sắt mà chờ nhập lại bảng cắt; lỗi tra cứu thì coi như không có (vẫn báo). */
   private async loadRecheckPiIds(orders: AllocatedOrder[]): Promise<Set<string>> {
     try {
       const rows = await this.prisma.productionInvoice.findMany({
         where: {
           id: { in: orders.map((o) => BigInt(o.productionInvoiceId)) },
-          cuttingRecheckRequired: true,
+          OR: [
+            { cuttingRecheckRequired: true },
+            { cutReimportAt: { not: null }, steelIssues: { none: {} } },
+          ],
         },
         select: { id: true },
       });

@@ -9,6 +9,11 @@ import { PURCHASE_TX_OPTIONS } from '../purchase-tx-options';
  *  2. SKU còn lại đã Kết thúc mà vẫn tính lại phương án / dòng mua sau khi đã nhả giữ chỗ.
  */
 describe('OrderCancellationService - 2 lỗi Cao đợt 1', () => {
+  const PHU_AN = 1n;
+  const PHUOC_AN = 2n;
+  /** Chỉ Phú An nhập bảng cắt từ tool, xưởng khác ERP tự tính. */
+  const PHU_AN_IMPORTS = { cutPlanSourceByWorkshop: { PHU_AN: 'IMPORT' } };
+
   function make(overrides: Record<string, any> = {}) {
     const prisma: any = {
       productionInvoice: {
@@ -17,13 +22,32 @@ describe('OrderCancellationService - 2 lỗi Cao đợt 1', () => {
       productionOrder: { count: jest.fn().mockResolvedValue(1) },
       purchaseProposalItem: { count: jest.fn().mockResolvedValue(0) },
       purchaseProposal: { findMany: jest.fn().mockResolvedValue([]) },
-      cuttingProposal: { count: jest.fn().mockResolvedValue(1) },
+      cuttingProposal: {
+        count: jest.fn().mockResolvedValue(1),
+        findFirst: jest.fn().mockResolvedValue({ requestedAt: new Date('2026-12-01') }),
+      },
+      systemConfig: { findUnique: jest.fn().mockResolvedValue(null) },
+      workshop: {
+        findUnique: jest.fn(({ where }: { where: { id: bigint } }) =>
+          Promise.resolve({ code: where.id === PHU_AN ? 'PHU_AN' : 'PHUOC_AN' }),
+        ),
+      },
+      productionInvoiceItem: {
+        findFirst: jest.fn().mockResolvedValue({ workshopId: PHU_AN }),
+        findMany: jest
+          .fn()
+          .mockResolvedValue([
+            { mfgProduct: { factoryCode: 'MA-A' } },
+            { mfgProduct: { factoryCode: 'MA-B' } },
+          ]),
+      },
       steelIssue: { count: jest.fn().mockResolvedValue(0) },
       $transaction: jest.fn((fn: (tx: unknown) => unknown) => fn({})),
       ...overrides,
     };
     const cuttingProposals: any = {
       releaseForInvoice: jest.fn().mockResolvedValue(undefined),
+      invoiceNeedsCutSteel: jest.fn().mockResolvedValue(true),
       requestForInvoice: jest.fn().mockResolvedValue({ id: '900' }),
       approveCancellationReplan: jest.fn().mockResolvedValue({ approved: true }),
     };
@@ -39,6 +63,11 @@ describe('OrderCancellationService - 2 lỗi Cao đợt 1', () => {
       emit: jest.fn(),
       resolve: jest.fn().mockResolvedValue(undefined),
     };
+    const cutReimport: any = {
+      mark: jest.fn().mockResolvedValue(undefined),
+      clear: jest.fn().mockResolvedValue(undefined),
+      closeNotice: jest.fn().mockResolvedValue(undefined),
+    };
     const svc = new OrderCancellationService(
       prisma,
       {} as never,
@@ -49,9 +78,13 @@ describe('OrderCancellationService - 2 lỗi Cao đợt 1', () => {
       productionInvoices,
       segmentProduction,
       {} as never,
+      undefined,
+      undefined,
+      cutReimport,
     );
     return {
       svc: svc as any,
+      cutReimport,
       prisma,
       cuttingProposals,
       productionOrders,
@@ -87,7 +120,8 @@ describe('OrderCancellationService - 2 lỗi Cao đợt 1', () => {
           }),
       },
       $executeRaw: jest.fn((strings: TemplateStringsArray, ...vals: unknown[]) => {
-        calls.push(`advisory:${String(vals[0])}`);
+        const kind = strings.join('?').includes('production_invoices') ? 'pi-row' : 'advisory';
+        calls.push(`${kind}:${String(vals[0])}`);
         return Promise.resolve(1);
       }),
       $queryRaw: jest.fn((strings: TemplateStringsArray) => {
@@ -98,7 +132,8 @@ describe('OrderCancellationService - 2 lỗi Cao đợt 1', () => {
     await expect(svc.approveInTx(tx, { id: 'u1' }, 5n, 70n, undefined)).rejects.toThrow(
       'Lệnh này đã huỷ',
     );
-    expect(calls).toEqual([`advisory:${orderCancelPiLockKey(89n)}`, 'order-row']);
+    // 26/12/2026: khoá dòng lệnh TRƯỚC dòng lệnh SX - xếp hàng với lưu / duyệt bảng cắt, cùng thứ tự với xuất sắt.
+    expect(calls).toEqual([`advisory:${orderCancelPiLockKey(89n)}`, 'pi-row:89', 'order-row']);
   });
 
   it('lỗi 1: lượt khác vừa huỷ hẳn cả lệnh -> đi nhánh "cả lệnh huỷ" (gỡ phương án chưa duyệt, đóng dòng mua), không tính lại', async () => {
@@ -361,6 +396,69 @@ describe('OrderCancellationService - 2 lỗi Cao đợt 1', () => {
     expect(productionInvoices.computeNonSteelPurchaseProposals).not.toHaveBeenCalled();
   });
 
+  describe('Phú An nhập bảng cắt từ tool, Phước An ERP tự tính', () => {
+    const importMode = (workshopId = PHU_AN) => {
+      const made = make();
+      made.prisma.systemConfig.findUnique.mockResolvedValue(PHU_AN_IMPORTS);
+      made.prisma.productionInvoiceItem.findFirst.mockResolvedValue({ workshopId });
+      return made;
+    };
+
+    it('huỷ SKU lệnh Phước An: ERP tính lại, không đánh dấu', async () => {
+      const { svc, cutReimport, cuttingProposals } = importMode(PHUOC_AN);
+      const done = outcome();
+      await svc.afterApproved(done, 'u1');
+      expect(cuttingProposals.requestForInvoice).toHaveBeenCalledWith(89n, expect.anything());
+      expect(cutReimport.mark).not.toHaveBeenCalled();
+      expect(done.replanNote).toContain('Đang tính lại phương án cắt');
+    });
+
+    it('huỷ SKU lệnh Phú An: không tính lại, đánh dấu nêu các mã huỷ, mua ngoài sắt hạ ngay', async () => {
+      const { svc, cutReimport, cuttingProposals, productionInvoices } = importMode();
+      const done = outcome();
+      await svc.afterApproved(done, 'u1');
+      expect(cuttingProposals.requestForInvoice).not.toHaveBeenCalled();
+      expect(cutReimport.mark).toHaveBeenCalledWith(89n, 'Vừa huỷ mã hàng MA-A, MA-B');
+      expect(productionInvoices.computeNonSteelPurchaseProposals).toHaveBeenCalledWith(
+        89n,
+        'huỷ lệnh 70',
+        { lowerSignedOnDrop: true, dropUnneeded: true },
+      );
+      expect(done.replanNote).toContain('Nhập bảng cắt');
+    });
+
+    it('đánh dấu lỗi: vẫn tính mua ngoài sắt, ghi chú nói chưa đánh dấu được', async () => {
+      const { svc, cutReimport, productionInvoices } = importMode();
+      cutReimport.mark.mockRejectedValue(new Error('x'));
+      const done = outcome();
+      await svc.afterApproved(done, 'u1');
+      expect(productionInvoices.computeNonSteelPurchaseProposals).toHaveBeenCalled();
+      expect(done.replanNote).toContain('chưa đánh dấu được');
+    });
+
+    it('thống kê Phôi đã nhập bảng mới trước khi bước này chạy tới: không đánh dấu lại', async () => {
+      const { svc, prisma, cutReimport } = importMode();
+      prisma.productionInvoiceItem.findMany.mockResolvedValue([]);
+      const done = outcome();
+      await svc.afterApproved(done, 'u1');
+      expect(cutReimport.mark).not.toHaveBeenCalled();
+      expect(done.replanNote).toContain('đã nhập bảng cắt mới');
+    });
+
+    it('lệnh đã xuất sắt: không đánh dấu', async () => {
+      const { svc, cutReimport } = importMode();
+      await svc.afterApproved(outcome({ steelIssued: true }), 'u1');
+      expect(cutReimport.mark).not.toHaveBeenCalled();
+    });
+
+    it('lệnh huỷ hẳn: xoá dấu, đóng tin cần nhập lại', async () => {
+      const { svc, cutReimport } = make();
+      await svc.resolveNoticesOfCancelledInvoice(89n);
+      expect(cutReimport.clear).toHaveBeenCalledWith(expect.anything(), 89n);
+      expect(cutReimport.closeNotice).toHaveBeenCalledWith(89n);
+    });
+  });
+
   describe('26/12: tính lại phương án xong sau khi huỷ SKU (onComplete)', () => {
     /** Chạy tới lúc giao việc cho máy tính cắt, trả hàm chạy khi tính xong. Lúc huỷ còn SKU đang chạy. */
     async function start(made: ReturnType<typeof make>, unfinishedAfter: number) {
@@ -368,7 +466,7 @@ describe('OrderCancellationService - 2 lỗi Cao đợt 1', () => {
       made.prisma.productionInvoice.findMany = jest
         .fn()
         .mockResolvedValue([{ id: 89n, code: 'PI-89' }]);
-      made.prisma.productionInvoiceItem = { findMany: jest.fn().mockResolvedValue([]) };
+      made.prisma.productionInvoiceItem.findMany.mockResolvedValue([]);
       made.prisma.productionOrder.count.mockResolvedValueOnce(1).mockResolvedValue(unfinishedAfter);
       let onComplete: (() => Promise<void>) | undefined;
       made.cuttingProposals.requestForInvoice.mockImplementation((_id: bigint, opts: any) => {
@@ -412,6 +510,34 @@ describe('OrderCancellationService - 2 lỗi Cao đợt 1', () => {
         expect.objectContaining({ entityId: '89' }),
       );
       expect(made.productionInvoices.computeNonSteelPurchaseProposals).toHaveBeenCalled();
+    });
+
+    it('thống kê đã nhập bảng khác trong lúc tính -> bảng đó đang dùng, không báo "giữ phương án cũ", không đánh dấu', async () => {
+      const made = make();
+      made.cuttingProposals.approveCancellationReplan.mockResolvedValue({
+        approved: false,
+        superseded: true,
+      });
+      const done = await start(made, 1);
+      await done();
+      const types = (made.notifications.emit.mock.calls as [string][]).map(([type]) => type);
+      expect(types).not.toContain('PO_CANCEL_REPLAN_KEPT');
+      expect(made.productionInvoices.computeNonSteelPurchaseProposals).toHaveBeenCalled();
+    });
+
+    it('bản tính lại không thay được mà xưởng vừa chuyển sang nhập từ tool -> đánh dấu cần nhập lại', async () => {
+      const made = make();
+      made.cuttingProposals.approveCancellationReplan.mockResolvedValue({
+        approved: false,
+        reason: 'vượt ngưỡng hao hụt',
+      });
+      const done = await start(made, 1);
+      made.prisma.systemConfig.findUnique.mockResolvedValue(PHU_AN_IMPORTS);
+      made.prisma.productionInvoiceItem.findMany.mockResolvedValue([
+        { mfgProduct: { factoryCode: 'MA-A' } },
+      ]);
+      await done();
+      expect(made.cutReimport.mark).toHaveBeenCalledWith(89n, 'Vừa huỷ mã hàng MA-A');
     });
   });
 

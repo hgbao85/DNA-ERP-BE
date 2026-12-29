@@ -92,7 +92,8 @@ sửa, lỗi nào phụ thuộc cách làm của công ty thì gom thành câu h
 Chưa sửa vì cần chốt cách làm:
 
 - Huỷ SKU đã xuất vật tư tiêu hao: phần đã xuất vẫn tính cho SKU còn chạy, có thể mua thiếu.
-- Sắt đang về khác chiều dài cây với phương án mới vẫn được tính là đủ, máy không mua thêm.
+- Sắt đang về khác chiều dài cây với phương án mới vẫn được tính là đủ, máy không mua thêm. **Đã sửa 29/12:** mua đủ cỡ mới, báo người mua
+  phần cỡ cũ thừa (xem `changelog-2026-12-26-nhap-bang-cat.md`).
 - "Đóng phần thiếu" dòng sắt cây chưa tính lại số cần mua; Thay phiếu đơn của lệnh đã Kết thúc hết cũng vậy.
 - Đổi quy cách nệm hoặc tăng số ở đơn nháp đã in phiếu xin ký: chưa ai được báo in lại.
 - Một vật tư vừa mua theo mảnh vừa theo công thức của lệnh; hai lệnh cùng trừ một phần hàng dư: chưa chia được. Sức khoẻ dữ liệu có cảnh báo vật tư

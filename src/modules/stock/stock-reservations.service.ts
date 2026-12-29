@@ -1,5 +1,6 @@
 import { BadRequestException, ConflictException, Inject, Injectable } from '@nestjs/common';
 import { Prisma, ReservationStatus, StockReservationRefType } from '../../generated/prisma/client';
+import { materialCodeOf } from '../../common/utils/material-code.util';
 import { PRISMA_SERVICE, PrismaServiceType, PrismaTx } from '../../prisma/prisma.service';
 import { isInvoiceFinished } from '../../common/utils/finished-invoice.util';
 import { frameDeadlineOf } from '../../common/utils/frame-deadline.util';
@@ -564,14 +565,14 @@ export class StockReservationsService {
       throw new BadRequestException(
         // 23/11/2026 (thử sống cây lẻ): phương án có cây lẻ + cây mua thì cây mua (vd 6000) chưa có giữ chỗ tới khi hàng mua về -
         // câu cũ "xuất đúng chiều dài phương án cắt" làm thủ kho tưởng chọn sai chiều dài.
-        `Lệnh chưa có hàng giữ chỗ cây dài ${len}mm cho vật tư ${input.materialId} (đang giữ cây ${[...new Set(fullPool.map((r) => r.stockLengthMm))].join(' / ')}mm) - cây chiều dài này chưa mua về kho thì chờ nhận hàng rồi xuất; nếu phương án cắt không dùng chiều dài này thì chọn lại chiều dài`,
+        `Lệnh chưa có hàng giữ chỗ cây dài ${len}mm của ${await materialCodeOf(tx, input.materialId)} (đang giữ cây ${[...new Set(fullPool.map((r) => r.stockLengthMm))].join(' / ')}mm) - cây chiều dài này chưa mua về kho thì chờ nhận hàng rồi xuất; nếu phương án cắt không dùng chiều dài này thì chọn lại chiều dài`,
       );
     }
     if (pool.length === 0) {
       const elsewhere = await this.heldElsewhereMessage(tx, input);
       throw new ConflictException(
         elsewhere ??
-          `Không tìm thấy giữ chỗ tồn kho cho vật tư ${input.materialId} của PI ${input.productionInvoiceId} - chưa từng giữ chỗ (tồn + hàng mua chưa đủ), hoặc mọi phương án cắt liên quan đã bị supersede/huỷ`,
+          `Lệnh chưa có hàng giữ chỗ của ${await materialCodeOf(tx, input.materialId)} - tồn kho và hàng mua về chưa đủ, hoặc phương án cắt vừa bị thay / huỷ`,
       );
     }
 
@@ -608,7 +609,7 @@ export class StockReservationsService {
     if (input.qty > totalRemaining) {
       const elsewhere = await this.heldElsewhereMessage(tx, input);
       throw new BadRequestException(
-        `Xuất ${input.qty} cây${len ? ` dài ${len}mm` : ''} vượt quá phần đã giữ chỗ còn lại (${totalRemaining} cây) cho vật tư ${input.materialId} của PI ${input.productionInvoiceId} - không đủ hứa` +
+        `Xuất ${input.qty} cây${len ? ` dài ${len}mm` : ''} vượt quá phần đã giữ chỗ còn lại của lệnh (${totalRemaining} cây) cho ${await materialCodeOf(tx, input.materialId)}` +
           (elsewhere ? `. ${elsewhere}` : ''),
       );
     }

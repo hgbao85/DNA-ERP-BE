@@ -1,4 +1,6 @@
 import { Logger } from '@nestjs/common';
+import { fmtVnQty } from '../../common/utils/count-qty.util';
+import { materialLabel } from '../../common/utils/material-code.util';
 import { PurchaseProposalStatus } from '../../generated/prisma/client';
 import { PrismaServiceType } from '../../prisma/prisma.service';
 import { NotificationsService } from '../notifications/notifications.service';
@@ -27,6 +29,25 @@ export async function purchaseUnitLabel(
     return bar ? 'cây' : (unit ?? undefined);
   } catch {
     return unit ?? undefined;
+  }
+}
+
+/**
+ * " (cây 6.000 mm)" - chiều dài các dòng đã ký ghi trong tin (29/12/2026): cùng loại sắt có thể đặt 2 cỡ cây, đổi cỡ thì chỉ cỡ cũ thừa.
+ * Không phải sắt cây hoặc lỗi đọc thì để trống.
+ */
+async function signedBarLengths(prisma: PrismaServiceType, drops: DemandDrop[]): Promise<string> {
+  const ids = drops.flatMap((d) => d.lines ?? []).map((l) => BigInt(l.id));
+  if (ids.length === 0) return '';
+  try {
+    const rows = await prisma.purchaseProposalItem.findMany({
+      where: { id: { in: ids } },
+      select: { stockLengthMm: true },
+    });
+    const lengths = [...new Set(rows.flatMap((r) => r.stockLengthMm ?? []))].sort((a, b) => a - b);
+    return lengths.length > 0 ? ` (cây ${lengths.map(fmtVnQty).join(' và ')} mm)` : '';
+  } catch {
+    return '';
   }
 }
 
@@ -245,7 +266,7 @@ export async function notifyPurchaseDemandDropped(
       }),
       prisma.material.findUnique({
         where: { id: input.materialId },
-        select: { code: true, name: true, unit: true, buyerId: true },
+        select: { code: true, name: true, spec: true, unit: true, buyerId: true },
       }),
     ]);
     if (!pi || !material) return;
@@ -281,7 +302,9 @@ export async function notifyPurchaseDemandDropped(
     const params = {
       piCode: pi.code,
       materialCode: material.code,
-      materialName: spec ? `${material.name} (quy cách ${spec})` : material.name,
+      materialName: spec
+        ? `${material.name} (quy cách ${spec})`
+        : materialLabel(material) + (await signedBarLengths(prisma, drops)),
       unit: material.unit ?? undefined,
       unitLabel,
       neededQty,

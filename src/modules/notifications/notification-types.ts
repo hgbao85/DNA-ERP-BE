@@ -1,5 +1,6 @@
 import { MfgRole } from '../../generated/prisma/client';
 import { BUSINESS_ROLES, DEFAULT_ROLES } from '../../common/constants/roles.constant';
+import { CUT_SCREEN_NAME } from '../cutting-proposals/cut-import/cut-plan-source.util';
 
 /**
  * Tiêu chí chọn người nhận cho 1 lần `NotificationsService.emit()` -
@@ -159,6 +160,16 @@ export interface CuttingSolveNotificationParams {
   reason?: string;
   /** Báo kèm thêm các user này (FAILED của lượt tính lại theo xưởng: người bấm tính lại; 23/12/2026). */
   alsoNotifyIds?: string[];
+  /** Bảng cắt nhập từ tool, không phải ERP tính (26/12/2026). */
+  imported?: boolean;
+}
+
+/** Lệnh cần nhập lại bảng cắt (26/12/2026). */
+export interface CutReimportNotificationParams {
+  piCode: string;
+  reason: string;
+  /** Thống kê có tổ Phôi của xưởng đó. */
+  statsUserIds?: string[];
 }
 
 // KHÔNG gắn `link` cho type cắt sắt dưới đây (sửa 2026-09-25, lần 2 - phát hiện qua câu hỏi
@@ -232,6 +243,10 @@ const skuNeedsQuotaRecipients = (role: string) => (): RecipientCriteria => ({ ro
  *  type ACTION_REQUIRED (`PI_SENT_TO_QLSX`/`PI_SENT_TO_BOSS`) đây là TỔNG số SKU đang chờ (cộng
  *  dồn qua dedupe, không phải số SKU của riêng lần gọi này) để khớp đúng nghĩa "n SKU chờ duyệt". */
 export interface PiNotificationParams {
+  /** PRESOLVED_CUTTING_APPROVE_FAILED: bảng mới không thay được bảng đang dùng, vì sao. Vắng = lệnh chưa có bảng nào. */
+  oldPlanKeptReason?: string;
+  /** PRESOLVED_CUTTING_APPROVE_FAILED: bảng mới do thống kê nhập từ tool, không phải ERP tính. */
+  importedPlan?: boolean;
   piCode: string;
   count: number;
   reason?: string;
@@ -240,6 +255,8 @@ export interface PiNotificationParams {
   sharedPoolOnly?: boolean;
   /** 26/12/2026: lệnh đã huỷ mà chưa đóng xong dòng mua - làm bù bằng nút "Đóng nốt dòng mua". */
   cancelledInvoice?: boolean;
+  /** 28/12/2026: xưởng của lệnh đang nhập bảng cắt từ tool - lệnh bị từ chối thì SKU chờ nhập lại bảng cắt. */
+  imported?: boolean;
   /** 26/12/2026: lệnh do KHSX gửi thẳng Sếp (không qua QLSX). */
   sentByPlanner?: boolean;
   /** 05/12/2026 (E05): mã PI thật khi `piCode` đã là số LSX (lệnh bị xoá trước khi emit nên withLenhCode không tra được). */
@@ -1043,6 +1060,12 @@ const MILESTONE_BOARD_LINK = {
   ],
 };
 
+/** Xưởng nhập từ tool thì SKU của lệnh bị từ chối không về màn của KHSX mà chờ thống kê Phôi nhập lại bảng cắt. */
+const rejectedSkuNext = (p: PiNotificationParams, solverText: string) =>
+  p.imported
+    ? 'Thống kê Phôi nhập lại bảng cắt ở "Nhập bảng cắt", rồi KHSX tạo lệnh lại.'
+    : solverText;
+
 /** 4 tin gửi "người tính" của một lượt tính cắt (CUTTING_SOLVE_DONE / _FAILED, CUTTING_DRAFT_CANCELLED / _RETURNED): link chính
  *  là Tối ưu cắt sắt của QLSX. Người tính cũng có thể là KHSX hoặc Admin (bấm "Tính lại theo xưởng" thì thành người tính của lượt
  *  mới) - 2 vai này không mở được phân hệ Xưởng nên rơi xuống Kế hoạch SX › Tối ưu cắt sắt (22/12/2026, Admin làm thay). */
@@ -1051,6 +1074,20 @@ const cuttingSolverLink = () => ({
   page: 'toi-uu-cat-sat',
   alternatives: [{ module: 'production_plan', page: 'gom-cat', params: { tab: 'results' } }],
 });
+
+/** Màn "Nhập bảng cắt" có ở 3 phân hệ: Kho, Sản xuất, Quản trị (26/12/2026). */
+const cutImportLink = (tab?: 'can-nhap-lai' | 'da-nhap') => {
+  const params = tab ? { tab } : undefined;
+  return {
+    module: 'inbound_warehouse',
+    page: 'nhap-bang-cat',
+    params,
+    alternatives: [
+      { module: 'production', page: 'nhap-bang-cat', params },
+      { module: 'admin', page: 'nhap-bang-cat', params },
+    ],
+  };
+};
 
 const notificationTypeDefinitions = {
   // ─── 7.1 SKU/định mức (Phase 3a, 2026-09-26) ───────────────────────────────────────────────
@@ -1242,7 +1279,7 @@ const notificationTypeDefinitions = {
     entityType: 'PRODUCTION_INVOICE',
     title: (p: PiNotificationParams) => `${piLabel(p)} bị QLSX từ chối`,
     message: (p: PiNotificationParams) =>
-      `Lý do: ${reasonText(p.reason)}. SKU đã quay về "Tối ưu cắt sắt" để gộp/cắt lại.`,
+      `Lý do: ${reasonText(p.reason)}. ${rejectedSkuNext(p, 'SKU đã quay về "Tối ưu cắt sắt" để gộp/cắt lại.')}`,
     link: () => ({ module: 'production_plan', page: 'gom-cat' }),
     recipients: () => ({ roles: [BUSINESS_ROLES.PRODUCTION_PLANNER] }),
   } satisfies NotificationTypeDef<PiNotificationParams>,
@@ -1292,7 +1329,7 @@ const notificationTypeDefinitions = {
     }),
     title: (p: PiNotificationParams) => `${piLabel(p)} bị Sếp từ chối`,
     message: (p: PiNotificationParams) =>
-      `Lý do: ${reasonText(p.reason)}. SKU đã quay về "Tối ưu cắt sắt".`,
+      `Lý do: ${reasonText(p.reason)}. ${rejectedSkuNext(p, 'SKU đã quay về "Tối ưu cắt sắt".')}`,
     recipients: () => ({
       roles: [BUSINESS_ROLES.PRODUCTION_PLANNER, BUSINESS_ROLES.PRODUCTION_MANAGER],
     }),
@@ -1359,10 +1396,24 @@ const notificationTypeDefinitions = {
     category: 'ALERT',
     severity: 'WARNING',
     entityType: 'PRODUCTION_INVOICE',
-    title: (p: PiNotificationParams) => `${p.piCode}: phương án cắt chưa duyệt được`,
-    message: () =>
-      `Máy tính xong phương án cắt sắt nhưng duyệt bị lỗi - chưa giữ chỗ / chưa tạo dòng mua sắt, Phôi chưa xuất sắt được. ` +
-      `Vào Module nghiệp vụ > Lệnh sản xuất, bấm "Tạo lại" ở dòng lệnh này.`,
+    title: (p: PiNotificationParams) =>
+      p.oldPlanKeptReason
+        ? `${p.piCode}: chưa thay được bảng cắt cũ`
+        : `${p.piCode}: phương án cắt chưa duyệt được`,
+    message: (p: PiNotificationParams) => {
+      if (p.oldPlanKeptReason) {
+        return p.importedPlan
+          ? `Bảng cắt vừa nhập lại chưa dùng được: ${p.oldPlanKeptReason}. Lệnh vẫn dùng bảng cắt cũ. ` +
+              `Xử lý xong thì bấm "Tạo lại" ở Lệnh sản xuất, hoặc nhờ thống kê Phôi nhập lại bảng cắt.`
+          : `ERP tính lại cắt nhưng chưa dùng được: ${p.oldPlanKeptReason}. Lệnh vẫn dùng bảng cắt cũ. ` +
+              `Xử lý xong thì bấm "Tạo lại" lần nữa, hoặc đặt "Nhập từ tool" cho xưởng của lệnh ở Cấu hình hệ thống rồi nhập bảng cắt mới.`;
+      }
+      return (
+        `${p.importedPlan ? 'Đã có bảng cắt nhập từ tool' : 'Máy tính xong phương án cắt sắt'} nhưng duyệt bị lỗi - ` +
+        `chưa giữ chỗ / chưa tạo dòng mua sắt, Phôi chưa xuất sắt được. ` +
+        `Vào Module nghiệp vụ > Lệnh sản xuất, bấm "Tạo lại" ở dòng lệnh này.`
+      );
+    },
     link: () => ({
       module: 'admin',
       page: 'business-data',
@@ -2367,9 +2418,10 @@ const notificationTypeDefinitions = {
     category: 'ACTION_REQUIRED',
     severity: 'INFO',
     entityType: 'CUTTING_PROPOSAL',
-    title: (p: CuttingSolveNotificationParams) => `Phương án cắt chờ tạo lệnh: ${p.label}`,
+    title: (p: CuttingSolveNotificationParams) =>
+      `${p.imported ? 'Bảng cắt' : 'Phương án cắt'} chờ tạo lệnh: ${p.label}`,
     message: (p: CuttingSolveNotificationParams) =>
-      `${p.summary ?? 'QLSX đã tính xong'} - vào "Tối ưu cắt sắt" tạo lệnh sản xuất, hoặc "Trả lại" kèm lý do nếu chưa ổn.`,
+      `${p.summary ?? 'QLSX đã tính xong'} - vào "${CUT_SCREEN_NAME}" tạo lệnh sản xuất, hoặc "Trả lại" kèm lý do nếu chưa ổn.`,
     link: () => ({ module: 'production_plan', page: 'gom-cat', params: { tab: 'results' } }),
     recipients: () => ({ roles: [BUSINESS_ROLES.PRODUCTION_PLANNER] }),
   } satisfies NotificationTypeDef<CuttingSolveNotificationParams>,
@@ -2406,10 +2458,14 @@ const notificationTypeDefinitions = {
     category: 'ALERT',
     severity: 'WARNING',
     entityType: 'CUTTING_PROPOSAL',
-    title: (p: CuttingSolveNotificationParams) => `Nháp tính cắt đã huỷ: ${p.label}`,
+    title: (p: CuttingSolveNotificationParams) =>
+      `${p.imported ? 'Bảng cắt đã nhập bị huỷ' : 'Nháp tính cắt đã huỷ'}: ${p.label}`,
     message: (p: CuttingSolveNotificationParams) =>
-      `${p.reason ?? 'Đơn hàng vừa đổi'} - nháp này không dùng được nữa nên đã tự huỷ. Vào "Tối ưu cắt sắt" tính lại nếu còn cần.`,
-    link: cuttingSolverLink,
+      p.imported
+        ? `${p.reason ?? 'Đơn hàng vừa đổi'} - bảng cắt này không dùng được nữa. Vào "Nhập bảng cắt" nhập lại nếu còn cần.`
+        : `${p.reason ?? 'Đơn hàng vừa đổi'} - nháp này không dùng được nữa nên đã tự huỷ. Vào "Tối ưu cắt sắt" tính lại nếu còn cần.`,
+    link: (p: CuttingSolveNotificationParams) =>
+      p.imported ? cutImportLink('da-nhap') : cuttingSolverLink(),
     recipients: (p: CuttingSolveNotificationParams) => ({ userIds: [p.requestedById] }),
     notifyActor: true,
   } satisfies NotificationTypeDef<CuttingSolveNotificationParams>,
@@ -2421,12 +2477,35 @@ const notificationTypeDefinitions = {
     category: 'ACTION_REQUIRED',
     severity: 'WARNING',
     entityType: 'CUTTING_PROPOSAL',
-    title: (p: CuttingSolveNotificationParams) => `Phương án cắt bị trả lại: ${p.label}`,
+    title: (p: CuttingSolveNotificationParams) =>
+      `${p.imported ? 'Bảng cắt' : 'Phương án cắt'} bị trả lại: ${p.label}`,
     message: (p: CuttingSolveNotificationParams) =>
-      `Lý do: ${p.reason ?? '(không ghi)'}. Vào "Tối ưu cắt sắt" tính lại cho các SKU này.`,
-    link: cuttingSolverLink,
+      `Lý do: ${(p.reason ?? '(không ghi)').replace(/[.\s]+$/u, '')}. ${
+        p.imported
+          ? 'Vào "Nhập bảng cắt" nhập lại.'
+          : 'Vào "Tối ưu cắt sắt" tính lại cho các SKU này.'
+      }`,
+    link: (p: CuttingSolveNotificationParams) =>
+      p.imported ? cutImportLink('da-nhap') : cuttingSolverLink(),
     recipients: (p: CuttingSolveNotificationParams) => ({ userIds: [p.requestedById] }),
   } satisfies NotificationTypeDef<CuttingSolveNotificationParams>,
+
+  /** Xưởng nhập bảng cắt từ tool (26/12/2026) mà lệnh đã có đổi mã hàng / định mức, hoặc chưa có bảng nào: thống kê Phôi của xưởng và
+   *  Admin nhập lại. Tự đóng khi nhập xong, lệnh huỷ hoặc đã xuất sắt - xem CutReimportService. */
+  CUT_REIMPORT_NEEDED: {
+    category: 'ACTION_REQUIRED',
+    severity: 'WARNING',
+    entityType: 'PRODUCTION_INVOICE',
+    title: (p: CutReimportNotificationParams) => `${p.piCode}: cần nhập lại bảng cắt`,
+    message: (p: CutReimportNotificationParams) =>
+      `${p.reason}. Vào "Nhập bảng cắt", mục "Cần nhập lại".`,
+    link: () => cutImportLink('can-nhap-lai'),
+    recipients: (p: CutReimportNotificationParams) => ({
+      roles: [DEFAULT_ROLES.ADMIN],
+      userIds: p.statsUserIds ?? [],
+    }),
+    notifyActor: true,
+  } satisfies NotificationTypeDef<CutReimportNotificationParams>,
 
   // ─── Phase 3b, nhóm 7.5-iv "Xuất/nhận đan" (2026-09-28, xem changelog mục 26) ──────────────
   /** Kho vật tư-TP xuất mảnh cho 1 điểm đan (`WeavingIssuesService.create()`) - báo kho thành phẩm
@@ -2856,7 +2935,7 @@ const notificationTypeDefinitions = {
     title: (p: PiCuttingRecheckNotificationParams) =>
       `${p.displayCode}: đổi xưởng → cần kiểm lại phương án cắt`,
     message: (p: PiCuttingRecheckNotificationParams) =>
-      `Lệnh đổi xưởng ${p.fromWorkshop ?? '(chưa có)'} → ${p.toWorkshop}. Vào Tối ưu cắt sắt xem lại phương án cắt rồi bấm "Đã kiểm" - chưa bấm thì Sếp chưa duyệt được và kho chưa được chuyển / xuất sắt cho lệnh này.`,
+      `Lệnh đổi xưởng ${p.fromWorkshop ?? '(chưa có)'} → ${p.toWorkshop}. Vào "${CUT_SCREEN_NAME}" xem lại phương án cắt rồi bấm "Đã kiểm" - chưa bấm thì Sếp chưa duyệt được và kho chưa được chuyển / xuất sắt cho lệnh này.`,
     link: (p: PiCuttingRecheckNotificationParams) => ({
       module: 'production_plan',
       page: 'gom-cat',
@@ -3105,7 +3184,7 @@ const notificationTypeDefinitions = {
     title: (p: PoCancelReplanKeptNotificationParams) =>
       `Lệnh ${p.lenhCode}: giữ phương án cắt cũ sau khi huỷ SKU`,
     message: (p: PoCancelReplanKeptNotificationParams) =>
-      `Phương án cắt tính lại cho các SKU còn lại không dùng được (${p.reason}). Đang giữ phương án cũ: tổ cắt cắt hết, phần của SKU huỷ thành dư. Muốn đổi thì vào "Tính lại" của lệnh.`,
+      `Phương án cắt tính lại cho các SKU còn lại không dùng được (${p.reason}). Đang giữ phương án cũ: tổ cắt cắt hết, phần của SKU huỷ thành dư. Muốn đổi thì làm lại phương án cắt của lệnh.`,
     link: () => ({ module: 'production_plan', page: 'lenh-sx' }),
     recipients: () => ({ roles: [BUSINESS_ROLES.PRODUCTION_PLANNER] }),
   } satisfies NotificationTypeDef<PoCancelReplanKeptNotificationParams>,

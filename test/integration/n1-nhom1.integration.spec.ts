@@ -21,6 +21,7 @@ import { FloorAdminService } from '../../src/modules/floor/floor-admin.service';
 import { NotificationsService } from '../../src/modules/notifications/notifications.service';
 import { RecipientResolverService } from '../../src/modules/notifications/recipient-resolver.service';
 import { ProductionBatchesService } from '../../src/modules/production-batches/production-batches.service';
+import { CutReimportService } from '../../src/modules/cutting-proposals/cut-import/cut-reimport.service';
 import { CuttingProposalsService } from '../../src/modules/cutting-proposals/cutting-proposals.service';
 import { ProductionInvoicesService } from '../../src/modules/production-invoices/production-invoices.service';
 import { ConsumableMaterialPurchaseService } from '../../src/modules/production-invoices/consumable-material-purchase.service';
@@ -114,6 +115,7 @@ describe('N1 nhóm 1: hàng đợi, chia máy tay, nhắc Kết thúc, nhắc ch
         WorkshopScopeService,
         { provide: SteelIssuesService, useValue: {} },
         { provide: ProductionBatchesService, useValue: {} },
+        CutReimportService,
         { provide: CuttingProposalsService, useValue: {} },
         { provide: PieceMaterialYieldPurchaseService, useValue: {} },
         { provide: ConsumableMaterialPurchaseService, useValue: {} },

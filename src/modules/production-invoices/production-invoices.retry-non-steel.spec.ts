@@ -30,6 +30,12 @@ describe('ProductionInvoicesService.retryProductionOrder - mua ngoài sắt', ()
     purchaseProposalItem: { count: jest.Mock };
     stockReservation: { findMany: jest.Mock };
     cuttingProposalLine: { findMany: jest.Mock };
+    systemConfig: { findUnique: jest.Mock };
+    workshop: { findUnique: jest.Mock };
+    cuttingProposal: { findMany: jest.Mock };
+    steelIssue: { count: jest.Mock };
+    issueSlip: { findMany: jest.Mock };
+    warehouseTransfer: { findMany: jest.Mock };
     $executeRaw: jest.Mock;
     $transaction: jest.Mock;
   };
@@ -44,12 +50,14 @@ describe('ProductionInvoicesService.retryProductionOrder - mua ngoài sắt', ()
     assertReadyForApproval: jest.Mock;
     approve: jest.Mock;
     approveStuckAutoDraft: jest.Mock;
+    invoiceNeedsCutSteel: jest.Mock;
     preSolvedStockShortReasonFor: jest.Mock;
     assertPlanMaterialsHaveWarehouse: jest.Mock;
     assertNotRecalculating: jest.Mock;
     markPreSolvedApproveFailed: jest.Mock;
     recalcRejectedReason: jest.Mock;
     hasCuttingPlan: jest.Mock;
+    lacksImportedPlan: jest.Mock;
     hasStuckDraft: jest.Mock;
     requestForOrder: jest.Mock;
     requestForInvoice: jest.Mock;
@@ -63,6 +71,8 @@ describe('ProductionInvoicesService.retryProductionOrder - mua ngoài sắt', ()
   let notificationsService: { emit: jest.Mock; resolve: jest.Mock; resolveByDedupeKey: jest.Mock };
   let realtimeStub: { publishEntityChanged: jest.Mock; publishNotificationCreated: jest.Mock };
 
+  const PHU_AN = 1n;
+  const PHUOC_AN = 2n;
   const mfgProduct = { id: 2n, factoryCode: 'SKU-01', name: 'Ghe A' };
   const pi = (status = 'PLANNING') => ({
     id: 7n,
@@ -128,7 +138,14 @@ describe('ProductionInvoicesService.retryProductionOrder - mua ngoài sắt', ()
     expect(recipeSvc.computeAndUpsertProposals).not.toHaveBeenCalled();
   };
 
+  let cutReimport: Record<'mark' | 'settle' | 'closeFinished', jest.Mock>;
+
   beforeEach(() => {
+    cutReimport = {
+      mark: jest.fn().mockResolvedValue(undefined),
+      settle: jest.fn().mockResolvedValue(undefined),
+      closeFinished: jest.fn().mockResolvedValue(undefined),
+    };
     prisma = {
       productionInvoice: { findUnique: jest.fn() },
       productionInvoiceItem: { findUnique: jest.fn() },
@@ -147,6 +164,18 @@ describe('ProductionInvoicesService.retryProductionOrder - mua ngoài sắt', ()
       // Bước nhả giữ chỗ của vật tư không còn dùng: không giữ gì.
       stockReservation: { findMany: jest.fn().mockResolvedValue([]) },
       cuttingProposalLine: { findMany: jest.fn().mockResolvedValue([]) },
+      // "Bảng cắt lấy từ": null = xưởng nào cũng ERP tự tính.
+      systemConfig: { findUnique: jest.fn().mockResolvedValue(null) },
+      workshop: {
+        findUnique: jest.fn(({ where }: { where: { id: bigint } }) =>
+          Promise.resolve({ code: where.id === PHU_AN ? 'PHU_AN' : 'PHUOC_AN' }),
+        ),
+      },
+      // Phương án neo cả lệnh, chưa bị thay.
+      cuttingProposal: { findMany: jest.fn().mockResolvedValue([]) },
+      steelIssue: { count: jest.fn().mockResolvedValue(0) },
+      issueSlip: { findMany: jest.fn().mockResolvedValue([]) },
+      warehouseTransfer: { findMany: jest.fn().mockResolvedValue([]) },
       $executeRaw: jest.fn().mockResolvedValue(0),
       $transaction: jest.fn((cb: (tx: unknown) => unknown) => Promise.resolve(cb(prisma))),
     };
@@ -163,12 +192,14 @@ describe('ProductionInvoicesService.retryProductionOrder - mua ngoài sắt', ()
         .mockResolvedValue({ revisionByItemId: new Map<bigint, bigint>() }),
       approve: jest.fn().mockResolvedValue({ id: '1000' }),
       approveStuckAutoDraft: jest.fn().mockResolvedValue(false),
+      invoiceNeedsCutSteel: jest.fn().mockResolvedValue(true),
       preSolvedStockShortReasonFor: jest.fn().mockResolvedValue(null),
       assertPlanMaterialsHaveWarehouse: jest.fn().mockResolvedValue(undefined),
       assertNotRecalculating: jest.fn().mockResolvedValue(undefined),
       markPreSolvedApproveFailed: jest.fn().mockResolvedValue(undefined),
       recalcRejectedReason: jest.fn().mockResolvedValue(null),
       hasCuttingPlan: jest.fn().mockResolvedValue(true),
+      lacksImportedPlan: jest.fn().mockResolvedValue(false),
       hasStuckDraft: jest.fn().mockResolvedValue(false),
       requestForOrder: jest.fn().mockResolvedValue({ id: '1' }),
       requestForInvoice: jest.fn().mockResolvedValue({ id: '2' }),
@@ -213,6 +244,9 @@ describe('ProductionInvoicesService.retryProductionOrder - mua ngoài sắt', ()
           .fn()
           .mockResolvedValue({ workshopId: null, workshopName: null, visibleWorkshopIds: null }),
       } as never,
+      undefined,
+      undefined,
+      cutReimport as never,
     );
   });
 
@@ -1076,6 +1110,427 @@ describe('ProductionInvoicesService.retryProductionOrder - mua ngoài sắt', ()
         'NON_STEEL_PURCHASE_FAILED',
         expect.objectContaining({ dedupeKey: 'NON_STEEL_PURCHASE_FAILED:7' }),
       );
+    });
+  });
+
+  describe('lệnh còn dấu "cần nhập lại" mà xưởng đã về ERP tự tính', () => {
+    let onComplete: () => Promise<void>;
+    const approveReplan = jest.fn();
+    const notifyFailed = jest.fn();
+    /** `plans`: trạng thái các phương án neo cả lệnh; `preSolved`: bản tính trước còn nháp. */
+    const setupMarked = (
+      isMerged: boolean,
+      {
+        plans = ['APPROVED'],
+        preSolved = null,
+      }: { plans?: string[]; preSolved?: { id: bigint; status: string } | null } = {},
+    ) => {
+      setup({ preSolved });
+      prisma.productionInvoice.findUnique.mockResolvedValue({
+        ...pi(),
+        isMerged,
+        cutReimportAt: new Date('2026-12-26T01:00:00Z'),
+        items: [{ ...item(), workshopId: PHU_AN }],
+      });
+      prisma.systemConfig.findUnique.mockResolvedValue({
+        cutPlanSourceByWorkshop: { PHU_AN: 'SOLVER' },
+      });
+      prisma.cuttingProposal.findMany.mockResolvedValue(plans.map((status) => ({ status })));
+      approveReplan.mockReset().mockResolvedValue({ approved: true });
+      notifyFailed.mockReset().mockResolvedValue(undefined);
+      Object.assign(cuttingProposalsService, {
+        approveCancellationReplan: approveReplan,
+        notifyAutoApproveFailed: notifyFailed,
+      });
+      cuttingProposalsService.requestForInvoice.mockImplementation(
+        (_id: bigint, opts: { onComplete: () => Promise<void> }) => {
+          onComplete = opts.onComplete;
+          return Promise.resolve({ id: '55' });
+        },
+      );
+    };
+
+    it('lệnh gộp: "Tạo lại" cho ERP tính lại, tính xong duyệt thay phương án cũ', async () => {
+      setupMarked(true);
+      await service.retryProductionOrder('7', '20', 'admin-1');
+      expect(cuttingProposalsService.requestForInvoice).toHaveBeenCalledTimes(1);
+      await onComplete();
+      expect(approveReplan).toHaveBeenCalledWith(55n, 'admin-1');
+      expect(notifyFailed).not.toHaveBeenCalled();
+    });
+
+    it('không thử duyệt bản nháp nào trước: bảng nhập dở hay bản tính riêng kẹt lại cũng không chặn nút này', async () => {
+      setupMarked(true);
+      cuttingProposalsService.approveStuckAutoDraft.mockRejectedValue(
+        new ConflictException('nay chỉ còn 0 cây lẻ chưa bị giữ chỗ'),
+      );
+      await service.retryProductionOrder('7', '20', 'admin-1');
+      expect(cuttingProposalsService.approveStuckAutoDraft).not.toHaveBeenCalled();
+      expect(cuttingProposalsService.requestForInvoice).toHaveBeenCalledTimes(1);
+    });
+
+    it('lệnh một mã tạo từ bảng nhập (không gộp, neo cả lệnh): tính lại được, duyệt thay bảng cũ', async () => {
+      setupMarked(false);
+      await service.retryProductionOrder('7', '20', 'admin-1');
+      expect(cuttingProposalsService.requestForInvoice).toHaveBeenCalledWith(
+        7n,
+        expect.objectContaining({ replacesApproved: true }),
+      );
+      await onComplete();
+      expect(approveReplan).toHaveBeenCalledWith(55n, 'admin-1');
+    });
+
+    it('thống kê nhập bảng khác xong trong lúc ERP tính: không báo Admin gì cả', async () => {
+      setupMarked(true);
+      approveReplan.mockResolvedValue({ approved: false, superseded: true });
+      await service.retryProductionOrder('7', '20', 'admin-1');
+      await onComplete();
+      expect(notifyFailed).not.toHaveBeenCalled();
+    });
+
+    it('bản tính lại không thay được: giữ phương án cũ, báo Admin kèm lý do', async () => {
+      setupMarked(true);
+      approveReplan.mockResolvedValue({ approved: false, reason: 'vượt ngưỡng hao hụt' });
+      await service.retryProductionOrder('7', '20', 'admin-1');
+      await onComplete();
+      const [id, error, options] = notifyFailed.mock.calls[0] as [bigint, Error, object];
+      expect(id).toBe(55n);
+      expect(error.message).toBe('vượt ngưỡng hao hụt');
+      expect(options).toEqual({ oldPlanKept: true });
+    });
+
+    it('bản tính trước còn nháp: tính lại, không duyệt bản đó', async () => {
+      setupMarked(true, { plans: ['DRAFT'], preSolved: { id: 1000n, status: 'DRAFT' } });
+      await service.retryProductionOrder('7', '20', 'admin-1');
+      expect(cuttingProposalsService.requestForInvoice).toHaveBeenCalledTimes(1);
+      expect(cuttingProposalsService.approve).not.toHaveBeenCalled();
+      // Chưa có phương án nào được duyệt: bản mới qua cổng tự duyệt như thường.
+      await onComplete();
+      expect(approveReplan).not.toHaveBeenCalled();
+    });
+
+    it('lệnh cắt riêng tạo từ phương án tính trước: tính lại đúng neo cả lệnh', async () => {
+      setupMarked(false, { plans: ['DRAFT'], preSolved: { id: 1000n, status: 'DRAFT' } });
+      await service.retryProductionOrder('7', '20', 'admin-1');
+      expect(cuttingProposalsService.requestForInvoice).toHaveBeenCalledTimes(1);
+      expect(cuttingProposalsService.requestForOrder).not.toHaveBeenCalled();
+    });
+
+    it('lệnh cắt riêng từng SKU: tính lại từng lệnh sản xuất, neo đã có phương án được duyệt thì duyệt thay', async () => {
+      setupMarked(false, { plans: [] });
+      prisma.productionOrder.findMany.mockImplementation(({ where }: { where: object }) => {
+        if ('productionInvoiceItemId' in where) {
+          return Promise.resolve([{ productionInvoiceItemId: 20n }]);
+        }
+        return Promise.resolve(
+          'cuttingProposals' in where
+            ? [
+                { id: 5n, _count: { cuttingProposals: 0 } },
+                { id: 6n, _count: { cuttingProposals: 1 } },
+              ]
+            : [],
+        );
+      });
+      const finish = new Map<bigint, () => Promise<void>>();
+      cuttingProposalsService.requestForOrder.mockImplementation(
+        (id: bigint, opts: { onComplete: () => Promise<void> }) => {
+          finish.set(id, opts.onComplete);
+          return Promise.resolve({ id: `5${id}` });
+        },
+      );
+      await service.retryProductionOrder('7', '20', 'admin-1');
+      expect([...finish.keys()]).toEqual([5n, 6n]);
+      expect(cuttingProposalsService.requestForInvoice).not.toHaveBeenCalled();
+
+      await finish.get(5n)!();
+      expect(approveReplan).not.toHaveBeenCalled();
+      await finish.get(6n)!();
+      expect(approveReplan.mock.calls).toEqual([[56n, 'admin-1']]);
+    });
+
+    it('lệnh cắt riêng: bỏ qua SKU đã có phương án được duyệt sau lúc đánh dấu', async () => {
+      setupMarked(false, { plans: [] });
+      prisma.productionOrder.findMany.mockImplementation(({ where }: { where: object }) =>
+        Promise.resolve(
+          'productionInvoiceItemId' in where ? [{ productionInvoiceItemId: 20n }] : [],
+        ),
+      );
+      await service.retryProductionOrder('7', '20', 'admin-1');
+      const wheres = prisma.productionOrder.findMany.mock.calls.map(
+        ([arg]: [{ where: Record<string, unknown> }]) => arg.where.cuttingProposals,
+      );
+      expect(wheres).toContainEqual({
+        none: { status: 'APPROVED', requestedAt: { gte: new Date('2026-12-26T01:00:00Z') } },
+      });
+    });
+
+    it('lượt tính lại đang chạy: bấm lần nữa thì báo, không chạy thêm lượt', async () => {
+      setupMarked(true);
+      cuttingProposalsService.assertNotRecalculating.mockRejectedValue(
+        new ConflictException('PI-7: phương án cắt đang được tính lại'),
+      );
+      await expect(service.retryProductionOrder('7', '20', 'admin-1')).rejects.toThrow(
+        'đang được tính lại',
+      );
+      expect(cuttingProposalsService.requestForInvoice).not.toHaveBeenCalled();
+    });
+
+    it('đã xuất sắt: không tính lại, giữ phương án cũ và bỏ dấu', async () => {
+      setupMarked(true);
+      prisma.steelIssue.count.mockResolvedValue(1);
+      await service.retryProductionOrder('7', '20', 'admin-1');
+      expect(cuttingProposalsService.requestForInvoice).not.toHaveBeenCalled();
+      expect(cutReimport.closeFinished).toHaveBeenCalledWith(7n);
+    });
+
+    it.each([
+      ['trước lúc duyệt thay', 1, 0],
+      ['đúng lúc duyệt thay', 0, 1],
+    ])(
+      'thủ kho xuất sắt trong lúc ERP tính (%s): giữ phương án cũ, bỏ dấu, Admin không còn việc gì nên không báo',
+      async (_label, issuedBefore, approveCalls) => {
+        setupMarked(true);
+        await service.retryProductionOrder('7', '20', 'admin-1');
+        approveReplan.mockRejectedValue(
+          new ConflictException('lệnh đã xuất sắt trong lúc đang tính'),
+        );
+        prisma.steelIssue.count.mockResolvedValueOnce(issuedBefore).mockResolvedValue(1);
+        await onComplete();
+        expect(approveReplan).toHaveBeenCalledTimes(approveCalls);
+        expect(cutReimport.closeFinished).toHaveBeenCalledWith(7n);
+        expect(notifyFailed).not.toHaveBeenCalled();
+      },
+    );
+
+    it('có phiếu xuất kho chờ ký: báo mã phiếu, không cho ERP tính', async () => {
+      setupMarked(true);
+      prisma.issueSlip.findMany.mockResolvedValue([{ code: 'XK-261229-001' }]);
+      await expect(service.retryProductionOrder('7', '20', 'admin-1')).rejects.toThrow(
+        'XK-261229-001',
+      );
+      expect(cuttingProposalsService.requestForInvoice).not.toHaveBeenCalled();
+      expect(cutReimport.closeFinished).not.toHaveBeenCalled();
+    });
+
+    it('phiếu xuất kho vừa lập trong lúc ERP tính: giữ phương án cũ, dấu còn, báo Admin mã phiếu', async () => {
+      setupMarked(true);
+      await service.retryProductionOrder('7', '20', 'admin-1');
+      prisma.issueSlip.findMany.mockResolvedValue([{ code: 'XK-261229-001' }]);
+      await onComplete();
+      expect(approveReplan).not.toHaveBeenCalled();
+      expect(cutReimport.closeFinished).not.toHaveBeenCalled();
+      const [, error] = notifyFailed.mock.calls[0] as [bigint, Error];
+      expect(error.message).toContain('XK-261229-001');
+    });
+
+    it('chưa xuất sắt mà không thay được: dấu còn', async () => {
+      setupMarked(true);
+      approveReplan.mockResolvedValue({ approved: false, reason: 'vượt ngưỡng hao hụt' });
+      await service.retryProductionOrder('7', '20', 'admin-1');
+      await onComplete();
+      expect(cutReimport.closeFinished).not.toHaveBeenCalled();
+    });
+
+    it('xưởng vẫn nhập từ tool: không gọi bộ giải', async () => {
+      setupMarked(true);
+      prisma.systemConfig.findUnique.mockResolvedValue({
+        cutPlanSourceByWorkshop: { PHU_AN: 'IMPORT' },
+      });
+      await service.retryProductionOrder('7', '20', 'admin-1');
+      expect(cuttingProposalsService.requestForInvoice).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('Phú An nhập bảng cắt từ tool, Phước An ERP tự tính', () => {
+    const NO_PLAN = 'Lệnh chưa có bảng cắt dùng được';
+    const setupWorkshop = (
+      workshopId: bigint,
+      preSolved: { id: bigint; status: string } | null = null,
+    ) => {
+      setup({ preSolved });
+      prisma.productionInvoice.findUnique.mockResolvedValue({
+        ...pi(),
+        isMerged: true,
+        items: [{ ...item(), workshopId }],
+      });
+    };
+
+    beforeEach(() => {
+      prisma.systemConfig.findUnique.mockResolvedValue({
+        cutPlanSourceByWorkshop: { PHU_AN: 'IMPORT' },
+      });
+      cuttingProposalsService.hasCuttingPlan.mockResolvedValue(false);
+      cuttingProposalsService.lacksImportedPlan.mockResolvedValue(true);
+    });
+
+    it('lệnh Phước An mất phương án: ERP tính lại, không đánh dấu', async () => {
+      setupWorkshop(PHUOC_AN);
+      await service.retryProductionOrder('7', '20', 'admin-1');
+      expect(cuttingProposalsService.requestForInvoice).toHaveBeenCalledTimes(1);
+      expect(cutReimport.mark).not.toHaveBeenCalled();
+    });
+
+    it('lệnh Phú An mất phương án: không gọi bộ giải, đánh dấu cần nhập lại, mua ngoài sắt vẫn chạy', async () => {
+      setupWorkshop(PHU_AN);
+      await service.retryProductionOrder('7', '20', 'admin-1');
+      expect(cuttingProposalsService.requestForInvoice).not.toHaveBeenCalled();
+      expect(cuttingProposalsService.requestForOrder).not.toHaveBeenCalled();
+      expect(cutReimport.mark.mock.calls).toEqual([[7n, NO_PLAN]]);
+      expectAllStepsCalled();
+    });
+
+    it('ERP tính lỗi / vượt hao trước khi gạt sang nhập từ tool: còn phương án hỏng vẫn đánh dấu', async () => {
+      setupWorkshop(PHU_AN);
+      cuttingProposalsService.hasCuttingPlan.mockResolvedValue(true);
+      await service.retryProductionOrder('7', '20', 'admin-1');
+      expect(cutReimport.mark.mock.calls).toEqual([[7n, NO_PLAN]]);
+      expectAllStepsCalled();
+    });
+
+    it('đang có bảng dùng được: không đánh dấu', async () => {
+      setupWorkshop(PHU_AN);
+      cuttingProposalsService.lacksImportedPlan.mockResolvedValue(false);
+      await service.retryProductionOrder('7', '20', 'admin-1');
+      expect(cutReimport.mark).not.toHaveBeenCalled();
+    });
+
+    it('phương án ERP còn nháp không duyệt được nữa: vẫn báo lỗi, lệnh vào "Cần nhập lại"', async () => {
+      setupWorkshop(PHU_AN);
+      cuttingProposalsService.approveStuckAutoDraft.mockRejectedValue(
+        new ConflictException('PI-7: có SKU bị huỷ sau khi tính phương án cắt'),
+      );
+      await expect(service.retryProductionOrder('7', '20', 'admin-1')).rejects.toThrow(
+        'có SKU bị huỷ sau khi tính phương án cắt',
+      );
+      expect(cutReimport.mark.mock.calls).toEqual([[7n, NO_PLAN]]);
+    });
+
+    it('xưởng ERP tự tính, duyệt lại lỗi: không đánh dấu', async () => {
+      setupWorkshop(PHUOC_AN);
+      cuttingProposalsService.approveStuckAutoDraft.mockRejectedValue(new ConflictException('x'));
+      await expect(service.retryProductionOrder('7', '20', 'admin-1')).rejects.toThrow('x');
+      expect(cutReimport.mark).not.toHaveBeenCalled();
+    });
+
+    it('ERP đang tính dở: báo đợi, không đánh dấu', async () => {
+      setupWorkshop(PHU_AN);
+      cuttingProposalsService.lacksImportedPlan.mockRejectedValue(
+        new ConflictException('PI-7: phương án cắt đang được tính lại'),
+      );
+      await expect(service.retryProductionOrder('7', '20', 'admin-1')).rejects.toThrow(
+        'đang được tính lại',
+      );
+      expect(cutReimport.mark).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['Phước An', PHUOC_AN, 1, 0],
+      ['Phú An', PHU_AN, 0, 1],
+    ])(
+      'SKU cắt riêng ở %s chưa có lệnh sản xuất: tạo lệnh xong thì lấy bảng cắt theo đúng xưởng',
+      async (_name, workshopId, solved, marked) => {
+        setupWorkshop(workshopId);
+        prisma.productionInvoice.findUnique.mockResolvedValue({
+          ...pi(),
+          isMerged: false,
+          items: [{ ...item(), workshopId }],
+        });
+        prisma.productionOrder.findUnique.mockResolvedValue(null);
+        await service.retryProductionOrder('7', '20', 'admin-1');
+        expect(productionOrdersService.createFromApproval).toHaveBeenCalledTimes(1);
+        expect(cuttingProposalsService.requestForOrder).toHaveBeenCalledTimes(solved);
+        expect(cutReimport.mark).toHaveBeenCalledTimes(marked);
+      },
+    );
+
+    it('đánh dấu lỗi: mua ngoài sắt vẫn chạy, người bấm được báo 409', async () => {
+      setupWorkshop(PHU_AN);
+      cutReimport.mark.mockRejectedValue(new Error('x'));
+      await expect(service.retryProductionOrder('7', '20', 'admin-1')).rejects.toThrow(
+        'bấm "Tạo lại" lần nữa',
+      );
+      expectAllStepsCalled();
+    });
+
+    it('bảng nhập lại còn nháp vừa duyệt được: xong, không đánh dấu nữa', async () => {
+      setupWorkshop(PHU_AN);
+      cuttingProposalsService.approveStuckAutoDraft.mockResolvedValue(true);
+      cuttingProposalsService.lacksImportedPlan.mockResolvedValue(false);
+      await service.retryProductionOrder('7', '20', 'admin-1');
+      expect(cutReimport.mark).not.toHaveBeenCalled();
+      expect(cuttingProposalsService.requestForInvoice).not.toHaveBeenCalled();
+      expectAllStepsCalled();
+    });
+
+    describe('phương án tính trước còn nháp không duyệt được nữa', () => {
+      const PRE_SOLVED = {
+        id: 1000n,
+        status: 'DRAFT',
+        requestedAt: new Date('2026-12-26T01:00:00Z'),
+      };
+      const messageOf = async () => {
+        const error = await service
+          .retryProductionOrder('7', '20', 'admin-1')
+          .catch((e: unknown) => e as Error);
+        return (error as Error).message;
+      };
+      const shortStock = () =>
+        cuttingProposalsService.preSolvedStockShortReasonFor.mockResolvedValue('cây lẻ còn 2');
+
+      it('lệnh Phú An: câu chỉ sang nhập lại, không bảo Tính lại, đánh dấu', async () => {
+        setupWorkshop(PHU_AN, PRE_SOLVED);
+        shortStock();
+        const message = await messageOf();
+        expect(message).toContain('Nhập bảng cắt');
+        expect(message).not.toContain('Tính lại');
+        expect(cutReimport.mark).toHaveBeenCalledWith(7n, 'Bảng cắt cũ không dùng được nữa');
+      });
+
+      it('lần trước không duyệt được nên có dấu, nay tồn đủ lại: duyệt xong thì bỏ đúng dấu đó', async () => {
+        setupWorkshop(PHU_AN, PRE_SOLVED);
+        const markedAt = new Date('2026-12-27T01:00:00Z');
+        prisma.productionInvoice.findUnique.mockResolvedValue({
+          ...pi(),
+          isMerged: true,
+          cutReimportAt: markedAt,
+          items: [{ ...item(), workshopId: PHU_AN }],
+        });
+        await service.retryProductionOrder('7', '20', 'admin-1');
+        expect(cuttingProposalsService.approve).toHaveBeenCalledWith('1000', 'admin-1');
+        expect(cutReimport.settle.mock.calls).toEqual([[7n, markedAt]]);
+      });
+
+      it('vẫn không duyệt được: dấu còn', async () => {
+        setupWorkshop(PHU_AN, PRE_SOLVED);
+        shortStock();
+        await messageOf();
+        expect(cutReimport.settle).not.toHaveBeenCalled();
+      });
+
+      it('lệnh Phước An: bảo Tính lại, không đánh dấu', async () => {
+        setupWorkshop(PHUOC_AN, PRE_SOLVED);
+        shortStock();
+        const message = await messageOf();
+        expect(message).toContain('Tính lại');
+        expect(message).not.toContain('Nhập bảng cắt');
+        expect(cutReimport.mark).not.toHaveBeenCalled();
+      });
+
+      it.each([
+        ['Phú An', PHU_AN, 'thống kê Phôi nhập lại bảng cắt ở mục "Nhập bảng cắt"'],
+        ['Phước An', PHUOC_AN, 'vào Cắt sắt bấm Tính lại'],
+      ])('có SKU huỷ sau lúc tính, lệnh %s: chỉ đúng việc', async (_name, workshopId, hint) => {
+        setupWorkshop(workshopId, PRE_SOLVED);
+        prisma.productionInvoice.findUnique.mockResolvedValue({
+          ...pi(),
+          isMerged: true,
+          items: [
+            { ...item(), workshopId },
+            { ...item(), id: 21n, workshopId, cancelledAt: new Date('2026-12-26T02:00:00Z') },
+          ],
+        });
+        expect(await messageOf()).toContain(`có SKU bị huỷ sau khi tính phương án cắt - ${hint}`);
+      });
     });
   });
 });

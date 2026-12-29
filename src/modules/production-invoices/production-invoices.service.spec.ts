@@ -78,7 +78,12 @@ describe('ProductionInvoicesService', () => {
       delete: jest.Mock;
       updateMany: jest.Mock;
     };
-    cuttingProposal: { count: jest.Mock; findFirst: jest.Mock };
+    cuttingProposal: {
+      count: jest.Mock;
+      findFirst: jest.Mock;
+      findMany: jest.Mock;
+      findUnique: jest.Mock;
+    };
     productionInvoiceItem: {
       create: jest.Mock;
       update: jest.Mock;
@@ -122,7 +127,7 @@ describe('ProductionInvoicesService', () => {
     user: { findUnique: jest.Mock; findMany: jest.Mock };
     packagingRecord: { create: jest.Mock; aggregate: jest.Mock; groupBy: jest.Mock };
     auditLog: { create: jest.Mock };
-    systemConfig: { findUniqueOrThrow: jest.Mock };
+    systemConfig: { findUniqueOrThrow: jest.Mock; findUnique: jest.Mock };
     transferCheckKcsDefect: { groupBy: jest.Mock };
     bossRejection: { create: jest.Mock };
     $transaction: jest.Mock;
@@ -148,6 +153,8 @@ describe('ProductionInvoicesService', () => {
     assertPreSolvedStockStillAvailable: jest.Mock;
     assertPreSolvedOddBarsInTx: jest.Mock;
     releaseForInvoice: jest.Mock;
+    notifyImportsReturned: jest.Mock;
+    invoiceNeedsCutSteel: jest.Mock;
     approve: jest.Mock;
     approveStuckAutoDraft: jest.Mock;
     preSolvedStockShortReasonFor: jest.Mock;
@@ -219,6 +226,18 @@ describe('ProductionInvoicesService', () => {
   });
   const workshopPA = { id: 3n, code: 'PA', name: 'Phú An', isActive: true };
   const workshopMY = { id: 4n, code: 'MY', name: 'Mỹ Yến', isActive: true };
+  const PHU_AN = { id: 1n, code: 'PHU_AN', name: 'Xưởng Phú An', isActive: true };
+  const PHUOC_AN = { id: 2n, code: 'PHUOC_AN', name: 'Xưởng Phước An', isActive: true };
+  /** Phú An nhập bảng cắt từ tool, Phước An để ERP tự tính. */
+  const onlyPhuAnImports = () => {
+    prisma.systemConfig.findUnique.mockResolvedValue({
+      cutPlanSourceByWorkshop: { PHU_AN: 'IMPORT' },
+    });
+    prisma.workshop.findUnique.mockImplementation(({ where }: { where: { id: bigint } }) =>
+      Promise.resolve([PHU_AN, PHUOC_AN].find((w) => w.id === where.id) ?? null),
+    );
+    prisma.workshop.findMany.mockResolvedValue([PHU_AN, PHUOC_AN]);
+  };
 
   beforeEach(() => {
     prisma = {
@@ -242,6 +261,9 @@ describe('ProductionInvoicesService', () => {
       cuttingProposal: {
         count: jest.fn().mockResolvedValue(0),
         findFirst: jest.fn().mockResolvedValue(null),
+        findMany: jest.fn().mockResolvedValue([]),
+        // Đọc nguồn của phương án chưa có xưởng lúc tạo lệnh.
+        findUnique: jest.fn().mockResolvedValue({ source: 'SOLVER' }),
       },
       productionInvoiceItem: {
         create: jest.fn(),
@@ -338,6 +360,8 @@ describe('ProductionInvoicesService', () => {
         findUniqueOrThrow: jest
           .fn()
           .mockResolvedValue({ solverMergeWindowDays: 3, solverMergeMaxSkus: 5, lsxPrefixes: [] }),
+        // "Bảng cắt lấy từ": null = xưởng nào cũng ERP tự tính.
+        findUnique: jest.fn().mockResolvedValue(null),
       },
       transferCheckKcsDefect: { groupBy: jest.fn().mockResolvedValue([]) },
       // Việc 7: lịch sử Giám đốc từ chối ghi trong transaction của rejectItem / rejectBatch.
@@ -395,6 +419,8 @@ describe('ProductionInvoicesService', () => {
       assertPreSolvedStockStillAvailable: jest.fn().mockResolvedValue(undefined),
       assertPreSolvedOddBarsInTx: jest.fn().mockResolvedValue(undefined),
       releaseForInvoice: jest.fn().mockResolvedValue(undefined),
+      notifyImportsReturned: jest.fn().mockResolvedValue(undefined),
+      invoiceNeedsCutSteel: jest.fn().mockResolvedValue(true),
       approve: jest.fn().mockResolvedValue({ id: '1000' }),
       approveStuckAutoDraft: jest.fn().mockResolvedValue(false),
       preSolvedStockShortReasonFor: jest.fn().mockResolvedValue(null),
@@ -541,7 +567,10 @@ describe('ProductionInvoicesService', () => {
         const spy = jest
           .spyOn(service, 'computeNonSteelPurchaseProposals')
           .mockResolvedValue(undefined);
-        prisma.productionInvoice.findUniqueOrThrow.mockResolvedValue({ isMerged: false });
+        prisma.productionInvoice.findUniqueOrThrow.mockResolvedValue({
+          isMerged: false,
+          items: [],
+        });
         await hook()({
           productionOrderId: 9n,
           productionInvoiceId: 500n,
@@ -564,7 +593,7 @@ describe('ProductionInvoicesService', () => {
         const spy = jest
           .spyOn(service, 'computeNonSteelPurchaseProposals')
           .mockResolvedValue(undefined);
-        prisma.productionInvoice.findUniqueOrThrow.mockResolvedValue({ isMerged: true });
+        prisma.productionInvoice.findUniqueOrThrow.mockResolvedValue({ isMerged: true, items: [] });
         cuttingProposalsService.requestForInvoice.mockRejectedValueOnce(new Error('hàng đợi đầy'));
         await hook()({ productionOrderId: 9n, productionInvoiceId: 500n, recalcCutting: true });
         expect(spy).toHaveBeenCalledTimes(1);
@@ -1788,7 +1817,10 @@ describe('ProductionInvoicesService', () => {
 
       await service.rejectBatch('50', 'Hạn quá gấp', 'user-boss');
 
-      expect(cuttingProposalsService.releaseForInvoice).toHaveBeenCalledWith(prisma, 50n);
+      expect(cuttingProposalsService.releaseForInvoice).toHaveBeenCalledWith(prisma, 50n, {
+        reason: 'Sếp từ chối: Hạn quá gấp',
+        actorUserId: 'user-boss',
+      });
       expect(order).toEqual(['release', 'delete']);
     });
   });
@@ -1997,6 +2029,48 @@ describe('ProductionInvoicesService', () => {
       ).rejects.toThrow(/chưa có xưởng/);
     });
 
+    describe('Phú An nhập bảng cắt từ tool, Phước An ERP tự tính', () => {
+      beforeEach(onlyPhuAnImports);
+      const send = (workshopId?: string) =>
+        service.sendBatchToBossByPlanner('7', 'tp', 'Kho TP', workshopId, 'user-khsx');
+      const heldAt = (workshopId: bigint | null) =>
+        prisma.productionInvoice.findUnique.mockResolvedValue(
+          pi({ items: [piItem({ id: 20n, prodApprovalStatus: null, workshopId })] }),
+        );
+
+      it.each([
+        ['Phú An', '1', 2n, 'bấm "Trả lệnh về" rồi thống kê Phôi nhập lại bảng cắt'],
+        ['Phước An', '2', 1n, 'nhờ QLSX tính lại phương án'],
+      ])('muốn sang %s: chỉ việc theo xưởng mới', async (_name, to, held, hint) => {
+        heldAt(held);
+        await expect(send(to)).rejects.toThrow(hint);
+      });
+
+      it.each([
+        ['Phú An', '1', 'thống kê Phôi nhập lại bảng cắt ở mục "Nhập bảng cắt" cho xưởng mới'],
+        ['Phước An', '2', 'tính lại ở "Tối ưu cắt sắt" với xưởng mới'],
+      ])(
+        'lệnh chưa có xưởng, gửi %s khác xưởng của phương án: chỉ việc theo xưởng mới',
+        async (_name, to, hint) => {
+          heldAt(null);
+          prisma.cuttingProposal.findFirst.mockResolvedValue({
+            source: 'SOLVER',
+            solverOptions: { workshopId: to === '1' ? '2' : '1' },
+          });
+          await expect(send(to)).rejects.toThrow(hint);
+        },
+      );
+
+      it.each([
+        ['bảng nhập từ tool', 'IMPORT', 'thống kê Phôi nhập lại bảng cắt'],
+        ['phương án ERP tính', 'SOLVER', 'Tính lại theo xưởng'],
+      ])('lệnh và phương án chưa có xưởng: chỉ việc theo %s', async (_name, source, hint) => {
+        heldAt(null);
+        prisma.cuttingProposal.findFirst.mockResolvedValue({ source, solverOptions: {} });
+        await expect(send()).rejects.toThrow(hint);
+      });
+    });
+
     it('thiếu số LSX -> 400 liệt kê SKU', async () => {
       prisma.productionInvoice.findUnique.mockResolvedValue(
         pi({
@@ -2063,7 +2137,10 @@ describe('ProductionInvoicesService', () => {
           decidedById: 'user-khsx',
         }) as unknown,
       });
-      expect(cuttingProposalsService.releaseForInvoice).toHaveBeenCalledWith(prisma, 7n);
+      expect(cuttingProposalsService.releaseForInvoice).toHaveBeenCalledWith(prisma, 7n, {
+        reason: 'KHSX trả lệnh: Tồn đổi',
+        actorUserId: 'user-khsx',
+      });
       expect(prisma.productionInvoice.delete).toHaveBeenCalledWith({ where: { id: 7n } });
       expect(notificationsService.resolve).toHaveBeenCalledWith(
         expect.objectContaining({ entityId: '7', types: ['PI_SENT_TO_QLSX'] }),
@@ -4416,6 +4493,17 @@ describe('ProductionInvoicesService', () => {
         expect(prisma.productionInvoice.create).not.toHaveBeenCalled();
       });
 
+      it('bảng nhập từ tool chưa có xưởng -> 400 bảo thống kê Phôi nhập lại, không nhắc nút tính lại', async () => {
+        cuttingProposalsService.assertReadyForInvoice.mockResolvedValueOnce({
+          id: 1000n,
+          solverOptions: {},
+        });
+        prisma.cuttingProposal.findUnique.mockResolvedValue({ source: 'IMPORT' });
+        await expect(service.claimSolo('20', { cuttingProposalId: '1000' })).rejects.toThrow(
+          /^Bảng cắt này chưa có xưởng - thống kê Phôi nhập lại bảng cắt/,
+        );
+      });
+
       it('claimSolo: dòng mang sẵn xưởng của phương án', async () => {
         prisma.productionInvoiceItem.updateMany.mockResolvedValueOnce({ count: 1 });
         cuttingProposalsService.assertReadyForInvoice.mockResolvedValueOnce({
@@ -4616,6 +4704,18 @@ describe('ProductionInvoicesService', () => {
       );
       expect(rows).toHaveLength(1);
       expect(rows[0].workshopName).toBe('Mỹ Yến');
+    });
+
+    it('listCuttingRecheckPending: mỗi lệnh kèm nguồn bảng cắt của xưởng mới, đọc cấu hình 1 lần', async () => {
+      onlyPhuAnImports();
+      prisma.productionInvoice.findMany.mockResolvedValue(
+        [PHU_AN.id, PHUOC_AN.id, null].map((workshopId, i) =>
+          pi({ id: BigInt(i + 1), items: [piItem({ workshopId })] }),
+        ),
+      );
+      const rows = await service.listCuttingRecheckPending();
+      expect(rows.map((r) => r.cutSource)).toEqual(['IMPORT', 'SOLVER', 'SOLVER']);
+      expect(prisma.systemConfig.findUnique).toHaveBeenCalledTimes(1);
     });
   });
 
@@ -4950,6 +5050,38 @@ describe('ProductionInvoicesService', () => {
       );
     });
 
+    const rejects: [string, string, boolean, () => Promise<unknown>][] = [
+      ['rejectItem', 'WAITING_BOSS', false, () => service.rejectItem('7', '20', 'x', 'u')],
+      ['rejectBatch', 'WAITING_BOSS', true, () => service.rejectBatch('7', 'x', 'u')],
+      [
+        'rejectItemByQlsx',
+        'WAITING_QLSX',
+        false,
+        () => service.rejectItemByQlsx('7', '20', 'x', 'u'),
+      ],
+      ['rejectBatchByQlsx', 'WAITING_QLSX', false, () => service.rejectBatchByQlsx('7', 'x', 'u')],
+    ];
+    it.each(rejects)(
+      '%s(): lệnh Phú An báo thống kê Phôi nhập lại, lệnh Phước An (ERP tự tính) thì không',
+      async (_name, prodApprovalStatus, isMerged, reject) => {
+        onlyPhuAnImports();
+        const importedFlagOf = async (workshopId: bigint) => {
+          const row = piItem({ prodApprovalStatus, workshopId });
+          prisma.productionInvoice.findUnique.mockResolvedValue(pi({ isMerged, items: [row] }));
+          prisma.productionInvoiceItem.findUnique.mockResolvedValue(row);
+          notificationsService.emit.mockClear();
+          await reject();
+          const sent = (
+            notificationsService.emit.mock.calls as [string, { params: { imported?: boolean } }][]
+          ).find(([type]) => type.startsWith('PI_REJECTED_'));
+          expect(sent).toBeDefined();
+          return sent![1].params.imported;
+        };
+        expect(await importedFlagOf(PHU_AN.id)).toBe(true);
+        expect(await importedFlagOf(PHUOC_AN.id)).toBeUndefined();
+      },
+    );
+
     it('rejectBatch() luôn resolve PI_SENT_TO_BOSS và emit count đúng tổng SKU', async () => {
       prisma.productionInvoice.findUnique.mockResolvedValue(
         pi({
@@ -5081,8 +5213,10 @@ describe('ProductionInvoicesService', () => {
         totalBars: null,
         wastePercentage: null,
         hasOverThreshold: false,
+        extraSegments: 0,
         // Phương án cũ không ghi máy -> MC Laser (mọi phương án trước tính năng máy cắt).
         machine: 'laser',
+        source: 'SOLVER',
       });
     });
 
@@ -5113,7 +5247,9 @@ describe('ProductionInvoicesService', () => {
         wastePercentage: 0.8,
         // QLSX/Sếp phải thấy cảnh báo vượt ngưỡng ngay trên PI.
         hasOverThreshold: true,
+        extraSegments: 0,
         machine: 'laser',
+        source: 'SOLVER',
       });
     });
 
@@ -6315,6 +6451,179 @@ describe('ProductionInvoicesService', () => {
         service.updateTransferCheckDefectPhoto('999', { imageUrl: null }, 'user-admin', ['ADMIN']),
       ).rejects.toThrow(NotFoundException);
       expect(prisma.transferCheckDefect.update).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('29/12: Phú An nhập bảng cắt từ tool, Phước An ERP tự tính', () => {
+    const cutReimport = { mark: jest.fn() };
+
+    beforeEach(() => {
+      cutReimport.mark.mockReset().mockResolvedValue(undefined);
+      Object.assign(service, { cutReimport });
+      onlyPhuAnImports();
+    });
+
+    const reloadBom = async (items: { id: bigint; workshopId: bigint | null }[]) => {
+      const purchases = jest
+        .spyOn(service, 'computeNonSteelPurchaseProposals')
+        .mockResolvedValue(undefined);
+      prisma.productionInvoice.findUniqueOrThrow.mockResolvedValue({ isMerged: true, items });
+      service.onModuleInit();
+      const [hook] = productionOrdersService.registerBomResyncedFollowUp.mock.calls[0] as [
+        (info: Record<string, unknown>) => Promise<void>,
+      ];
+      await hook({ productionOrderId: 9n, productionInvoiceId: 500n, recalcCutting: true });
+      return purchases;
+    };
+
+    it.each([
+      ['đánh dấu được', false],
+      ['đánh dấu lỗi', true],
+    ])(
+      'nạp lại định mức lệnh Phú An (%s): không gọi bộ giải, mua ngoài sắt chạy ngay',
+      async (_l, fail) => {
+        if (fail) cutReimport.mark.mockRejectedValue(new Error('x'));
+        const purchases = await reloadBom([{ id: 20n, workshopId: PHU_AN.id }]);
+        expect(cuttingProposalsService.requestForInvoice).not.toHaveBeenCalled();
+        expect(cuttingProposalsService.requestForOrder).not.toHaveBeenCalled();
+        expect(cutReimport.mark).toHaveBeenCalledWith(500n, 'Định mức vừa đổi');
+        expect(purchases).toHaveBeenCalledTimes(1);
+      },
+    );
+
+    it('nạp lại định mức lệnh Phước An: ERP tính lại, không đánh dấu', async () => {
+      await reloadBom([{ id: 20n, workshopId: PHUOC_AN.id }]);
+      expect(cuttingProposalsService.requestForInvoice).toHaveBeenCalledTimes(1);
+      expect(cutReimport.mark).not.toHaveBeenCalled();
+    });
+
+    it('xưởng của lệnh là xưởng của SKU đầu tiên đã gắn xưởng, không theo thứ tự đọc ra', async () => {
+      await reloadBom([
+        { id: 22n, workshopId: PHU_AN.id },
+        { id: 21n, workshopId: PHUOC_AN.id },
+        { id: 20n, workshopId: null },
+      ]);
+      expect(cuttingProposalsService.requestForInvoice).toHaveBeenCalledTimes(1);
+      expect(cutReimport.mark).not.toHaveBeenCalled();
+    });
+
+    const waitingBoss = (workshopId: bigint, over: Record<string, unknown> = {}) => {
+      const row = piItem({ prodApprovalStatus: 'WAITING_BOSS', workshopId });
+      prisma.productionInvoice.findUnique.mockResolvedValue(pi({ items: [row], ...over }));
+      prisma.productionInvoiceItem.findUnique.mockResolvedValue(row);
+      prisma.productionInvoiceItem.count.mockResolvedValue(1);
+    };
+
+    it('duyệt SKU Phú An không có phương án: đánh dấu, mua ngoài sắt ra ngay', async () => {
+      waitingBoss(PHU_AN.id);
+      await service.approveItem('7', '20', 'user-boss');
+      expect(cuttingProposalsService.requestForOrder).not.toHaveBeenCalled();
+      expect(cutReimport.mark).toHaveBeenCalledWith(7n, 'Lệnh đã duyệt nhưng chưa có bảng cắt');
+      expect(pieceMaterialYieldPurchaseService.computeAndUpsertProposals).toHaveBeenCalledWith('7');
+      expect(workshopMove.notifyOutsourceMovesNeeded).toHaveBeenCalledWith(7n);
+    });
+
+    it('duyệt lệnh Phước An không có phương án (SKU lẻ, cả cụm): ERP tự tính, không đánh dấu', async () => {
+      waitingBoss(PHUOC_AN.id);
+      await service.approveItem('7', '20', 'user-boss');
+      expect(cuttingProposalsService.requestForOrder).toHaveBeenCalledTimes(1);
+
+      waitingBoss(PHUOC_AN.id, { isMerged: true });
+      await service.approveBatch('7', 'user-boss');
+      expect(cuttingProposalsService.requestForInvoice).toHaveBeenCalledTimes(1);
+      expect(cutReimport.mark).not.toHaveBeenCalled();
+    });
+
+    it('duyệt cả cụm Phú An không có phương án: đánh dấu, mua ngoài sắt ra ngay kể cả đánh dấu lỗi', async () => {
+      cutReimport.mark.mockRejectedValue(new Error('x'));
+      waitingBoss(PHU_AN.id, { id: 50n, code: 'PI-50', isMerged: true });
+      await service.approveBatch('50', 'user-boss');
+      expect(cuttingProposalsService.requestForInvoice).not.toHaveBeenCalled();
+      expect(cutReimport.mark).toHaveBeenCalledWith(50n, 'Lệnh đã duyệt nhưng chưa có bảng cắt');
+      expect(pieceMaterialYieldPurchaseService.computeAndUpsertProposals).toHaveBeenCalledWith(
+        '50',
+      );
+    });
+  });
+
+  describe('26/12: dấu cần nhập lại bảng cắt + bảng nhập còn nháp', () => {
+    const at = (day: number) => new Date(Date.UTC(2026, 11, day));
+    const plan = (id: bigint, status: string, source: string, day: number) => ({
+      id,
+      status,
+      source,
+      requestedAt: at(day),
+      productionInvoiceId: 7n,
+      productionOrderId: null,
+      totalBarsAll: Number(id),
+      wastePercentage: null,
+      hasOverThreshold: false,
+      requestParams: { machine: 'laser_tu_dong' },
+    });
+    const approved = plan(1n, 'APPROVED', 'SOLVER', 1);
+    const draft = plan(2n, 'DRAFT', 'IMPORT', 5);
+
+    it('bảng nhập lại chưa duyệt được không thay chỗ bảng đang dùng', async () => {
+      prisma.productionInvoice.findUnique.mockResolvedValue(
+        pi({ cuttingProposals: [approved], items: [piItem()] }),
+      );
+      prisma.cuttingProposal.findMany.mockResolvedValue([draft, approved]);
+      const dto = await service.findOne('7');
+      expect(dto.cuttingPlan).toMatchObject({
+        proposalId: '1',
+        source: 'SOLVER',
+        machine: 'laser_tu_dong',
+      });
+      expect(dto.items[0].cuttingProposalStatus).toBe('APPROVED');
+      expect(dto.cutReimport).toBeNull();
+    });
+
+    it('bảng nhập nháp của lệnh chưa có bảng được duyệt: hiện như thường', async () => {
+      prisma.productionInvoice.findUnique.mockResolvedValue(
+        pi({ cuttingProposals: [], items: [piItem()] }),
+      );
+      prisma.cuttingProposal.findMany.mockResolvedValue([
+        { ...draft, importInfo: { extraSegments: 1710 } },
+      ]);
+      const dto = await service.findOne('7');
+      expect(dto.cuttingPlan).toMatchObject({
+        proposalId: '2',
+        source: 'IMPORT',
+        extraSegments: 1710,
+      });
+    });
+
+    const marked = (over: Record<string, unknown> = {}) =>
+      pi({ cutReimportReason: 'Định mức vừa đổi', cutReimportAt: at(3), items: [], ...over });
+
+    it('danh sách: lệnh có dấu trả lý do, giờ, nguồn bảng cắt của đúng xưởng; đọc cấu hình 1 lần', async () => {
+      onlyPhuAnImports();
+      prisma.productionInvoice.findMany.mockResolvedValue([
+        marked({ id: 1n, items: [piItem({ workshopId: PHU_AN.id })] }),
+        marked({ id: 2n, items: [piItem({ workshopId: PHUOC_AN.id })] }),
+        pi({ id: 3n, items: [piItem({ workshopId: PHU_AN.id })] }),
+      ]);
+      prisma.productionInvoice.count.mockResolvedValue(3);
+      const { data } = await service.findAll(
+        { page: 1, limit: 20, sortOrder: 'desc' } as never,
+        'u',
+      );
+      const mark = { reason: 'Định mức vừa đổi', at: at(3).toISOString() };
+      expect(data.map((d) => d.cutReimport)).toEqual([
+        { ...mark, source: 'IMPORT' },
+        { ...mark, source: 'SOLVER' },
+        null,
+      ]);
+      expect(prisma.systemConfig.findUnique).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+      ['đã xuất sắt', { _count: { steelIssues: 1 } }],
+      ['đã huỷ', { status: 'CANCELLED' }],
+      ['đã xong', { status: 'DONE' }],
+    ])('lệnh %s giữ bảng cũ: không hiện dấu', async (_name, over) => {
+      prisma.productionInvoice.findUnique.mockResolvedValue(marked(over));
+      expect((await service.findOne('7')).cutReimport).toBeNull();
     });
   });
 });

@@ -88,6 +88,7 @@ describe('SteelIssuesService', () => {
     bomPiece: { findMany: jest.Mock };
     material: { findMany: jest.Mock; findUniqueOrThrow: jest.Mock; findUnique: jest.Mock };
     cuttingProposalLine: { findFirst: jest.Mock; findMany: jest.Mock };
+    cuttingProposal: { count: jest.Mock };
     cutBundle: {
       create: jest.Mock;
       aggregate: jest.Mock;
@@ -266,6 +267,8 @@ describe('SteelIssuesService', () => {
         }),
         findMany: jest.fn().mockResolvedValue([]),
       },
+      // Phương án lúc kiểm vẫn còn được duyệt lúc ghi phiếu.
+      cuttingProposal: { count: jest.fn().mockResolvedValue(1) },
       cutBundle: {
         updateMany: jest.fn().mockResolvedValue({ count: 1 }),
         findUniqueOrThrow: jest.fn(() => prisma.cutBundle.findUnique() as unknown),
@@ -890,6 +893,44 @@ describe('SteelIssuesService', () => {
       ).rejects.toThrow(ConflictException);
       expect(assertWorkshopUnchanged).toHaveBeenCalledWith(locked, 5n);
       expect(prisma.steelIssue.create).not.toHaveBeenCalled();
+    });
+
+    // 29/12/2026: thống kê nhập lại bảng cắt đúng lúc thủ kho bấm xuất thì phiếu ra cây theo bảng cũ, còn lệnh đã theo bảng mới.
+    it.each([
+      ['phương án đã bị thay', 0],
+      ['một trong hai phương án đã bị thay', 1],
+    ])('%s sau lúc kiểm -> 409, không ghi', async (_name, stillApproved) => {
+      (lockPisForIssue as jest.Mock).mockResolvedValueOnce(
+        new Map([['1', { workshopId: 5n, cuttingRecheckRequired: false }]]),
+      );
+      prisma.cuttingProposal.count.mockResolvedValueOnce(stillApproved);
+
+      await expect(
+        service.createInTx(
+          prisma as unknown as PrismaTx,
+          { ...prepared, planIds: stillApproved ? [70n, 71n] : [70n] },
+          'user-1',
+        ),
+      ).rejects.toThrow('Phương án cắt của lệnh vừa đổi');
+      const [lockedAt] = (lockPisForIssue as jest.Mock).mock.invocationCallOrder.slice(-1);
+      expect(lockedAt).toBeLessThan(prisma.cuttingProposal.count.mock.invocationCallOrder[0]);
+      expect(prisma.steelIssue.create).not.toHaveBeenCalled();
+    });
+
+    it('lúc kiểm ghi lại các phương án đã dựa vào, xuất thẳng cũng xét lại chúng', async () => {
+      prisma.cuttingProposalLine.findMany.mockResolvedValue([
+        { cuttingProposalId: 70n, bestStockLengthMm: 6000 },
+        { cuttingProposalId: 71n, bestStockLengthMm: 6000 },
+        { cuttingProposalId: 70n, bestStockLengthMm: 6000 },
+      ]);
+      const dto = { materialId: '30', barLengthMm: 6000, barCount: 20 };
+      expect((await service.prepareIssue('1', dto)).planIds).toEqual([70n, 71n]);
+      await expect(service.create('1', dto, 'user-1', null)).rejects.toThrow(
+        'Phương án cắt của lệnh vừa đổi',
+      );
+      expect(prisma.cuttingProposal.count).toHaveBeenCalledWith({
+        where: { id: { in: [70n, 71n] }, status: 'APPROVED' },
+      });
     });
 
     // CS2 review IT 21/11: kiểm số cây theo chiều dài ở prepareIssue nằm ngoài transaction - 2 người xuất cùng lúc / 1 phiếu 2 dòng

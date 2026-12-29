@@ -14,6 +14,7 @@ import { MaterialYieldRecipePurchaseService } from '../material-yield-recipe-pur
 import {
   AuditAction,
   BookingStatus,
+  CutPlanSource,
   CuttingProposalStatus,
   Prisma,
   PrismaClient,
@@ -28,11 +29,14 @@ import {
 } from '../../../generated/prisma/client';
 import { AppClsStore } from '../../../common/interfaces/cls-store.interface';
 import { lockBusinessKey } from '../../../common/utils/advisory-lock.util';
+import { lockPiForPlan } from '../../../common/utils/pi-workshop-lock.util';
 import { loadLenhDisplayCodes } from '../../../common/utils/lenh-code.util';
 import { parseBigIntId } from '../../../common/utils/parse-bigint-id.util';
 import { PRISMA_SERVICE, PrismaServiceType, PrismaTx } from '../../../prisma/prisma.service';
 import { writeAuditLog } from '../../../prisma/extensions/audit-log.extension';
 import { RealtimeService } from '../../../realtime/realtime.service';
+import { loadCutPlanSource } from '../../cutting-proposals/cut-import/cut-plan-source.util';
+import { CutReimportService } from '../../cutting-proposals/cut-import/cut-reimport.service';
 import { CuttingProposalsService } from '../../cutting-proposals/cutting-proposals.service';
 import { SHARED_POOL_PURCHASE_FAILED_KEY } from '../../notifications/notification-types';
 import { NotificationsService } from '../../notifications/notifications.service';
@@ -263,6 +267,7 @@ export class OrderCancellationService {
     @Optional() private readonly wovenStock?: WovenStockService,
     /** Lỗi C: mua gộp tồn chung chốt / pat - chạy lại cho xưởng sau khi cả lệnh huỷ (Optional để spec cũ không phải truyền). */
     @Optional() private readonly sharedPoolPurchase?: MaterialYieldRecipePurchaseService,
+    private readonly cutReimport?: CutReimportService,
   ) {}
 
   // ─── Đọc ────────────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -1294,7 +1299,11 @@ export class OrderCancellationService {
       select: { productionInvoiceItem: { select: { productionInvoiceId: true } } },
     });
     const lockPiId = head.productionInvoiceItem.productionInvoiceId;
-    if (lockPiId != null) await lockBusinessKey(tx, orderCancelPiLockKey(lockPiId));
+    if (lockPiId != null) {
+      await lockBusinessKey(tx, orderCancelPiLockKey(lockPiId));
+      // 26/12/2026: xếp hàng với lượt lưu / duyệt bảng cắt của lệnh - chen giữa lúc bảng đọc SKU và lúc ghi thì bảng còn tính SKU vừa huỷ.
+      await lockPiForPlan(tx, lockPiId);
+    }
     // Khoá dòng lệnh: chặn 2 lượt duyệt / Kết thúc / Bắt đầu chen giữa lúc đang huỷ.
     await tx.$queryRaw`SELECT "id" FROM "production_orders" WHERE "id" = ${orderId} FOR UPDATE`;
     const order = await tx.productionOrder.findUniqueOrThrow({
@@ -1587,6 +1596,14 @@ export class OrderCancellationService {
       }
       return false;
     }
+    if (await this.usesImportedCut(piId)) {
+      outcome.replanNote = {
+        MARKED: 'Giữ bảng cắt cũ; thống kê Phôi cần nhập lại bảng cắt ở mục "Nhập bảng cắt"',
+        NOT_NEEDED: 'Thống kê Phôi đã nhập bảng cắt mới cho các SKU còn lại',
+        FAILED: 'Giữ bảng cắt cũ; chưa đánh dấu được lệnh cần nhập lại bảng cắt - báo Admin',
+      }[await this.markCutReimportAfterCancel(piId)];
+      return false;
+    }
     try {
       const context = `huỷ lệnh ${outcome.orderId}`;
       let proposalId: bigint | null = null;
@@ -1637,7 +1654,7 @@ export class OrderCancellationService {
     proposalId: bigint,
     actorId: string,
   ): Promise<void> {
-    let res: { approved: boolean; reason?: string };
+    let res: Awaited<ReturnType<CuttingProposalsService['approveCancellationReplan']>>;
     try {
       // 26/12/2026: thủ kho xuất sắt trong lúc máy đang tính -> giữ phương án cũ, cùng luật với lúc bắt đầu huỷ (đã xuất thì giữ).
       const issued = await this.prisma.steelIssue.count({ where: { productionInvoiceId: piId } });
@@ -1652,9 +1669,59 @@ export class OrderCancellationService {
     } catch (error) {
       res = { approved: false, reason: (error as Error).message };
     }
-    if (!res.approved) {
+    if (!res.approved && !res.superseded) {
       this.logger.warn(`Không thay phương án cắt sau huỷ SKU (PI ${piId}): ${res.reason}`);
       await this.emitReplanKept(piId, res.reason ?? 'không rõ');
+      // Xưởng chuyển sang nhập bảng cắt trong lúc đang tính: không còn nút "Tính lại", phải có đường nhập lại.
+      if (await this.usesImportedCut(piId)) {
+        await this.markCutReimportAfterCancel(piId);
+      }
+    }
+  }
+
+  /** Xưởng của lệnh nhập bảng cắt từ tool, và mã hàng còn lại có đoạn sắt để nhập (không có thì ERP thay bằng phương án 0 cây). */
+  private async usesImportedCut(piId: bigint): Promise<boolean> {
+    const item = await this.prisma.productionInvoiceItem.findFirst({
+      where: { productionInvoiceId: piId, workshopId: { not: null } },
+      orderBy: { id: 'asc' },
+      select: { workshopId: true },
+    });
+    const source = await loadCutPlanSource(this.prisma, item?.workshopId ?? null);
+    return (
+      source === CutPlanSource.IMPORT && (await this.cuttingProposals.invoiceNeedsCutSteel(piId))
+    );
+  }
+
+  /**
+   * Đánh dấu cần nhập lại, nêu mọi mã hàng huỷ từ sau bảng cắt đang dùng. NOT_NEEDED = bảng đang dùng nhập sau lúc huỷ (thống kê Phôi
+   * nhập xong trước khi bước này chạy tới). FAILED = đánh dấu lỗi (đã ghi log).
+   */
+  private async markCutReimportAfterCancel(
+    piId: bigint,
+  ): Promise<'MARKED' | 'NOT_NEEDED' | 'FAILED'> {
+    try {
+      const plan = await this.prisma.cuttingProposal.findFirst({
+        where: { productionInvoiceId: piId, status: CuttingProposalStatus.APPROVED },
+        orderBy: { requestedAt: 'desc' },
+        select: { requestedAt: true },
+      });
+      const cancelled = await this.prisma.productionInvoiceItem.findMany({
+        where: {
+          productionInvoiceId: piId,
+          cancelledAt: plan ? { gt: plan.requestedAt } : { not: null },
+        },
+        orderBy: { cancelledAt: 'asc' },
+        select: { mfgProduct: { select: { factoryCode: true } } },
+      });
+      if (cancelled.length === 0) return 'NOT_NEEDED';
+      const codes = [...new Set(cancelled.map((i) => i.mfgProduct.factoryCode))];
+      await this.cutReimport!.mark(piId, `Vừa huỷ mã hàng ${codes.join(', ')}`);
+      return 'MARKED';
+    } catch (error) {
+      this.logger.error(
+        `Không đánh dấu được lệnh ${piId} cần nhập lại bảng cắt sau huỷ SKU: ${(error as Error).message}`,
+      );
+      return 'FAILED';
     }
   }
 
@@ -1745,6 +1812,9 @@ export class OrderCancellationService {
         'PRESOLVED_CUTTING_APPROVE_FAILED',
       ],
     });
+    // Lệnh huỷ hẳn: bỏ dấu "cần nhập lại bảng cắt" và đóng tin của nó.
+    await this.prisma.$transaction((tx) => this.cutReimport!.clear(tx, piId));
+    await this.cutReimport!.closeNotice(piId);
   }
 
   /**

@@ -43,6 +43,7 @@ describe('ProductionOrdersService', () => {
     };
     cuttingProposal: { findFirst: jest.Mock; findMany: jest.Mock; updateMany: jest.Mock };
     auditLog: { create: jest.Mock };
+    $executeRaw: jest.Mock;
     $transaction: jest.Mock;
   };
   let cls: { isActive: jest.Mock; get: jest.Mock; getId: jest.Mock };
@@ -105,6 +106,7 @@ describe('ProductionOrdersService', () => {
         updateMany: jest.fn(),
       },
       auditLog: { create: jest.fn() },
+      $executeRaw: jest.fn().mockResolvedValue(1),
       $transaction: jest.fn((cb: (t: unknown) => unknown) => cb(tx)),
     };
     cls = { isActive: jest.fn().mockReturnValue(false), get: jest.fn(), getId: jest.fn() };
@@ -897,6 +899,17 @@ describe('ProductionOrdersService', () => {
       prisma.productionOrder.updateMany.mockResolvedValue({ count: 0 });
       await expect(service.resyncBom('9', dto)).rejects.toThrow('vừa đổi');
       expect(prisma.auditLog.create).not.toHaveBeenCalled();
+    });
+
+    it('26/12: khoá dòng lệnh TRƯỚC khi đổi định mức (xếp hàng với lượt lưu / duyệt bảng cắt nhập)', async () => {
+      mockAllConditionsPass();
+      await service.resyncBom('9', dto);
+      const calls = prisma.$executeRaw.mock.calls as [TemplateStringsArray][];
+      const lock = calls.findIndex(([sql]) => sql.join('').includes('"production_invoices"'));
+      expect(lock).toBeGreaterThanOrEqual(0);
+      expect(prisma.$executeRaw.mock.invocationCallOrder[lock]).toBeLessThan(
+        prisma.productionOrder.updateMany.mock.invocationCallOrder[0],
+      );
     });
 
     it('rà soát 18/12 V1: đang có lượt tính phương án cắt -> 409 chờ tính xong, không ghi', async () => {

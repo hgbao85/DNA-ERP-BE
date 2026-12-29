@@ -675,7 +675,7 @@ export class CutAllocationService {
   /**
    * Lệnh đã "Bắt đầu" (có lệnh SX ACTIVE thuộc xưởng): chưa Bắt đầu hoặc đang tạm dừng thì không
    * kéo. Lệnh đang chờ KHSX "Đã kiểm" lại phương án cắt (vừa đổi xưởng) cũng không kéo vì kho chưa
-   * được chuyển / xuất sắt.
+   * được chuyển / xuất sắt. Lệnh chưa xuất cây nào mà đang chờ nhập lại bảng cắt cũng vậy: số cây sắp đổi.
    */
   private async loadStartedPis(
     tx: PrismaTx,
@@ -688,7 +688,10 @@ export class CutAllocationService {
         productionInvoiceItem: {
           workshopId,
           productionInvoiceId: { in: snap.orders.map((o) => o.id) },
-          productionInvoice: { cuttingRecheckRequired: false },
+          productionInvoice: {
+            cuttingRecheckRequired: false,
+            OR: [{ cutReimportAt: null }, { steelIssues: { some: {} } }],
+          },
         },
       },
       select: { productionInvoiceItem: { select: { productionInvoiceId: true } } },

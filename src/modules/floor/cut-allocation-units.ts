@@ -5,9 +5,8 @@ import {
   type SegmentStep,
 } from '../cutting-proposals/proposal-segment-info.util';
 import {
-  asLaserGroups,
   classifyPatternMachines,
-  isSplitLaserPattern,
+  resolvePatternGroups,
 } from '../cutting-proposals/pattern-machine-class.util';
 import {
   remainingLoadByMachine,
@@ -149,6 +148,7 @@ function unitsOfPattern(
 }
 
 function unitsOfLine(
+  source: ProposalRow['source'],
   line: ProposalLine,
   proposalInfo: SegmentProcessInfo | undefined,
   ctx: Parameters<typeof unitsOfPattern>[3],
@@ -169,14 +169,10 @@ function unitsOfLine(
   });
   return line.patterns.flatMap((pat) => {
     const groups = classified.get(pat.id.toString()) ?? [];
-    // Chế độ 2 máy (01/12/2026, solver-ts/machine-split.ts): dòng MC Tự động có kiểu cắt KHÔNG mang bó = kiểu bộ giải đã
-    // chuyển sang MC Laser (quá 5 cỡ đoạn / vượt trần cắt tay) -> cả kiểu là lớp LASER. Dòng MC Tự động thường thì
-    // mọi kiểu đều có bó nên không bị ảnh hưởng.
-    const toLaser = isSplitLaserPattern(line, pat.bundles);
     return unitsOfPattern(
       pat,
       line,
-      aggregateByClass(toLaser ? asLaserGroups(groups) : groups),
+      aggregateByClass(resolvePatternGroups(source, line, pat.bundles, groups)),
       ctx,
     );
   });
@@ -199,7 +195,7 @@ export function buildUnits(
       for (const line of proposal.lines) {
         if (line.patterns.length === 0) continue;
         if (!eligible(`${order.id}:${line.materialId}`)) continue;
-        units.push(...unitsOfLine(line, proposalInfo, ctx));
+        units.push(...unitsOfLine(proposal.source, line, proposalInfo, ctx));
       }
     }
     if (units.length > 0) orders.push({ orderId: order.id.toString(), units });

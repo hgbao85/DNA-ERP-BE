@@ -14,6 +14,7 @@ import {
   BomOptionKind,
   BomRevisionStatus,
   BookingStatus,
+  CutPlanSource,
   CuttingProposalStatus,
   Prisma,
   PrismaClient,
@@ -37,6 +38,7 @@ import {
   SalesOrderItemCancelHistoryDto,
   SalesOrderItemResponseDto,
 } from './dto/sales-order-item-response.dto';
+import { CUT_SCREEN_NAME } from '../cutting-proposals/cut-import/cut-plan-source.util';
 import { cancelLenhCode } from '../production-invoices/order-cancellation/order-cancellation.util';
 import { UpdateSalesOrderDto } from './dto/update-sales-order.dto';
 import { UpdateSalesOrderItemDto } from './dto/update-sales-order-item.dto';
@@ -104,6 +106,12 @@ const PI_ITEM_FOR_STAGE_SELECT = {
 type PiItemForStage = Prisma.ProductionInvoiceItemGetPayload<{
   select: typeof PI_ITEM_FOR_STAGE_SELECT;
 }>;
+
+/** Số dòng của đơn đang nằm trong lượt ERP tính cắt (`solver`) / bảng cắt đã nhập (`imported`) mà chưa tạo lệnh. */
+interface SolveLock {
+  solver: number;
+  imported: number;
+}
 
 /** Thứ tự tiến trình - dùng để lấy mốc CHẬM NHẤT khi 1 dòng đơn khớp nhiều PI item. */
 const STAGE_ORDER: SalesOrderItemStatus[] = [
@@ -300,7 +308,7 @@ export class SalesOrdersService {
             o.orderCode,
             o.items,
             mergedIds.has(o.id) ? 1 : 0,
-            solveLocked.get(o.id) ?? 0,
+            solveLocked.get(o.id),
           ),
           stages,
           piCodes,
@@ -323,7 +331,7 @@ export class SalesOrdersService {
         order.orderCode,
         order.items,
         mergedCount,
-        solveLocked.get(order.id) ?? 0,
+        solveLocked.get(order.id),
       ),
       await this.resolveStages(piItems),
       this.resolvePiCodes(piItems),
@@ -364,7 +372,7 @@ export class SalesOrdersService {
         updated.orderCode,
         updated.items,
         mergedCount,
-        solveLocked.get(bigId) ?? 0,
+        solveLocked.get(bigId),
       ),
       await this.resolveStages(piItems),
       this.resolvePiCodes(piItems),
@@ -396,7 +404,7 @@ export class SalesOrdersService {
       order.orderCode,
       order.items,
       mergedCount,
-      solveLocked.get(bigId) ?? 0,
+      solveLocked.get(bigId),
     );
     if (reason) {
       throw new ConflictException(reason);
@@ -429,8 +437,8 @@ export class SalesOrdersService {
         ).map((r) => r.id);
         for (const piItemId of piItemIds)
           await lockBusinessKey(tx, `cutting-batch-solve:${piItemId}`);
-        const openSolves = (await this.loadSolveLockedCounts([bigId], tx)).get(bigId) ?? 0;
-        if (openSolves > 0) {
+        const openSolves = (await this.loadSolveLockedCounts([bigId], tx)).get(bigId);
+        if (openSolves) {
           throw new ConflictException(
             this.buildDeleteBlockReason(order.orderCode, order.items, 0, openSolves),
           );
@@ -511,7 +519,7 @@ export class SalesOrdersService {
     orderCode: string,
     items: { shippedQty: number; totalQty: number; skuName: string | null; mfgProductId: bigint }[],
     mergedCount: number,
-    solveLockedCount = 0,
+    solveLock?: SolveLock,
   ): string | null {
     if (mergedCount > 0) {
       return (
@@ -526,10 +534,16 @@ export class SalesOrdersService {
         `dòng "${shippedItem.skuName ?? shippedItem.mfgProductId}" - không thể xoá đơn đã giao hàng một phần.`
       );
     }
-    if (solveLockedCount > 0) {
+    if (solveLock?.imported) {
       return (
-        `Đơn hàng ${orderCode} có ${solveLockedCount} dòng đang nằm trong lượt tính phương án cắt chưa dùng - ` +
-        `vào màn Tối ưu cắt sắt xoá lượt tính đó trước rồi mới xoá được đơn.`
+        `Đơn hàng ${orderCode} có ${solveLock.imported} dòng đang nằm trong bảng cắt đã nhập, chưa tạo lệnh - ` +
+        `nhờ thống kê Phôi xoá bảng cắt đó ở "Nhập bảng cắt" > "Đã nhập" trước rồi mới xoá được đơn.`
+      );
+    }
+    if (solveLock?.solver) {
+      return (
+        `Đơn hàng ${orderCode} có ${solveLock.solver} dòng đang nằm trong lượt tính phương án cắt chưa dùng - ` +
+        `vào màn ${CUT_SCREEN_NAME} xoá lượt tính đó trước rồi mới xoá được đơn.`
       );
     }
     return null;
@@ -538,12 +552,13 @@ export class SalesOrdersService {
   /**
    * 20/11/2026 (T2-2): số dòng PI CHƯA gộp của mỗi đơn đang nằm trong lượt tính phương án cắt còn mở
    * (CALCULATING / DRAFT / FAILED, chưa gắn lệnh sản xuất / PI). 1 truy vấn cho cả trang.
+   * 28/12/2026: kể cả bảng cắt nhập từ tool - lý do chặn ghi đúng nơi bỏ được nó.
    */
   private async loadSolveLockedCounts(
     orderIds: bigint[],
     db: Pick<PrismaTx, 'cuttingProposalItem'> = this.prisma,
-  ): Promise<Map<bigint, number>> {
-    const result = new Map<bigint, number>();
+  ): Promise<Map<bigint, SolveLock>> {
+    const result = new Map<bigint, SolveLock>();
     if (orderIds.length === 0) return result;
     const rows = await db.cuttingProposalItem.findMany({
       where: {
@@ -563,6 +578,7 @@ export class SalesOrdersService {
       select: {
         productionInvoiceItemId: true,
         productionInvoiceItem: { select: { salesOrderId: true } },
+        cuttingProposal: { select: { source: true } },
       },
     });
     const seen = new Set<bigint>();
@@ -570,7 +586,10 @@ export class SalesOrdersService {
       const orderId = r.productionInvoiceItem.salesOrderId;
       if (orderId == null || seen.has(r.productionInvoiceItemId)) continue;
       seen.add(r.productionInvoiceItemId);
-      result.set(orderId, (result.get(orderId) ?? 0) + 1);
+      const lock = result.get(orderId) ?? { solver: 0, imported: 0 };
+      if (r.cuttingProposal.source === CutPlanSource.IMPORT) lock.imported += 1;
+      else lock.solver += 1;
+      result.set(orderId, lock);
     }
     return result;
   }

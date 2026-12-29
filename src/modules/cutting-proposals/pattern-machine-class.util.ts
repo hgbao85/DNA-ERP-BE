@@ -15,6 +15,8 @@
  * Số lỗ ô van không còn ảnh hưởng gì (đã gỡ khỏi định mức mảnh).
  */
 
+import type { CutPlanSource } from '../../generated/prisma/client';
+
 export type PatternMachineClass = 'TU_DONG' | 'LASER';
 
 export interface PatternMachinePunchedSegment {
@@ -139,7 +141,7 @@ export function classifyPatternMachines(input: {
  * Dòng đã qua bước chia 2 máy: dòng MC Tự động, hoặc dòng có tóm tắt mang `laserBars` (dòng đi Laser hết vẫn có tóm tắt).
  * Dòng MC Tự động thường thì kiểu nào cũng có bó; dòng Laser thường không có tóm tắt -> không đổi gì.
  */
-export function isSplitLaserPattern(
+function isSplitLaserPattern(
   line: { machine: string | null; bundleSummary?: unknown },
   bundles: unknown,
 ): boolean {
@@ -149,6 +151,18 @@ export function isSplitLaserPattern(
   return s != null && typeof s === 'object' && (s as { laserBars?: unknown }).laserBars != null;
 }
 
-export function asLaserGroups<T extends { machineClass: PatternMachineClass }>(groups: T[]): T[] {
-  return groups.map((g) => ({ ...g, machineClass: 'LASER' as const }));
+/**
+ * Máy của các nhóm cây trong 1 kiểu cắt. Bảng nhập từ tool (IMPORT, 26/12/2026): cả kiểu chạy đúng máy trong file, kể cả kiểu máy tự
+ * động có đoạn dập; kiểu máy tự động luôn mang bó, kiểu laser không bao giờ.
+ */
+export function resolvePatternGroups<T extends { machineClass: PatternMachineClass }>(
+  source: CutPlanSource,
+  line: { machine: string | null; bundleSummary?: unknown },
+  bundles: unknown,
+  groups: T[],
+): T[] {
+  let forced: PatternMachineClass | null = null;
+  if (source === 'IMPORT') forced = bundles == null ? 'LASER' : 'TU_DONG';
+  else if (isSplitLaserPattern(line, bundles)) forced = 'LASER';
+  return forced ? groups.map((g) => ({ ...g, machineClass: forced })) : groups;
 }

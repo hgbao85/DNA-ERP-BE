@@ -83,6 +83,8 @@ describe('ProductionInvoicesService.findAll - tra bản định mức gộp cả
       return Promise.resolve(PINNED.map(piRow));
     });
     const models = {
+      // Bảng cắt nhập còn nháp: 1 truy vấn cho cả trang.
+      cuttingProposal: { findMany: jest.fn(() => Promise.resolve([])) },
       productionInvoice: {
         findMany,
         count: jest.fn(() => Promise.resolve(PINNED.length)),

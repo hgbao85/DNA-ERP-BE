@@ -30,6 +30,8 @@ export const FIELD_LABELS: Record<string, string> = {
   qtyPerPart: 'số lượng trên một chi tiết',
   barCount: 'số cây',
   receivedBarCount: 'số cây đã nhận',
+  countedBarCount: 'số cây đếm được',
+  expectedBarCount: 'số cây đang thấy trên màn',
   // Phân trang / lọc
   limit: 'số dòng mỗi trang',
   page: 'trang',
@@ -278,6 +280,7 @@ export const FIELD_LABELS: Record<string, string> = {
   solverLaserMinTailMm: 'đoạn đuôi tối thiểu máy laser (mm)',
   solverMaxSizesPerBarByWorkshop: 'số cỡ tối đa trên một cây theo xưởng',
   solverMachineByWorkshop: 'máy cắt theo xưởng',
+  cutPlanSourceByWorkshop: 'nơi lấy bảng cắt theo xưởng',
   solverBundleFactorsBySpec: 'hệ số bó theo quy cách',
   solverMergeWindowDays: 'số ngày gộp đợt cắt',
   solverMergeMaxSkus: 'số SKU gộp tối đa',

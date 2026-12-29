@@ -15,6 +15,7 @@ import { computeContainerLoad } from '../../common/utils/container-load.util';
 import { normalizePublicUrl } from '../../common/utils/public-url.util';
 import { type SystemConfig } from '../../generated/prisma/client';
 import { PRISMA_SERVICE, PrismaServiceType } from '../../prisma/prisma.service';
+import { parseCutPlanSourceByWorkshop } from '../cutting-proposals/cut-import/cut-plan-source.util';
 import { NotificationsService } from '../notifications/notifications.service';
 import {
   STEEL_SPEC_KEY_REGEX,
@@ -248,12 +249,33 @@ export class SystemConfigService {
       solverBundleFactors: config.solverBundleFactors as number[],
       solverMaxSizesPerBarByWorkshop: this.sizesByWorkshopOf(config.solverMaxSizesPerBarByWorkshop),
       solverMachineByWorkshop: parseMachineByWorkshop(config.solverMachineByWorkshop),
+      cutPlanSourceByWorkshop: parseCutPlanSourceByWorkshop(config.cutPlanSourceByWorkshop),
       solverBundleFactorsBySpec: parseBundleFactorsBySpec(config.solverBundleFactorsBySpec),
       solverMaxWastePercentage: config.solverMaxWastePercentage.toNumber(),
       purchaseOverReceiptTolerancePercent: config.purchaseOverReceiptTolerancePercent.toNumber(),
       containerVolumeM3: config.containerVolumeM3.toNumber(),
       capacityContPerDay: config.capacityContPerDay.toNumber(), // Phần A – Đợt 3
     });
+  }
+
+  /** Cấu hình khai theo xưởng: khoá phải là mã xưởng đang có (Workshop.code). Không gửi field hoặc gửi {} thì khỏi tra. */
+  private async assertWorkshopCodes(
+    byWorkshop: Record<string, unknown> | undefined,
+    what: string,
+  ): Promise<void> {
+    const codes = Object.keys(byWorkshop ?? {});
+    if (codes.length === 0) return;
+    const found = await this.prisma.workshop.findMany({
+      where: { code: { in: codes } },
+      select: { code: true },
+    });
+    const known = new Set(found.map((w) => w.code));
+    const unknown = codes.filter((c) => !known.has(c));
+    if (unknown.length > 0) {
+      throw new BadRequestException(
+        `Không có xưởng với mã: ${unknown.join(', ')} (${what} phải khai theo mã xưởng đang có)`,
+      );
+    }
   }
 
   async update(dto: UpdateSystemConfigDto, actorUserId?: string): Promise<SystemConfigResponseDto> {
@@ -289,41 +311,9 @@ export class SystemConfigService {
       }
       data.solverBundleFactorsBySpec = normalized;
     }
-    // 13/11/2026: khoá máy theo xưởng - khoá phải là mã xưởng đang có (Workshop.code).
-    if (dto.solverMachineByWorkshop !== undefined) {
-      const codes = Object.keys(dto.solverMachineByWorkshop);
-      if (codes.length > 0) {
-        const found = await this.prisma.workshop.findMany({
-          where: { code: { in: codes } },
-          select: { code: true },
-        });
-        const known = new Set(found.map((w) => w.code));
-        const unknown = codes.filter((c) => !known.has(c));
-        if (unknown.length > 0) {
-          throw new BadRequestException(
-            `Không có xưởng với mã: ${unknown.join(', ')} (máy cắt bắt buộc phải khai theo mã xưởng đang có)`,
-          );
-        }
-      }
-    }
-    // 13/11/2026: luật xưởng "tối đa N cỡ đoạn/cây" - khoá phải là mã xưởng đang có
-    // (Workshop.code).
-    if (dto.solverMaxSizesPerBarByWorkshop !== undefined) {
-      const codes = Object.keys(dto.solverMaxSizesPerBarByWorkshop);
-      if (codes.length > 0) {
-        const found = await this.prisma.workshop.findMany({
-          where: { code: { in: codes } },
-          select: { code: true },
-        });
-        const known = new Set(found.map((w) => w.code));
-        const unknown = codes.filter((c) => !known.has(c));
-        if (unknown.length > 0) {
-          throw new BadRequestException(
-            `Không có xưởng với mã: ${unknown.join(', ')} (luật số cỡ đoạn/cây phải khai theo mã xưởng đang có)`,
-          );
-        }
-      }
-    }
+    await this.assertWorkshopCodes(dto.solverMachineByWorkshop, 'máy cắt bắt buộc');
+    await this.assertWorkshopCodes(dto.solverMaxSizesPerBarByWorkshop, 'luật số cỡ đoạn/cây');
+    await this.assertWorkshopCodes(dto.cutPlanSourceByWorkshop, 'nơi lấy bảng cắt');
     // Phần A – Đợt 2: tiền tố số LSX - in hoa, bỏ trùng/rỗng.
     if (dto.lsxPrefixes !== undefined) data.lsxPrefixes = normalizeLsxPrefixes(dto.lsxPrefixes);
     // 22/12/2026: đơn vị đếm - bỏ rỗng, bỏ trùng không phân biệt hoa thường.
@@ -374,6 +364,7 @@ export class SystemConfigService {
         updated.solverMaxSizesPerBarByWorkshop,
       ),
       solverMachineByWorkshop: parseMachineByWorkshop(updated.solverMachineByWorkshop),
+      cutPlanSourceByWorkshop: parseCutPlanSourceByWorkshop(updated.cutPlanSourceByWorkshop),
       solverBundleFactorsBySpec: parseBundleFactorsBySpec(updated.solverBundleFactorsBySpec),
       solverMaxWastePercentage: updated.solverMaxWastePercentage.toNumber(),
       purchaseOverReceiptTolerancePercent: updated.purchaseOverReceiptTolerancePercent.toNumber(),

@@ -31,6 +31,7 @@ describe('StockReservationsService', () => {
     warehouse: { findMany: jest.Mock };
     productionOrder: { findMany: jest.Mock };
     productionInvoiceItem: { count: jest.Mock };
+    material: { findUnique: jest.Mock };
     $queryRaw: jest.Mock;
   };
 
@@ -51,6 +52,7 @@ describe('StockReservationsService', () => {
       productionOrder: { findMany: jest.fn().mockResolvedValue([{ floorStage: 'ACTIVE' }]) },
       // SKU chưa huỷ mà chưa có lệnh sản xuất.
       productionInvoiceItem: { count: jest.fn().mockResolvedValue(0) },
+      material: { findUnique: jest.fn().mockResolvedValue({ code: 'SAT-30' }) },
       $queryRaw: jest.fn().mockResolvedValue([]),
     };
     service = new StockReservationsService(prisma as unknown as PrismaServiceType);
@@ -1279,7 +1281,11 @@ describe('StockReservationsService', () => {
           qty: 5,
           warehouseId: 800n,
         }),
-      ).rejects.toThrow(ConflictException);
+      ).rejects.toThrow(
+        new ConflictException(
+          'Lệnh chưa có hàng giữ chỗ của SAT-30 - tồn kho và hàng mua về chưa đủ, hoặc phương án cắt vừa bị thay / huỷ',
+        ),
+      );
       expect(prisma.stockReservation.update).not.toHaveBeenCalled();
     });
 
@@ -1304,7 +1310,11 @@ describe('StockReservationsService', () => {
           qty: 6,
           warehouseId: 800n,
         }),
-      ).rejects.toThrow(BadRequestException);
+      ).rejects.toThrow(
+        new BadRequestException(
+          'Xuất 6 cây vượt quá phần đã giữ chỗ còn lại của lệnh (5 cây) cho SAT-30',
+        ),
+      );
       expect(prisma.stockReservation.update).not.toHaveBeenCalled();
     });
 

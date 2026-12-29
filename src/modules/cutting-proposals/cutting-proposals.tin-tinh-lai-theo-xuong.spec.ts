@@ -37,7 +37,7 @@ describe('CuttingProposalsService - tin của lượt "Tính lại theo xưởng
     bomRevision: { findMany: jest.Mock };
     mfgProduct: { findMany: jest.Mock };
     workshop: { findUnique: jest.Mock };
-    systemConfig: { findUniqueOrThrow: jest.Mock };
+    systemConfig: { findUniqueOrThrow: jest.Mock; findUnique: jest.Mock };
     $transaction: jest.Mock;
     $executeRaw: jest.Mock;
   };
@@ -66,7 +66,7 @@ describe('CuttingProposalsService - tin của lượt "Tính lại theo xưởng
       bomRevision: { findMany: jest.fn().mockResolvedValue([{ id: 5n, mfgProductId: 2n }]) },
       mfgProduct: { findMany: jest.fn().mockResolvedValue([{ factoryCode: 'SKU-1' }]) },
       workshop: { findUnique: jest.fn() },
-      systemConfig: { findUniqueOrThrow: jest.fn() },
+      systemConfig: { findUniqueOrThrow: jest.fn(), findUnique: jest.fn() },
       $executeRaw: jest.fn().mockResolvedValue(0),
       $transaction: jest.fn((cb: (tx: unknown) => unknown) => cb(prisma)),
     };

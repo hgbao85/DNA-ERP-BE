@@ -36,7 +36,7 @@ describe('Việc 7 - ghi lịch sử Giám đốc từ chối lệnh (rejectItem
     auditLog: { create: jest.Mock };
     $transaction: jest.Mock;
   };
-  let cuttingProposalsService: { releaseForInvoice: jest.Mock };
+  let cuttingProposalsService: { releaseForInvoice: jest.Mock; notifyImportsReturned: jest.Mock };
   let notificationsService: { emit: jest.Mock; resolve: jest.Mock };
 
   const customer = { name: 'Khách A' };
@@ -115,7 +115,10 @@ describe('Việc 7 - ghi lịch sử Giám đốc từ chối lệnh (rejectItem
       auditLog: { create: jest.fn() },
       $transaction: jest.fn((cb: (tx: unknown) => unknown) => Promise.resolve(cb(prisma))),
     };
-    cuttingProposalsService = { releaseForInvoice: jest.fn().mockResolvedValue(undefined) };
+    cuttingProposalsService = {
+      releaseForInvoice: jest.fn().mockResolvedValue([]),
+      notifyImportsReturned: jest.fn().mockResolvedValue(undefined),
+    };
     notificationsService = {
       emit: jest.fn().mockResolvedValue(undefined),
       resolve: jest.fn().mockResolvedValue(undefined),

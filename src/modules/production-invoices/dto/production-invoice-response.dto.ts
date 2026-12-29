@@ -1,6 +1,10 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Exclude, Expose, Type } from 'class-transformer';
-import { ProductionInvoiceStatus, SolverMachine } from '../../../generated/prisma/client';
+import {
+  CutPlanSource,
+  ProductionInvoiceStatus,
+  SolverMachine,
+} from '../../../generated/prisma/client';
 import { ProductionInvoiceItemResponseDto } from './production-invoice-item-response.dto';
 import type { DeadlineSaveResult } from '../deadline-changes/deadline-changes.types';
 
@@ -72,10 +76,21 @@ export class ProductionInvoiceResponseDto {
     wastePercentage: number | null;
     /** Có loại sắt vượt ngưỡng hao hụt - QLSX/Sếp phải thấy cảnh báo trước khi duyệt. */
     hasOverThreshold: boolean;
-    /** Máy cắt THỰC SỰ đã dùng ở lượt tính này ('laser' | 'tu_dong') - đã resolve, không bao giờ null
+    /** Bảng nhập từ tool cắt thừa bao nhiêu đoạn so với định mức; phương án ERP tính luôn 0. */
+    extraSegments: number;
+    /** Máy cắt THỰC SỰ đã dùng ở lượt tính này ('laser' | 'tu_dong' | 'laser_tu_dong') - đã resolve, không bao giờ null
      *  (khác `solverMachine` của PI: null khi KHSX để theo mặc định công ty). */
-    machine: SolverMachine;
+    machine: SolverMachine | 'laser_tu_dong';
+    /** 'SOLVER' = ERP tự tính, 'IMPORT' = bảng cắt nhập từ tool. */
+    source: CutPlanSource;
   } | null;
+  /**
+   * Lệnh có bảng cắt không dùng được nữa. `source` = xưởng của lệnh HIỆN lấy bảng cắt từ đâu: 'IMPORT' thì thống kê Phôi nhập lại, 'SOLVER'
+   * thì Admin bấm "Tạo lại" để ERP tính lại. null = không có, hoặc lệnh đã xuất sắt / huỷ / xong nên giữ bảng cũ. Chỉ findAll/findOne nạp.
+   */
+  @Expose()
+  @ApiPropertyOptional({ nullable: true })
+  cutReimport?: { reason: string; at: string; source: CutPlanSource } | null;
   /**
    * Phần A – Đợt 2: true = PI đã xuất sắt hoặc đã xuất vật tư cho xưởng (không đổi xưởng được nữa). Chỉ findAll/findOne nạp,
    * nơi khác để undefined.

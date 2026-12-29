@@ -221,7 +221,25 @@ describe('steel-stock-lengths.util', () => {
       expect(prisma.stockReservation.findMany).toHaveBeenCalledWith(
         expect.objectContaining({
           where: expect.objectContaining({
-            NOT: { refType: 'CUTTING_PROPOSAL', refId: { in: ['77', '78'] } },
+            NOT: [{ refType: 'CUTTING_PROPOSAL', refId: { in: ['77', '78'] } }],
+          }) as unknown,
+        }),
+      );
+    });
+
+    it('ownProductionInvoiceId: không trừ cây lệnh đã mua về đang giữ cho chính nó', async () => {
+      const prisma = makePrisma();
+      await loadAvailableStockLengths(asPrisma(prisma), [200n], filter, 3n, {
+        excludeCuttingProposalIds: [77n],
+        ownProductionInvoiceId: 50n,
+      });
+      expect(prisma.stockReservation.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            NOT: [
+              { refType: 'CUTTING_PROPOSAL', refId: { in: ['77'] } },
+              { refType: 'PRODUCTION_INVOICE', refId: '50' },
+            ],
           }) as unknown,
         }),
       );

@@ -63,6 +63,7 @@ import { CUT_CONTINUED_ORDER, NOT_CANCELLED_ORDER } from '../../common/utils/can
 import { paginate } from '../../common/utils/paginate.util';
 import { isFamilyScope } from '../../common/utils/warehouse-family.util';
 import { WorkshopWarehouseResolver } from '../stock/workshop-warehouse.util';
+import { materialCodeOf } from '../../common/utils/material-code.util';
 import { PRISMA_SERVICE, PrismaServiceType, PrismaTx } from '../../prisma/prisma.service';
 import { StockLedgerService } from '../stock/stock-ledger.service';
 import { StockReservationsService } from '../stock/stock-reservations.service';
@@ -186,6 +187,9 @@ export interface PreparedSteelIssue {
   /** CS2: số cây phương án cần theo từng chiều dài khi loại sắt có cây lẻ - createInTx() kiểm lại SAU khoá dòng lệnh (review IT
    *  21/11: kiểm ở prepareIssue nằm ngoài transaction, 2 người xuất cùng lúc / 1 phiếu 2 dòng trùng đều lọt). null = không kiểm. */
   lengthCap?: Map<number, number> | null;
+  /** Các phương án đã duyệt mà lần kiểm này dựa vào - createInTx() xét lại SAU khoá dòng lệnh (29/12/2026: nhập lại bảng cắt hoặc duyệt
+   *  thay xong đúng giữa lúc kiểm và lúc ghi thì phiếu ra cây theo bảng cũ, còn lệnh đã theo bảng mới). */
+  planIds?: bigint[];
 }
 type SteelIssueDetail = Prisma.SteelIssueGetPayload<{ include: typeof STEEL_ISSUE_DETAIL_INCLUDE }>;
 type BaseInputs = {
@@ -537,14 +541,14 @@ export class SteelIssuesService {
     }
     await this.assertMaterialUsedInInvoice(orders, materialId, invoice.id);
     const poIds = orders.map((o) => o.id);
-    const { approvedAt, stockLengthsMm, requiredBarsByLength, usesLeftover } =
+    const { approvedAt, stockLengthsMm, requiredBarsByLength, usesLeftover, planIds } =
       await this.assertMaterialInApprovedProposal(invoice.id, poIds, materialId);
     // Rà soát 14/11 XK4: cây xuất phải đúng chiều dài phương án đã duyệt (Phôi cắt theo phương án đó; tồn bị trừ ở đúng ô chiều dài
     // xuất). Phương án cũ chưa lưu chiều dài (trước 26/08) thì không kiểm.
     if (stockLengthsMm.length > 0 && !stockLengthsMm.includes(dto.barLengthMm)) {
       throw new BadRequestException(
         // 01/12/2026: câu rõ hơn cho thủ kho (luật chặn giữ nguyên, chưa chốt ai quyết cắt tạm).
-        `Phương án cắt đã duyệt dùng cây ${stockLengthsMm.join(' / ')} mm - kho chưa xuất cây ${dto.barLengthMm} mm cho lệnh này. Muốn cắt tạm bằng cây đang có thì báo người lập kế hoạch tính lại phương án cho cây đó.`,
+        `Phương án cắt đã duyệt dùng cây ${stockLengthsMm.join(' / ')} mm - kho chưa xuất cây ${dto.barLengthMm} mm cho lệnh này. Muốn cắt tạm bằng cây đang có thì báo người lập kế hoạch đổi phương án cắt sang cây đó.`,
       );
     }
     // CS2 (nghiệp vụ 20/11/2026): phương án dùng cả cây lẻ kho Phôi lẫn cây chiều dài mua -> mỗi chiều dài chỉ xuất tới đúng số
@@ -589,6 +593,7 @@ export class SteelIssuesService {
       // Cùng resolver (đã nhớ xưởng lúc tra kho ở trên) - đúng xưởng đã dùng để ra `warehouse`.
       workshopId: await resolver.workshopIdOfPi(invoice.id),
       lengthCap,
+      planIds,
     };
   }
 
@@ -775,6 +780,16 @@ export class SteelIssuesService {
     }
     assertWorkshopUnchanged(locked, p.workshopId);
     await assertPiHasActiveFloorLocked(tx, p.productionInvoiceId, 'xuất sắt');
+    if (p.planIds?.length) {
+      const stillApproved = await tx.cuttingProposal.count({
+        where: { id: { in: p.planIds }, status: CuttingProposalStatus.APPROVED },
+      });
+      if (stillApproved < p.planIds.length) {
+        throw new ConflictException(
+          'Phương án cắt của lệnh vừa đổi trong lúc xuất - tải lại trang rồi xuất theo phương án mới',
+        );
+      }
+    }
     if (p.lengthCap) {
       await this.assertLengthCap(
         tx,
@@ -930,7 +945,7 @@ export class SteelIssuesService {
     const onHand = Math.floor(stockRow?.qty.toNumber() ?? 0);
     if (onHand < input.barCount) {
       throw new ConflictException(
-        `Tồn kho vật lý cây dài ${input.barLengthMm}mm (${onHand} cây) không đủ xuất ${input.barCount} cây cho vật tư ${input.materialId} - có thể đã bị điều chỉnh tay (Admin > Sửa nhanh tồn kho) hoặc kho chỉ còn chiều dài khác, kiểm tra lại trước khi xuất`,
+        `Tồn kho vật lý cây dài ${input.barLengthMm}mm (${onHand} cây) không đủ xuất ${input.barCount} cây ${await materialCodeOf(tx, input.materialId)} - có thể đã bị điều chỉnh tay (Admin > Sửa nhanh tồn kho) hoặc kho chỉ còn chiều dài khác, kiểm tra lại trước khi xuất`,
       );
     }
 
@@ -4192,6 +4207,7 @@ export class SteelIssuesService {
     stockLengthsMm: number[];
     requiredBarsByLength: Map<number, number>;
     usesLeftover: boolean;
+    planIds: bigint[];
   }> {
     const where: Prisma.CuttingProposalLineWhereInput = {
       materialId,
@@ -4222,7 +4238,7 @@ export class SteelIssuesService {
     });
     if (!line) {
       throw new ConflictException(
-        `Chưa có phương án cắt (CuttingProposal) đã duyệt và cắt được cho vật tư ${materialId} của PI ${productionInvoiceId} - chưa thể xuất sắt`,
+        `Lệnh chưa có phương án cắt được duyệt cho ${await materialCodeOf(this.prisma, materialId)} - chưa thể xuất sắt`,
       );
     }
     // CS2 (20/11): chiều dài theo TỪNG kiểu cắt (cây lẻ kho Phôi + cây chiều dài mua); kiểu cắt cũ chưa lưu chiều dài thì theo
@@ -4230,6 +4246,7 @@ export class SteelIssuesService {
     const planLines = await this.prisma.cuttingProposalLine.findMany({
       where,
       select: {
+        cuttingProposalId: true,
         bestStockLengthMm: true,
         totalBars: true,
         patterns: { select: { stockLengthMm: true, barCount: true } },
@@ -4255,6 +4272,7 @@ export class SteelIssuesService {
       stockLengthsMm,
       requiredBarsByLength,
       usesLeftover,
+      planIds: [...new Set(planLines.map((l) => l.cuttingProposalId))],
     };
   }
 

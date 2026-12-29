@@ -110,10 +110,11 @@ export class CuttingProposalsController {
    */
   @Get('cutting-batch-suggestions')
   @RequirePermissions(VIEW)
-  getBatchSuggestions(
+  async getBatchSuggestions(
     @Query() query: BatchStockLengthsQueryDto,
     @CurrentUser('id') userId: string,
   ) {
+    await this.cuttingProposalsService.assertAnySolverWorkshop();
     return this.cuttingProposalsService.getBatchSuggestions(
       query.stockLengthsByMaterial,
       query.solverMachine,
@@ -124,7 +125,11 @@ export class CuttingProposalsController {
   /** Bảng chọn của KHSX: MỌI SKU chưa duyệt + tổ hợp hệ thống đề xuất (để FE tick sẵn). */
   @Get('cutting-batch-candidates')
   @RequirePermissions(VIEW)
-  getBatchCandidates(@Query() query: BatchStockLengthsQueryDto, @CurrentUser('id') userId: string) {
+  async getBatchCandidates(
+    @Query() query: BatchStockLengthsQueryDto,
+    @CurrentUser('id') userId: string,
+  ) {
+    await this.cuttingProposalsService.assertAnySolverWorkshop();
     return this.cuttingProposalsService.getBatchCandidates(
       query.stockLengthsByMaterial,
       query.solverMachine,
@@ -139,7 +144,8 @@ export class CuttingProposalsController {
    */
   @Post('cutting-batch-preview')
   @RequirePermissions(VIEW)
-  previewBatch(@Body() dto: PreviewCuttingBatchDto, @CurrentUser('id') userId: string) {
+  async previewBatch(@Body() dto: PreviewCuttingBatchDto, @CurrentUser('id') userId: string) {
+    await this.cuttingProposalsService.assertAnySolverWorkshop();
     return this.cuttingProposalsService.previewBatch(dto, userId);
   }
 
@@ -149,7 +155,8 @@ export class CuttingProposalsController {
    */
   @Post('cutting-batch-fix-options')
   @RequirePermissions(VIEW)
-  getBatchFixOptions(@Body() dto: PreviewCuttingBatchDto, @CurrentUser('id') userId: string) {
+  async getBatchFixOptions(@Body() dto: PreviewCuttingBatchDto, @CurrentUser('id') userId: string) {
+    await this.cuttingProposalsService.assertAnySolverWorkshop();
     return this.cuttingProposalsService.getBatchFixOptions(dto, userId);
   }
 

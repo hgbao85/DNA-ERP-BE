@@ -272,3 +272,34 @@ describe('UpdateSystemConfigDto - khoảng giá trị và liên hệ công ty', 
     for (const m of msgs) expect(m).toMatch(/[ạảãàáâăêôơưđếềểễệốồổộớờởợứừửữựịỉĩ]|phải|không/);
   });
 });
+
+describe('UpdateSystemConfigDto - bảng cắt lấy từ đâu theo xưởng', () => {
+  const errorsOn = (value: unknown) =>
+    validate(
+      plainToInstance(UpdateSystemConfigDto, {
+        companyName: 'DNA Steel',
+        cutPlanSourceByWorkshop: value,
+      }),
+    );
+
+  it('nhận SOLVER / IMPORT theo mã xưởng; {} hoặc không gửi cũng hợp lệ', async () => {
+    expect(await errorsOn({ PHU_AN: 'IMPORT', PHUOC_AN: 'SOLVER' })).toEqual([]);
+    expect(await errorsOn({})).toEqual([]);
+    expect(await errorsOn(undefined)).toEqual([]);
+  });
+
+  it.each([
+    ['giá trị lạ', { PHU_AN: 'TOOL' }],
+    ['giá trị null', { PHU_AN: null }],
+    ['khoá rỗng', { ' ': 'IMPORT' }],
+    ['mảng', ['IMPORT']],
+    ['chữ', 'IMPORT'],
+    ['null', null],
+  ])('chặn %s bằng câu nói đúng dạng cần gửi', async (_name, value) => {
+    const errors = await errorsOn(value);
+    expect(errors.map((e) => e.property)).toEqual(['cutPlanSourceByWorkshop']);
+    expect(Object.values(errors[0].constraints ?? {})).toEqual([
+      'cutPlanSourceByWorkshop phải là object { "<mã xưởng>": "SOLVER" | "IMPORT" }, khoá không được rỗng',
+    ]);
+  });
+});

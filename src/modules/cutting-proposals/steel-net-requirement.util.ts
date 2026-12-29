@@ -44,6 +44,19 @@ export interface SteelNetRequirement {
   onOrderKept: number;
 }
 
+/**
+ * Tách dòng mua đã ký: [cùng dài cây với phương án (dòng cũ không ghi dài coi như cùng), cỡ cây cũ]. Đổi cỡ cây khi nhập lại / tính lại
+ * (29/12/2026) thì cỡ cũ không cắt được theo phương án mới nên không phải hàng đang về của nó: cỡ mới vẫn mua đủ, cỡ cũ là hàng thừa.
+ */
+export function splitByBarLength<T extends { stockLengthMm: number | null }>(
+  lines: readonly T[],
+  purchaseLengthMm: number,
+): [T[], T[]] {
+  const fits = (l: T) =>
+    l.stockLengthMm == null || purchaseLengthMm === 0 || l.stockLengthMm === purchaseLengthMm;
+  return [lines.filter(fits), lines.filter((l) => !fits(l))];
+}
+
 export function computeSteelNetRequirement(input: SteelNetRequirementInput): SteelNetRequirement {
   const { gross, issued, held, onOrder, onOrderNeed, freeAvailable } = input;
   const free = Math.max(0, freeAvailable);

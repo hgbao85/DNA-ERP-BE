@@ -55,6 +55,16 @@ export class SystemConfigResponseDto {
   })
   solverMachineByWorkshop!: Record<string, 'laser' | 'tu_dong' | 'laser_tu_dong'>;
   /**
+   * Bảng cắt lấy từ đâu theo xưởng: khoá = mã xưởng (Workshop.code), SOLVER = ERP tự tính, IMPORT =
+   * nhập từ tool; xưởng không có khoá = SOLVER.
+   */
+  @Expose()
+  @ApiProperty({
+    type: 'object',
+    additionalProperties: { type: 'string', enum: ['SOLVER', 'IMPORT'] },
+  })
+  cutPlanSourceByWorkshop!: Record<string, 'SOLVER' | 'IMPORT'>;
+  /**
    * Số cây/bó của MC Tự động theo quy cách (V20, H13-26, FI19...); {} = dùng solverBundleFactors
    * chung.
    */

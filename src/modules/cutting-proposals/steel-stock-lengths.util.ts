@@ -72,6 +72,7 @@ const bucketKey = (warehouseId: bigint, materialId: bigint, lengthMm: number, sp
  *     kho Phôi / cây lẻ có quy cách thì duyệt báo 409 "Tính lại" lặp mãi.
  *   - `excludeCuttingProposalIds`: giữ chỗ của các phương án cũ cùng lệnh sẽ bị thay khi duyệt phương án này (approve() nhả
  *     trước khi tính khả dụng) - KHÔNG trừ, nếu không "Tính lại" bỏ qua cây lẻ của chính lệnh rồi nhả ra và mua thêm cây mới.
+ *   - `ownProductionInvoiceId` (29/12/2026): cây lệnh này đã mua về, đang giữ cho chính nó, cũng dùng được.
  *
  * Gộp truy vấn (không N+1 theo ô tồn). Hàm này CÓ THỂ ném lỗi DB / thiếu kho - nơi gọi phải bắt và tính như không có cây lẻ
  * (lỗi đọc tồn không được làm hỏng lượt tính).
@@ -81,7 +82,7 @@ export async function loadAvailableStockLengths(
   materialIds: bigint[],
   filter: StockLengthFilter,
   workshopId: bigint | null,
-  opts: { excludeCuttingProposalIds?: bigint[] } = {},
+  opts: { excludeCuttingProposalIds?: bigint[]; ownProductionInvoiceId?: bigint | null } = {},
 ): Promise<Map<string, Array<{ length: number; count: number }>>> {
   const result = new Map<string, Array<{ length: number; count: number }>>();
   if (materialIds.length === 0 || workshopId == null) return result;
@@ -103,6 +104,19 @@ export async function loadAvailableStockLengths(
   if (warehouseByMaterial.size === 0) return result;
   const warehouseIds = [...new Set(warehouseByMaterial.values())];
   const excluded = (opts.excludeCuttingProposalIds ?? []).map((id) => id.toString());
+  const ownHolds = [
+    ...(excluded.length > 0
+      ? [{ refType: StockReservationRefType.CUTTING_PROPOSAL, refId: { in: excluded } }]
+      : []),
+    ...(opts.ownProductionInvoiceId != null
+      ? [
+          {
+            refType: StockReservationRefType.PRODUCTION_INVOICE,
+            refId: opts.ownProductionInvoiceId.toString(),
+          },
+        ]
+      : []),
+  ];
 
   const [quants, reservations, transferReservations] = await Promise.all([
     prisma.stockQuant.findMany({
@@ -122,9 +136,7 @@ export async function loadAvailableStockLengths(
         status: ReservationStatus.ACTIVE,
         stockLengthMm: { gt: 0 },
         spec: '',
-        ...(excluded.length > 0
-          ? { NOT: { refType: StockReservationRefType.CUTTING_PROPOSAL, refId: { in: excluded } } }
-          : {}),
+        ...(ownHolds.length > 0 ? { NOT: ownHolds } : {}),
       },
       select: {
         warehouseId: true,

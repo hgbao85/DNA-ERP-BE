@@ -59,6 +59,16 @@ export async function lockPisForIssue(
   return result;
 }
 
+/**
+ * Khoá dòng lệnh khi duyệt phương án cắt, lưu bảng cắt nhập lại, huỷ SKU (26/12/2026): xếp hàng với nhau và với lockPisForIssue
+ * (xuất sắt, đổi xưởng), cùng thứ tự "dòng lệnh TRƯỚC giữ chỗ / tồn / production_orders". NO KEY UPDATE để không chặn các luồng đang
+ * giữ dòng production_orders mà ghi dòng có khoá ngoại trỏ về lệnh (báo sản lượng).
+ */
+export async function lockPiForPlan(tx: PrismaTx, productionInvoiceId: bigint): Promise<void> {
+  await tx.$executeRaw`
+    SELECT "id" FROM "production_invoices" WHERE "id" = ${productionInvoiceId} FOR NO KEY UPDATE`;
+}
+
 export const WORKSHOP_CHANGED_DURING_ISSUE_MESSAGE =
   'Lệnh vừa đổi xưởng trong lúc xuất - kho xuất đã khác, tải lại trang rồi lập lại';
 

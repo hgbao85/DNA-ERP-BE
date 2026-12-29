@@ -13,6 +13,7 @@ import {
   resolvePurchaseMaterialNotices,
   sameSpec,
 } from '../../modules/purchase-proposals/purchase-proposal-notify.util';
+import { materialLabel } from './material-code.util';
 import { effectiveOrderQty } from '../../modules/purchase-proposals/purchase-order-qty.util';
 import { floorCountQty, isTinyShortage, roundUpQty } from './countable-unit.util';
 
@@ -137,19 +138,15 @@ export function planSignedLowering(
  * Hàng đang về được tính là đủ cho lệnh (kể cả phần đặt dư, phần của SKU đã huỷ) thì số cần của dòng đã ký phải ghi cả phần đó
  * (25/12/2026): nhận hàng chỉ giữ cho lệnh tới buyQty, phần vượt vào tồn chung cho lệnh khác lấy - lệnh này thiếu mà không còn dòng
  * mua nào. Nâng dòng ký trước, không quá số đã đặt nên số mua không đổi. Lệch dưới 0,001 là phần lố, bỏ qua.
- * `canRaise`: chỉ nâng các dòng này (sắt cùng cỡ cây), nhưng phần còn thiếu vẫn tính trên MỌI dòng đã ký - nếu không, tổng số cần
- * vượt nhu cầu và lượt sau báo "nhu cầu giảm" oan.
  */
 export function planSignedRaising(
   signed: readonly PurchaseRecomputeItem[],
   covered: number,
-  canRaise: (item: PurchaseRecomputeItem) => boolean = () => true,
 ): SignedLowering[] {
   let short = covered - signed.reduce((s, i) => s + Math.max(0, i.buyQty - i.receivedQty), 0);
   const out: SignedLowering[] = [];
   for (const it of sortItemsById(signed)) {
     if (short < 0.001) break;
-    if (!canRaise(it)) continue;
     const kept = Math.max(it.buyQty, it.receivedQty);
     const add = Math.min(short, effectiveOrderQty(it.buyQty, it.orderQty) - kept);
     if (add <= EPS) continue;
@@ -602,7 +599,7 @@ export async function notifyPurchaseOrderQtyReset(
       }),
       prisma.material.findUnique({
         where: { id: input.materialId },
-        select: { code: true, name: true, unit: true, buyerId: true },
+        select: { code: true, name: true, spec: true, unit: true, buyerId: true },
       }),
     ]);
     if (!pi || !material) return;
@@ -619,7 +616,7 @@ export async function notifyPurchaseOrderQtyReset(
       params: {
         piCode: pi.code,
         materialCode: material.code,
-        materialName: material.name,
+        materialName: materialLabel(material),
         unit: material.unit ?? undefined,
         unitLabel,
         oldOrderQty: input.oldOrderQty,

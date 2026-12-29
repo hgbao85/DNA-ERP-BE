@@ -1,6 +1,10 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Exclude, Expose, Type } from 'class-transformer';
-import { CuttingProposalStatus, SolverMachine } from '../../../generated/prisma/client';
+import {
+  CutPlanSource,
+  CuttingProposalStatus,
+  SolverMachine,
+} from '../../../generated/prisma/client';
 
 /**
  * Trạng thái RÚT GỌN cho màn Cắt sắt (3 nhãn, xem changelog 2026-08-15 mục 15) - dẫn xuất từ
@@ -236,8 +240,8 @@ export class CuttingProposalLineResponseDto {
   /// ĐÃ BAO GỒM ngưỡng đặc cách của đợt (nếu có), tức có thể cao hơn ngưỡng thường bên dưới.
   @Expose() @ApiPropertyOptional({ nullable: true }) maxWastePctThreshold!: number | null;
   /// Ngưỡng hao hụt THƯỜNG của loại sắt này (riêng của vật tư, hoặc mặc định hệ thống) - tức mức
-  /// đáng lẽ phải đạt nếu đợt này không xin đặc cách.
-  @Expose() @ApiProperty() normalWastePctThreshold!: number;
+  /// đáng lẽ phải đạt nếu đợt này không xin đặc cách. null = bảng nhập từ tool, không so ngưỡng.
+  @Expose() @ApiPropertyOptional({ nullable: true }) normalWastePctThreshold!: number | null;
   /// true = dòng này CHỈ lọt được nhờ ngưỡng đặc cách của đợt (hao hụt thật đã vượt ngưỡng thường
   /// mà vẫn không bị chặn). Một con số đặc cách áp cho CẢ đợt có thể vô tình bao luôn loại sắt mà
   /// người xin không nghĩ tới - FE phải chỉ đích danh để thấy tiền sắt chi thêm ở đâu.
@@ -307,8 +311,44 @@ export class CuttingProposalInvoiceReadinessDto {
 }
 
 @Exclude()
+export class CuttingProposalImportPinDto {
+  @Expose() @ApiProperty() materialId!: string;
+  @Expose() @ApiProperty() cutLengthMm!: number;
+  @Expose() @ApiProperty() count!: number;
+}
+
+@Exclude()
+export class CuttingProposalImportChangeDto {
+  @Expose()
+  @ApiProperty({ enum: ['BARS', 'LENGTH', 'STEEL', 'STOCK_USE'] })
+  kind!: 'BARS' | 'LENGTH' | 'STEEL' | 'STOCK_USE';
+  @Expose() @ApiProperty() where!: string;
+  @Expose() @ApiPropertyOptional({ nullable: true }) from!: string | null;
+  @Expose() @ApiProperty() to!: string;
+}
+
+@Exclude()
 export class CuttingProposalResponseDto {
   @Expose() @ApiProperty() id!: string;
+  /// ERP tự tính (SOLVER) hay thống kê Phôi nhập bảng cắt (IMPORT).
+  @Expose() @ApiProperty({ enum: CutPlanSource }) source!: CutPlanSource;
+  /// Xưởng của phương án HIỆN lấy bảng cắt từ đâu (công tắc theo xưởng); chưa biết xưởng thì bằng `source`.
+  @Expose() @ApiProperty({ enum: CutPlanSource }) cutSource!: CutPlanSource;
+  /// Người nhập bảng cắt; null với phương án ERP tự tính.
+  @Expose() @ApiPropertyOptional({ nullable: true }) importedByName!: string | null;
+  @Expose() @ApiProperty({ type: [String] }) importFileNames!: string[];
+  /// Bảng nhập cắt thừa bao nhiêu đoạn so với định mức; phương án ERP tính luôn 0.
+  @Expose() @ApiProperty() importExtraSegments!: number;
+  /// Đoạn chốt trong file (ERP không theo dõi) - CHỈ có ở chi tiết; rỗng khi không có.
+  @Expose()
+  @ApiPropertyOptional({ type: [CuttingProposalImportPinDto] })
+  @Type(() => CuttingProposalImportPinDto)
+  importPins?: CuttingProposalImportPinDto[];
+  /// Chỗ người nhập đã sửa so với file (số cây, dài cây, loại sắt, lấy đoạn từ kho) - CHỈ có ở chi tiết.
+  @Expose()
+  @ApiPropertyOptional({ type: [CuttingProposalImportChangeDto] })
+  @Type(() => CuttingProposalImportChangeDto)
+  importChanges?: CuttingProposalImportChangeDto[];
   /** Neo vào ĐÚNG MỘT trong hai: 1 lệnh SX cắt riêng, hoặc cả 1 PI gộp cắt chung một đợt. */
   @Expose() @ApiPropertyOptional({ nullable: true }) productionOrderId!: string | null;
   @Expose() @ApiPropertyOptional({ nullable: true }) productionInvoiceId!: string | null;

@@ -26,6 +26,7 @@ import { isInvoiceFinished } from '../../common/utils/finished-invoice.util';
 import { vnDayKey } from '../../common/utils/floor-stats.util';
 import { loadLenhDisplayCodes } from '../../common/utils/lenh-code.util';
 import { parseBigIntId } from '../../common/utils/parse-bigint-id.util';
+import { lockPiForPlan } from '../../common/utils/pi-workshop-lock.util';
 import { purchaseLineMatcher } from '../../common/utils/purchase-line-sku.util';
 import { diffDays } from '../../common/utils/timeline-suggest.util';
 import { effectiveOrderQty } from '../purchase-proposals/purchase-order-qty.util';
@@ -1151,6 +1152,8 @@ export class ProductionOrdersService {
     // Rà soát 19/12: ghi có điều kiện - bấm "Bắt đầu" (hoặc nạp lại ở tab khác) chen giữa lúc kiểm và lúc ghi thì
     // không đổi định mức của lệnh đã bắt đầu.
     const staleDraftIds = await this.prisma.$transaction(async (tx) => {
+      // 26/12/2026: xếp hàng với lượt lưu / duyệt bảng cắt nhập - nạp lại chen giữa thì bảng theo định mức cũ vẫn được duyệt.
+      if (piId != null) await lockPiForPlan(tx, piId);
       const { count } = await tx.productionOrder.updateMany({
         where: {
           id: bigId,

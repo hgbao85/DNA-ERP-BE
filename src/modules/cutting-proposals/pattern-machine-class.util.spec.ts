@@ -1,4 +1,4 @@
-import { classifyPatternMachines } from './pattern-machine-class.util';
+import { classifyPatternMachines, resolvePatternGroups } from './pattern-machine-class.util';
 
 const sumBars = (groups: { bars: number }[]) => groups.reduce((n, g) => n + g.bars, 0);
 
@@ -96,5 +96,35 @@ describe('classifyPatternMachines', () => {
       ['TU_DONG', 2],
     ]);
     expect(r.get('a')!.map((x) => [x.machineClass, x.bars])).toEqual([['TU_DONG', 3]]);
+  });
+});
+
+describe('resolvePatternGroups', () => {
+  const groups = [
+    { bars: 1, machineClass: 'LASER' as const, punchedSegments: [] },
+    { bars: 4, machineClass: 'TU_DONG' as const, punchedSegments: [] },
+  ];
+  const classes = (...args: Parameters<typeof resolvePatternGroups>) =>
+    resolvePatternGroups(...args).map((g) => g.machineClass);
+  const auto = { machine: 'tu_dong' };
+  const laser = { machine: 'laser' };
+
+  it('bảng nhập: kiểu có bó vẫn là máy tự động dù mang đoạn dập', () => {
+    expect(classes('IMPORT', auto, { '1': 5 }, groups)).toEqual(['TU_DONG', 'TU_DONG']);
+  });
+
+  it('bảng nhập: kiểu không bó là laser hết, kể cả cây không có đoạn dập', () => {
+    expect(classes('IMPORT', laser, null, groups)).toEqual(['LASER', 'LASER']);
+    expect(classes('IMPORT', auto, null, groups)).toEqual(['LASER', 'LASER']);
+  });
+
+  it('ERP tự tính: giữ luật cũ', () => {
+    expect(classes('SOLVER', auto, { '42': 1 }, groups)).toEqual(['LASER', 'TU_DONG']);
+    expect(classes('SOLVER', laser, null, groups)).toEqual(['LASER', 'TU_DONG']);
+    expect(classes('SOLVER', auto, null, groups)).toEqual(['LASER', 'LASER']);
+    expect(classes('SOLVER', { ...laser, bundleSummary: { laserBars: 2 } }, null, groups)).toEqual([
+      'LASER',
+      'LASER',
+    ]);
   });
 });

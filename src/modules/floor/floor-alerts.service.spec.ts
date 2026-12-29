@@ -692,6 +692,24 @@ describe('FloorAlertsService', () => {
         expect(pullEmits()).toEqual([]);
       });
 
+      it.each([
+        ['chưa xuất cây nào', 0, 0],
+        ['đã xuất dở (giữ bảng cũ)', 2, 1],
+      ])('lệnh chờ nhập lại bảng cắt, %s', async (_name, steelIssues, emitted) => {
+        setup();
+        prisma.productionInvoice.findMany.mockResolvedValue([
+          {
+            id: 45n,
+            code: 'PI-45',
+            cuttingRecheckRequired: false,
+            cutReimportAt: new Date(),
+            _count: { steelIssues },
+          },
+        ]);
+        await service.evaluate();
+        expect(pullEmits()).toHaveLength(emitted);
+      });
+
       it('lệnh chưa chạy (không có SKU ACTIVE ở xưởng) -> không phát', async () => {
         setup({ started: [] });
         await service.evaluate();

@@ -19,6 +19,7 @@ import {
   BomRevisionStatus,
   CancelledGoodsKind,
   AuditAction,
+  CutPlanSource,
   CuttingProposalStatus,
   Prisma,
   PrismaClient,
@@ -95,7 +96,18 @@ import { PRISMA_SERVICE, PrismaServiceType, PrismaTx } from '../../prisma/prisma
 import {
   cutBeforeCancelMessage,
   CuttingProposalsService,
+  type ReturnedImport,
 } from '../cutting-proposals/cutting-proposals.service';
+import { extraSegmentsOf } from '../cutting-proposals/cut-import/cut-import.types';
+import {
+  CUT_SCREEN_NAME,
+  loadCutPlanSource,
+  loadCutPlanSources,
+  pendingSlipMessage,
+  recutHint,
+} from '../cutting-proposals/cut-import/cut-plan-source.util';
+import { loadPendingSteelSlips } from '../cutting-proposals/cut-import/cut-reimport-plan.util';
+import { CutReimportService } from '../cutting-proposals/cut-import/cut-reimport.service';
 import { StockReservationsService } from '../stock/stock-reservations.service';
 import { SegmentStockService } from '../segment-stock/segment-stock.service';
 import { closePurchaseLinesOfCancelledInvoice } from './close-cancelled-purchase-lines.util';
@@ -223,11 +235,25 @@ type PIItemWithRefs = Prisma.ProductionInvoiceItemGetPayload<{
   };
 }>;
 
+/**
+ * Bảng nhập còn nháp không lấy ở include: lệnh đang có bảng được duyệt thì vẫn hiện bảng đó, chưa có mới hiện bảng nháp (xem loadCutPlans).
+ * Bảng nhập đã bỏ (KHSX trả lại, bị thay) cũng không lấy: nó mới hơn bảng đang dùng nên sẽ che mất bảng đó.
+ */
+const SHOWN_PROPOSAL_WHERE = {
+  OR: [
+    { source: { not: CutPlanSource.IMPORT } },
+    { status: { notIn: [CuttingProposalStatus.DRAFT, CuttingProposalStatus.SUPERSEDED] } },
+  ],
+};
 /** Bọc thêm CuttingProposal mới nhất - CHỈ dùng ở findAll/findOne (chỉ 2 màn thật sự cần hiện
  *  "đang tính phương án cắt"), không lan ra include của 10+ hàm ghi khác vốn không cần dữ liệu này. */
 const PROPOSAL_STATUS_INCLUDE = {
   salesOrder: true,
-  cuttingProposals: { orderBy: { requestedAt: 'desc' as const }, take: 1 },
+  cuttingProposals: {
+    where: SHOWN_PROPOSAL_WHERE,
+    orderBy: { requestedAt: 'desc' as const },
+    take: 1,
+  },
   // Phần A: tên người bấm "Đã kiểm" phương án cắt (chỉ trường tên).
   cuttingRecheckedBy: { select: { firstName: true, lastName: true } },
   // Phần A – Đợt 2: cờ "đã xuất vật tư" (hasMaterialIssue) - đếm cùng truy vấn, không thêm truy vấn theo từng PI.
@@ -245,7 +271,11 @@ const PROPOSAL_STATUS_INCLUDE = {
       deadlineChangeRequests: { where: { status: 'PENDING' as const }, take: 1 },
       productionOrder: {
         include: {
-          cuttingProposals: { orderBy: { requestedAt: 'desc' as const }, take: 1 },
+          cuttingProposals: {
+            where: SHOWN_PROPOSAL_WHERE,
+            orderBy: { requestedAt: 'desc' as const },
+            take: 1,
+          },
           // Phần A – Đợt 2
           _count: { select: { materialYieldIssues: true } },
           // Huỷ lệnh theo SKU (23/11/2026)
@@ -258,6 +288,46 @@ const PROPOSAL_STATUS_INCLUDE = {
 type PIWithProposalStatus = Prisma.ProductionInvoiceGetPayload<{
   include: typeof PROPOSAL_STATUS_INCLUDE;
 }>;
+
+type ShownProposal = NonNullable<PIWithProposalStatus['cuttingProposals'][number]>;
+type DraftProposal = Pick<
+  ShownProposal,
+  | 'id'
+  | 'status'
+  | 'source'
+  | 'requestedAt'
+  | 'totalBarsAll'
+  | 'wastePercentage'
+  | 'hasOverThreshold'
+  | 'requestParams'
+  | 'importInfo'
+>;
+interface CutPlans {
+  /** Bảng nhập còn nháp ở neo chưa có bảng nào được duyệt. Khoá `pi:<id>` hoặc `po:<id>`. */
+  drafts: Map<string, DraftProposal>;
+  /** Xưởng hiện lấy bảng cắt từ đâu. */
+  sourceOf: (workshopId: bigint | null) => CutPlanSource;
+}
+
+/** Xưởng của lệnh = dòng SKU đầu tiên đã gắn xưởng, cùng luật với loadReimportPlan. null = lệnh chưa có xưởng. */
+function workshopIdOfItems(
+  items: readonly { id: bigint; workshopId: bigint | null }[],
+): bigint | null {
+  let first: { id: bigint; workshopId: bigint | null } | undefined;
+  for (const it of items) {
+    if (it.workshopId != null && (!first || it.id < first.id)) first = it;
+  }
+  return first?.workshopId ?? null;
+}
+
+/** Phương án hiện ở lệnh / dòng SKU: bản mới hơn giữa bản lấy kèm lệnh và bảng nhập còn nháp. */
+function shownProposal(
+  included: DraftProposal | undefined,
+  draft: DraftProposal | undefined,
+): DraftProposal | undefined {
+  if (!draft) return included;
+  return !included || draft.requestedAt > included.requestedAt ? draft : included;
+}
 
 /**
  * Lệnh sản xuất (PI) - dịch ngược ProductionInvoiceService trong mock FE. Mỗi
@@ -290,7 +360,51 @@ export class ProductionInvoicesService implements OnModuleInit {
     // 26/12/2026: nút "Đóng nốt dòng mua" của lệnh đã huỷ cần nhả giữ chỗ và BÁO được lỗi.
     private readonly stockReservations?: StockReservationsService,
     private readonly segmentStock?: SegmentStockService,
+    private readonly cutReimport?: CutReimportService,
   ) {}
+
+  /** Xưởng lấy bảng cắt từ đâu; null (chưa biết xưởng) hoặc không đọc được cấu hình = ERP tự tính. */
+  private cutSourceOf(workshopId: bigint | null): Promise<CutPlanSource> {
+    return loadCutPlanSource(this.prisma, workshopId).catch(() => CutPlanSource.SOLVER);
+  }
+
+  private async isCutImportMode(workshopId: bigint | null): Promise<boolean> {
+    return (await this.cutSourceOf(workshopId)) === CutPlanSource.IMPORT;
+  }
+
+  /** Lệnh đã duyệt lấy bảng cắt từ đâu: không mã hàng nào có đoạn sắt thì không có gì để nhập, ERP tự lập dù xưởng nhập từ tool. */
+  private async cutSourceOfInvoice(pi: {
+    id: bigint;
+    items: readonly { id: bigint; workshopId: bigint | null }[];
+  }): Promise<CutPlanSource> {
+    const importing =
+      (await this.isCutImportMode(workshopIdOfItems(pi.items))) &&
+      (await this.cuttingProposalsService.invoiceNeedsCutSteel(pi.id));
+    return importing ? CutPlanSource.IMPORT : CutPlanSource.SOLVER;
+  }
+
+  /** `cutSourceOf` cho cả danh sách lệnh: đọc cấu hình đúng 1 lần. */
+  private async loadCutSources(): Promise<CutPlans['sourceOf']> {
+    const sources = await loadCutPlanSources(this.prisma).catch(() => null);
+    return (workshopId) => sources?.of(workshopId) ?? CutPlanSource.SOLVER;
+  }
+
+  /** Đánh dấu lệnh cần nhập lại bảng cắt. Lỗi thì báo Admin (bấm "Tạo lại" là đánh dấu lại), không ném để phần mua ngoài sắt vẫn chạy. */
+  private async markCutReimport(piId: bigint, reason: string): Promise<void> {
+    try {
+      await this.cutReimport!.mark(piId, reason);
+    } catch (error) {
+      this.logger.error(
+        `Không đánh dấu được lệnh ${piId} cần nhập lại bảng cắt (${reason}): ${(error as Error).message}`,
+      );
+      await this.notifyPi(
+        'PRESOLVED_CUTTING_APPROVE_FAILED',
+        piId,
+        { piCode: `#${piId}`, count: 1, errorMessage: (error as Error).message },
+        `PRESOLVED_CUTTING_APPROVE_FAILED:${piId}`,
+      );
+    }
+  }
 
   /**
    * (04/12/2026) Khởi động lại giữa lượt tính cắt sắt của lệnh đã duyệt: bước tạo dòng mua ngoài sắt (onComplete) nằm trong
@@ -344,7 +458,8 @@ export class ProductionInvoicesService implements OnModuleInit {
   /**
    * Rà soát 18/12 V1: "Nạp lại định mức" đổi bản định mức của lệnh chưa Bắt đầu, nhưng dòng mua ngoài sắt đã tính theo bản cũ lúc Sếp
    * duyệt. Có phương án cắt nháp bị bỏ (tính theo bản cũ) thì tính lại phương án như lúc Sếp duyệt, tính xong mới tính dòng mua; không
-   * có thì tính dòng mua ngay. Dòng mua giảm thì hạ cả dòng đã ký (như huỷ lệnh theo SKU).
+   * có thì tính dòng mua ngay. Dòng mua giảm thì hạ cả dòng đã ký (như huỷ lệnh theo SKU). Xưởng nhập bảng cắt từ tool: đánh dấu cần nhập
+   * lại thay cho tính lại.
    */
   private async afterBomResynced(info: BomResyncedInfo): Promise<void> {
     const piId = info.productionInvoiceId;
@@ -361,15 +476,20 @@ export class ProductionInvoicesService implements OnModuleInit {
     try {
       const pi = await this.prisma.productionInvoice.findUniqueOrThrow({
         where: { id: piId },
-        select: { isMerged: true },
+        select: { isMerged: true, items: { select: { id: true, workshopId: true } } },
       });
-      const opts = { requestedById: info.actorUserId, onComplete: purchases };
-      if (pi.isMerged) await this.cuttingProposalsService.requestForInvoice(piId, opts);
-      else await this.cuttingProposalsService.requestForOrder(info.productionOrderId, opts);
+      const source = await this.cutSourceOfInvoice({ id: piId, items: pi.items });
+      if (source === CutPlanSource.SOLVER) {
+        const opts = { requestedById: info.actorUserId, onComplete: purchases };
+        if (pi.isMerged) await this.cuttingProposalsService.requestForInvoice(piId, opts);
+        else await this.cuttingProposalsService.requestForOrder(info.productionOrderId, opts);
+        return;
+      }
+      await this.markCutReimport(piId, 'Định mức vừa đổi');
     } catch (error) {
       this.logger.error(`Tính lại phương án cắt sau ${context} lỗi: ${(error as Error).message}`);
-      await purchases();
     }
+    await purchases();
   }
 
   /** Phát realtime SAU KHI transaction đã commit (xem RealtimeService). */
@@ -685,10 +805,15 @@ export class ProductionInvoicesService implements OnModuleInit {
     const activeRevisionByProduct = await this.productionOrdersService.fetchActiveBomRevisionIds([
       ...new Set(result.data.flatMap((pi) => this.orderMfgProductIdsOf(pi))),
     ]);
+    const cutPlans = await this.loadCutPlans(result.data);
     return {
       data: await Promise.all(
         result.data.map(async (pi) => {
-          const dto = await this.toResponseDtoWithProposalStatus(pi, activeRevisionByProduct);
+          const dto = await this.toResponseDtoWithProposalStatus(
+            pi,
+            activeRevisionByProduct,
+            cutPlans,
+          );
           dto.canManage = this.canManagePi(scope, pi.items);
           return dto;
         }),
@@ -844,14 +969,35 @@ export class ProductionInvoicesService implements OnModuleInit {
    * rồi phần mềm tính lại theo xưởng đó (trừ đoạn tồn + cây lẻ của xưởng) - nên phương án tạo lệnh
    * PHẢI đã có xưởng. Chưa có / xưởng đã ngừng -> 400 bảo KHSX chọn xưởng, tính lại trước.
    */
-  private async requireProposalWorkshopId(solverOptions: unknown): Promise<bigint> {
-    const id = await this.resolveProposalWorkshopId(solverOptions);
-    if (id === null) {
+  private async requireProposalWorkshopId(proposal: {
+    id: bigint;
+    solverOptions: unknown;
+  }): Promise<bigint> {
+    const workshopId = await this.resolveProposalWorkshopId(proposal.solverOptions);
+    if (workshopId === null) {
+      const plan = await this.prisma.cuttingProposal.findUnique({
+        where: { id: proposal.id },
+        select: { source: true },
+      });
       throw new BadRequestException(
-        'Phương án cắt này chưa có xưởng - chọn xưởng rồi bấm "Tính lại theo xưởng", sau đó mới tạo lệnh',
+        plan?.source === CutPlanSource.IMPORT
+          ? `Bảng cắt này chưa có xưởng - ${recutHint(CutPlanSource.IMPORT)} (chọn xưởng lúc nhập), sau đó mới tạo lệnh`
+          : 'Phương án cắt này chưa có xưởng - chọn xưởng rồi bấm "Tính lại theo xưởng", sau đó mới tạo lệnh',
       );
     }
-    return id;
+    return workshopId;
+  }
+
+  /** Phương án cắt nháp / đã duyệt mới nhất neo cả lệnh. */
+  private latestInvoicePlan(piId: bigint) {
+    return this.prisma.cuttingProposal.findFirst({
+      where: {
+        productionInvoiceId: piId,
+        status: { in: [CuttingProposalStatus.DRAFT, CuttingProposalStatus.APPROVED] },
+      },
+      orderBy: { requestedAt: 'desc' },
+      select: { source: true, solverOptions: true },
+    });
   }
 
   /**
@@ -869,23 +1015,19 @@ export class ProductionInvoicesService implements OnModuleInit {
     if (!workshopId || workshopId.trim() === '') return;
     const sendId = parseBigIntId(workshopId);
     if (pi.items.some((it) => it.workshopId !== null && it.workshopId === sendId)) return;
-    const proposal = await this.prisma.cuttingProposal.findFirst({
-      where: {
-        productionInvoiceId: pi.id,
-        status: { in: [CuttingProposalStatus.DRAFT, CuttingProposalStatus.APPROVED] },
-      },
-      orderBy: { requestedAt: 'desc' },
-      select: { solverOptions: true },
-    });
+    const proposal = await this.latestInvoicePlan(pi.id);
     const proposalWorkshopId = this.proposalWorkshopIdOf(proposal?.solverOptions);
-    if (proposalWorkshopId === null || proposalWorkshopId === parseBigIntId(workshopId)) return;
+    if (proposalWorkshopId === null || proposalWorkshopId === sendId) return;
     const proposalWorkshop = await this.prisma.workshop.findUnique({
       where: { id: proposalWorkshopId },
     });
+    const how = (await this.isCutImportMode(sendId))
+      ? `bấm "Trả lệnh về" rồi ${recutHint(CutPlanSource.IMPORT)} cho xưởng mới`
+      : `tính lại ở "${CUT_SCREEN_NAME}" với xưởng mới`;
     throw new BadRequestException(
       `Lệnh ${lenhDisplayCode(pi, pi.items)} đã tính phương án cắt cho ${
         proposalWorkshop?.name ?? `xưởng ${proposalWorkshopId}`
-      }. Muốn làm ở xưởng khác: tính lại ở "Tối ưu cắt sắt" với xưởng mới, hoặc gửi đúng xưởng rồi bấm "Đổi xưởng" ở lệnh.`,
+      }. Muốn làm ở xưởng khác: ${how}, hoặc gửi đúng xưởng rồi bấm "Đổi xưởng" ở lệnh.`,
     );
   }
 
@@ -989,7 +1131,7 @@ export class ProductionInvoicesService implements OnModuleInit {
   private assertNoCuttingRecheckPending(pi: PIWithRefs): void {
     if (pi.cuttingRecheckRequired) {
       throw new ConflictException(
-        `Lệnh ${lenhDisplayCode(pi, pi.items)} vừa đổi xưởng - chờ KHSX kiểm lại phương án cắt (bấm "Đã kiểm" ở Tối ưu cắt sắt) rồi mới duyệt được.`,
+        `Lệnh ${lenhDisplayCode(pi, pi.items)} vừa đổi xưởng - chờ KHSX kiểm lại phương án cắt (bấm "Đã kiểm" ở ${CUT_SCREEN_NAME}) rồi mới duyệt được.`,
       );
     }
   }
@@ -1025,7 +1167,7 @@ export class ProductionInvoicesService implements OnModuleInit {
       solver,
       proposal.id,
     );
-    const proposalWorkshopId = await this.requireProposalWorkshopId(proposal.solverOptions);
+    const proposalWorkshopId = await this.requireProposalWorkshopId(proposal);
 
     const mergedId = await this.prisma.$transaction(async (tx) => {
       // Rà soát 19/12: cùng khoá với "Tính" nháp (requestForBatch) và Sales, thứ tự id tăng - lượt tính chen giữa xếp hàng
@@ -1189,7 +1331,7 @@ export class ProductionInvoicesService implements OnModuleInit {
     };
     solver.solverMachine ??= proposal.usedMachine ?? undefined;
     const overrideEvidence = await this.buildOverrideEvidence([itemId], solver, proposal.id);
-    const proposalWorkshopId = await this.requireProposalWorkshopId(proposal.solverOptions);
+    const proposalWorkshopId = await this.requireProposalWorkshopId(proposal);
     const item = await this.prisma.productionInvoiceItem.findUnique({
       where: { id: bigId },
       include: { mfgProduct: { select: { factoryCode: true } } },
@@ -2233,6 +2375,7 @@ export class ProductionInvoicesService implements OnModuleInit {
       orderBy: { cuttingRecheckRequiredAt: 'desc' },
       include: { items: { include: { workshop: true } } },
     });
+    const sourceOf = await this.loadCutSources();
     return rows.map(
       (pi) =>
         new CuttingRecheckPendingResponseDto({
@@ -2240,6 +2383,7 @@ export class ProductionInvoicesService implements OnModuleInit {
           piCode: pi.code,
           displayCode: lenhDisplayCode(pi, pi.items),
           workshopName: pi.items.find((it) => it.workshop)?.workshop?.name ?? null,
+          cutSource: sourceOf(workshopIdOfItems(pi.items)),
           requiredAt: (pi.cuttingRecheckRequiredAt ?? pi.updatedAt).toISOString(),
         }),
     );
@@ -2325,17 +2469,24 @@ export class ProductionInvoicesService implements OnModuleInit {
           it.prodApprovalStatus === ProdApprovalStatus.WAITING_BOSS ||
           it.prodApprovalStatus === ProdApprovalStatus.APPROVED,
       );
-    const currentWorkshopId = pi.items.find((it) => it.workshopId != null)?.workshopId ?? null;
+    const currentWorkshopId = workshopIdOfItems(pi.items);
+    const importMode = await this.isCutImportMode(currentWorkshopId);
     // Lệnh đã đổi về đúng xưởng đã tính phương án mà vẫn thiếu: tồn xưởng đó đổi, không phải do đổi xưởng.
     if (oldWorkshopId != null && currentWorkshopId === oldWorkshopId) {
       const retry = waiting ? 'bấm "Trả lệnh về" ở Lệnh sản xuất' : 'nhờ Giám đốc bấm Từ chối lệnh';
       throw new ConflictException(
-        `Chưa lưu được "Đã kiểm": tồn kho ${oldName} đã thay đổi từ lúc tính phương án cắt của lệnh ${displayCode} - ${reason}. Cách xử lý: ${retry} để QLSX tính lại phương án với tồn mới.`,
+        `Chưa lưu được "Đã kiểm": tồn kho ${oldName} đã thay đổi từ lúc tính phương án cắt của lệnh ${displayCode} - ${reason}. Cách xử lý: ${retry} ${
+          importMode
+            ? `rồi ${recutHint(CutPlanSource.IMPORT)}`
+            : 'để QLSX tính lại phương án với tồn mới'
+        }.`,
       );
     }
-    const how = waiting
-      ? `đổi lệnh về lại ${oldName}, hoặc bấm "Trả lệnh về" ở Lệnh sản xuất để QLSX tính lại theo ${newName}.`
-      : `đổi lệnh về lại ${oldName}, hoặc nhờ Giám đốc bấm Từ chối lệnh để QLSX tính lại phương án theo ${newName}.`;
+    const back = waiting ? 'bấm "Trả lệnh về" ở Lệnh sản xuất' : 'nhờ Giám đốc bấm Từ chối lệnh';
+    const redo = importMode
+      ? `rồi ${recutHint(CutPlanSource.IMPORT)} cho ${newName}`
+      : `để QLSX tính lại ${waiting ? '' : 'phương án '}theo ${newName}`;
+    const how = `đổi lệnh về lại ${oldName}, hoặc ${back} ${redo}.`;
     throw new ConflictException(
       `Chưa lưu được "Đã kiểm": phương án cắt của lệnh ${displayCode} tính theo tồn ${oldName}, sang ${newName} không đủ - ${reason}. Cách xử lý: ${how}`,
     );
@@ -2852,14 +3003,20 @@ export class ProductionInvoicesService implements OnModuleInit {
     const held = targets.find((it) => it.workshopId !== null)?.workshopId ?? null;
     const sentId = workshopId?.trim() ? parseBigIntId(workshopId) : null;
     if (held !== null && sentId !== null && sentId !== held) {
+      const how = (await this.isCutImportMode(sentId))
+        ? `bấm "Trả lệnh về" rồi ${recutHint(CutPlanSource.IMPORT)}`
+        : 'nhờ QLSX tính lại phương án';
       throw new BadRequestException(
-        'Không đổi xưởng lúc gửi Sếp - lệnh đã có xưởng theo phương án cắt; cần xưởng khác thì bấm Đổi xưởng ở lệnh rồi Đã kiểm, hoặc nhờ QLSX tính lại phương án',
+        `Không đổi xưởng lúc gửi Sếp - lệnh đã có xưởng theo phương án cắt; cần xưởng khác thì bấm Đổi xưởng ở lệnh rồi Đã kiểm, hoặc ${how}`,
       );
     }
     const workshopParam = (held ?? sentId)?.toString();
     if (!workshopParam) {
+      const plan = await this.latestInvoicePlan(pi.id);
       throw new BadRequestException(
-        'Lệnh chưa có xưởng - chọn xưởng cho phương án cắt (Tính lại theo xưởng) rồi mới gửi Sếp',
+        plan?.source === CutPlanSource.IMPORT
+          ? `Lệnh chưa có xưởng - bấm "Trả lệnh về" rồi ${recutHint(CutPlanSource.IMPORT)} (chọn xưởng lúc nhập), sau đó mới gửi Sếp`
+          : 'Lệnh chưa có xưởng - chọn xưởng cho phương án cắt (Tính lại theo xưởng) rồi mới gửi Sếp',
       );
     }
     await this.assertSendWorkshopMatchesProposal(pi, workshopParam);
@@ -2966,6 +3123,7 @@ export class ProductionInvoicesService implements OnModuleInit {
       decidedAt,
       decidedById: actorUserId,
     };
+    let returnedCuts: ReturnedImport[] = [];
     await this.prisma.$transaction(async (tx) => {
       // Lọc kèm trạng thái lúc đọc + so count (cùng idiom rejectBatchByQlsx): 1 yêu cầu khác vừa gửi Sếp 1 SKU thì không kéo nhầm ra.
       const { count } = await tx.productionInvoiceItem.updateMany({
@@ -2983,9 +3141,13 @@ export class ProductionInvoicesService implements OnModuleInit {
           `${pi.code} vừa bị 1 yêu cầu khác thay đổi trong lúc KHSX trả lệnh về - tải lại rồi thử lại`,
         );
       }
-      await this.cuttingProposalsService.releaseForInvoice(tx, pi.id);
+      returnedCuts = await this.cuttingProposalsService.releaseForInvoice(tx, pi.id, {
+        reason: `KHSX trả lệnh: ${reason}`,
+        actorUserId,
+      });
       await tx.productionInvoice.delete({ where: { id: pi.id } });
     });
+    await this.cuttingProposalsService.notifyImportsReturned(returnedCuts);
     for (const item of pi.items) {
       await this.auditItemApprovalTransition(item, { ...item, ...data });
     }
@@ -3120,7 +3282,7 @@ export class ProductionInvoicesService implements OnModuleInit {
           actorUserId,
         );
       } else {
-        await this.triggerPostApprovalProposals(pi.id, item.id, productionOrder.id, actorUserId);
+        await this.triggerPostApprovalProposals(pi, item.id, productionOrder.id, actorUserId);
       }
     }
 
@@ -3168,12 +3330,18 @@ export class ProductionInvoicesService implements OnModuleInit {
    * không được phép làm hỏng việc duyệt/tạo lệnh đã ghi xong ở caller, mọi lỗi chỉ log.
    */
   private async triggerPostApprovalProposals(
-    piId: bigint,
+    pi: PIWithRefs,
     itemId: bigint,
     productionOrderId: bigint,
     actorUserId: string,
   ): Promise<void> {
     try {
+      if ((await this.cutSourceOfInvoice(pi)) === CutPlanSource.IMPORT) {
+        // Không có bộ giải để chờ nên tạo dòng mua ngoài sắt ngay.
+        await this.markCutReimport(pi.id, 'Lệnh đã duyệt nhưng chưa có bảng cắt');
+        await this.afterApprovalSteelSettled(pi.id, `PI item ${itemId}`);
+        return;
+      }
       // 2 trigger đề xuất mua còn lại (VTTP + tiêu hao phẳng) CỐ Ý dồn vào onComplete - chờ
       // đề xuất mua sắt tính xong (dù thành công/chặn/lỗi) rồi mới tính, thay vì bắn song song
       // như trước 2026-08-24. Steel chạy nền qua solver ngoài (vài chục giây tới vài phút),
@@ -3182,7 +3350,7 @@ export class ProductionInvoicesService implements OnModuleInit {
       // mua của 1 PI xuất hiện cùng lúc, sau khi phần chậm nhất (sắt) đã xong.
       await this.cuttingProposalsService.requestForOrder(productionOrderId, {
         requestedById: actorUserId,
-        onComplete: () => this.afterApprovalSteelSettled(piId, `PI item ${itemId}`),
+        onComplete: () => this.afterApprovalSteelSettled(pi.id, `PI item ${itemId}`),
       });
     } catch (error) {
       this.logger.error(
@@ -3686,33 +3854,47 @@ export class ProductionInvoicesService implements OnModuleInit {
       ]);
       // Lệnh thường theo luồng cũ: mỗi SKU một phương án cắt, tính xong mới tính dòng mua ngoài sắt.
       if (preSolved?.status !== CuttingProposalStatus.DRAFT && !pi.isMerged) {
-        await this.triggerPostApprovalProposals(pi.id, item.id, orderId, actorUserId);
+        await this.triggerPostApprovalProposals(pi, item.id, orderId, actorUserId);
         return this.toItemResponseDto(item);
       }
       done = `Đã tạo lệnh sản xuất cho SKU ${item.mfgProduct.factoryCode}. `;
     }
+    let importMode = false;
     try {
-      // 26/12/2026: phương án máy tự tính / "Tính lại" xong mà tự duyệt lỗi thì còn nháp - duyệt trước. Duyệt được thì bản tính trước
-      // của lệnh đã bị thay nên không xét nữa.
-      const recalculated = await this.cuttingProposalsService.approveStuckAutoDraft(
-        pi.id,
-        actorUserId,
-      );
-      const draft = recalculated
-        ? await this.cuttingProposalsService.findPreSolvedForInvoice(pi.id)
-        : preSolved;
-      if (draft?.status === CuttingProposalStatus.DRAFT) {
-        await this.approvePreSolvedDraft(pi, draft.id, staleCut, actorUserId);
-      } else if (pi.isMerged && !(await this.cuttingProposalsService.hasCuttingPlan(pi.id))) {
-        // 26/12/2026: phương án bị bỏ lúc lệnh còn thiếu lệnh sản xuất (nạp lại định mức, tạo lệnh lỗi) - tính cho CẢ lệnh, tính riêng SKU
-        // vừa tạo thì các SKU kia không có sắt.
-        await this.assertEveryApprovedSkuOrdered(pi);
-        await this.cuttingProposalsService.requestForInvoice(pi.id, {
-          requestedById: actorUserId,
-          onComplete: () => this.afterApprovalSteelSettled(pi.id, `merged PI ${pi.id}`),
-        });
+      importMode = (await this.cutSourceOfInvoice(pi)) === CutPlanSource.IMPORT;
+      // Lệnh còn dấu mà xưởng đã về ERP tự tính: tính lại ngay, không thử duyệt bản nháp nào trước. Bảng nhập dở mà không duyệt được thì
+      // lần bấm nào cũng lỗi, thống kê Phôi lại không còn màn để xoá nó.
+      if (importMode || !(await this.recutMarkedInvoice(pi, actorUserId))) {
+        // 26/12/2026: phương án máy tự tính / "Tính lại" xong mà tự duyệt lỗi thì còn nháp - duyệt trước. Duyệt được thì bản tính trước
+        // của lệnh đã bị thay nên không xét nữa.
+        const recalculated = await this.cuttingProposalsService.approveStuckAutoDraft(
+          pi.id,
+          actorUserId,
+        );
+        const draft = recalculated
+          ? await this.cuttingProposalsService.findPreSolvedForInvoice(pi.id)
+          : preSolved;
+        if (draft?.status === CuttingProposalStatus.DRAFT) {
+          await this.approvePreSolvedDraft(pi, draft.id, staleCut, actorUserId);
+        } else if (importMode) {
+          await this.markIfNoUsablePlan(pi);
+        } else if (pi.isMerged && !(await this.cuttingProposalsService.hasCuttingPlan(pi.id))) {
+          // 26/12/2026: phương án bị bỏ lúc lệnh còn thiếu lệnh sản xuất (nạp lại định mức, tạo lệnh lỗi) - tính cho CẢ lệnh, tính riêng
+          // SKU vừa tạo thì các SKU kia không có sắt.
+          await this.assertEveryApprovedSkuOrdered(pi);
+          await this.cuttingProposalsService.requestForInvoice(pi.id, {
+            requestedById: actorUserId,
+            onComplete: () => this.afterApprovalSteelSettled(pi.id, `merged PI ${pi.id}`),
+          });
+        }
       }
     } catch (error) {
+      // Phương án ERP còn nháp mà không duyệt được nữa: câu báo chỉ sang "Nhập bảng cắt" nên lệnh phải có mặt ở đó. Giữ nguyên lỗi gốc.
+      if (importMode) {
+        await this.markIfNoUsablePlan(pi).catch((e: Error) =>
+          this.logger.warn(`Chưa đánh dấu lệnh ${pi.id} cần nhập bảng cắt: ${e.message}`),
+        );
+      }
       await this.rethrowAfterNonSteel(
         pi.id,
         `PI item ${item.id}`,
@@ -3738,6 +3920,17 @@ export class ProductionInvoicesService implements OnModuleInit {
       'PI_PRODUCTION_ORDER_FAILED',
     ]);
     return this.toItemResponseDto(item);
+  }
+
+  /**
+   * "Tạo lại" ở xưởng nhập bảng cắt từ tool (29/12/2026): lệnh chưa có bảng nào dùng được thì đưa vào "Cần nhập lại" cho thống kê Phôi, kể
+   * cả khi còn phương án ERP nháp / lỗi từ trước lúc gạt xưởng. Lỗi đánh dấu ném ra cho người bấm biết.
+   */
+  private async markIfNoUsablePlan(pi: PIWithRefs): Promise<void> {
+    if (!(await this.cuttingProposalsService.lacksImportedPlan(pi.id, pi.code))) return;
+    // Còn SKU chưa có lệnh sản xuất thì bảng cắt nhập vào sẽ thiếu sắt của SKU đó.
+    await this.assertEveryApprovedSkuOrdered(pi);
+    await this.cutReimport!.mark(pi.id, 'Lệnh chưa có bảng cắt dùng được');
   }
 
   /**
@@ -3784,10 +3977,10 @@ export class ProductionInvoicesService implements OnModuleInit {
 
   /**
    * "Tạo lại" duyệt phương án tính trước còn nháp (26/12/2026). Không duyệt được vì phương án đã cũ thì 409 chỉ sang "Tính lại" và đánh dấu
-   * bản nháp để màn Cắt sắt có nút đó ngay.
+   * bản nháp để màn Cắt sắt có nút đó ngay; xưởng nhập bảng cắt từ tool thì đánh dấu lệnh cần nhập lại.
    */
   private async approvePreSolvedDraft(
-    pi: Parameters<ProductionInvoicesService['assertEveryApprovedSkuOrdered']>[0] & { id: bigint },
+    pi: PIWithRefs,
     proposalId: bigint,
     staleCut: boolean,
     actorUserId: string,
@@ -3797,8 +3990,9 @@ export class ProductionInvoicesService implements OnModuleInit {
       { productionInvoiceId: pi.id },
       pi.code,
     );
+    const source = await this.cutSourceOfInvoice(pi);
     try {
-      if (staleCut) throw new ConflictException(cutBeforeCancelMessage(pi.code));
+      if (staleCut) throw new ConflictException(cutBeforeCancelMessage(pi.code, source));
       // Quản lý 07/12: tồn đổi thì chặn duyệt, báo tính lại. approve() tự chặn khi lệch định mức / số bộ của lệnh sản xuất.
       const short = await this.cuttingProposalsService.preSolvedStockShortReasonFor(
         proposalId,
@@ -3806,23 +4000,144 @@ export class ProductionInvoicesService implements OnModuleInit {
       );
       if (short) {
         throw new ConflictException(
-          `${pi.code}: tồn kho đã đổi sau khi tính phương án cắt (${short}) - vào Cắt sắt bấm Tính lại`,
+          `${pi.code}: tồn kho đã đổi sau khi tính phương án cắt (${short}) - ${recutHint(source)}`,
         );
       }
       await this.cuttingProposalsService.approve(proposalId.toString(), actorUserId);
     } catch (error) {
       await this.cuttingProposalsService.markPreSolvedApproveFailed(proposalId, error, actorUserId);
+      const importMode = error instanceof ConflictException && source === CutPlanSource.IMPORT;
+      if (importMode) await this.markCutReimport(pi.id, 'Bảng cắt cũ không dùng được nữa');
       // Đã "Tính lại" rồi mà phương án mới không tự duyệt được: bảo Tính lại nữa là đi vòng.
       const rejected =
         error instanceof ConflictException &&
         (await this.cuttingProposalsService.recalcRejectedReason(pi.id));
       if (rejected) {
         throw new ConflictException(
-          `${pi.code}: phương án tính trước không duyệt được nữa, phương án tính lại cũng chưa duyệt được: ${rejected}. Lệnh này cần quản lý quyết định cách cắt`,
+          `${pi.code}: phương án tính trước không duyệt được nữa, phương án tính lại cũng chưa duyệt được: ${rejected}. ${
+            importMode
+              ? `Lệnh này cần bảng cắt mới - ${recutHint(CutPlanSource.IMPORT)}`
+              : 'Lệnh này cần quản lý quyết định cách cắt'
+          }`,
         );
       }
       throw error;
     }
+    // Dấu đã đọc lúc đầu là của lần bấm trước, khi bảng này chưa duyệt được.
+    if (pi.cutReimportAt) await this.cutReimport!.settle(pi.id, pi.cutReimportAt);
+  }
+
+  /**
+   * "Tạo lại" cho lệnh còn dấu "cần nhập lại bảng cắt" mà xưởng của lệnh đã về ERP tự tính (29/12/2026): thống kê Phôi không nhập được nữa
+   * nên ERP tính lại, kể cả khi bản tính trước còn nháp (có dấu nghĩa là bản đó không dùng được). Lệnh đã có phương án được duyệt thì cổng tự
+   * duyệt chặn bản mới, phải duyệt thay như lượt huỷ SKU. Duyệt xong thì approve() tự bỏ dấu. false = lệnh không có dấu, hoặc đã xuất sắt
+   * nên giữ phương án cũ (bỏ dấu luôn).
+   */
+  private async recutMarkedInvoice(pi: PIWithRefs, actorUserId: string): Promise<boolean> {
+    if (!pi.cutReimportAt) return false;
+    if ((await this.prisma.steelIssue.count({ where: { productionInvoiceId: pi.id } })) > 0) {
+      await this.cutReimport!.closeFinished(pi.id);
+      return false;
+    }
+    const slips = await loadPendingSteelSlips(this.prisma, pi.id);
+    if (slips.length > 0) throw new ConflictException(pendingSlipMessage(slips));
+    await this.assertEveryApprovedSkuOrdered(pi);
+    const invoicePlans = await this.prisma.cuttingProposal.findMany({
+      where: { productionInvoiceId: pi.id, status: { not: CuttingProposalStatus.SUPERSEDED } },
+      select: { status: true },
+    });
+    // Lệnh cắt riêng tạo từ phương án tính trước cũng neo cả lệnh: phải tính lại ở đúng neo đó thì bản cũ mới bị thay.
+    if (!pi.isMerged && invoicePlans.length === 0) {
+      const orders = await this.prisma.productionOrder.findMany({
+        where: {
+          productionInvoiceItem: { productionInvoiceId: pi.id, cancelledAt: null },
+          floorStage: { not: ProductionOrderFloorStage.FINISHED },
+          ...NOT_CANCELLED_ORDER,
+          // SKU đã có phương án được duyệt sau lúc đánh dấu thì xong phần nó.
+          cuttingProposals: {
+            none: {
+              status: CuttingProposalStatus.APPROVED,
+              requestedAt: { gte: pi.cutReimportAt },
+            },
+          },
+        },
+        orderBy: { id: 'asc' },
+        select: {
+          id: true,
+          _count: {
+            select: { cuttingProposals: { where: { status: CuttingProposalStatus.APPROVED } } },
+          },
+        },
+      });
+      for (const { id, _count } of orders) {
+        await this.recutAnchor(
+          pi,
+          { productionOrderId: id },
+          _count.cuttingProposals > 0,
+          actorUserId,
+        );
+      }
+      return true;
+    }
+    const replaces = invoicePlans.some((p) => p.status === CuttingProposalStatus.APPROVED);
+    await this.recutAnchor(pi, { productionInvoiceId: pi.id }, replaces, actorUserId);
+    return true;
+  }
+
+  /** ERP tính lại ở một neo. `replaces`: neo đã có phương án được duyệt nên tính xong phải duyệt thay. */
+  private async recutAnchor(
+    pi: PIWithRefs,
+    anchor: { productionInvoiceId: bigint } | { productionOrderId: bigint },
+    replaces: boolean,
+    actorUserId: string,
+  ): Promise<void> {
+    await this.cuttingProposalsService.assertNotRecalculating(anchor, pi.code);
+    let proposalId: bigint | null = null;
+    const options = {
+      requestedById: actorUserId,
+      replacesApproved: replaces,
+      onComplete: async () => {
+        if (replaces && proposalId != null) {
+          await this.approveRecut(pi.id, proposalId, actorUserId);
+        }
+        await this.afterApprovalSteelSettled(pi.id, `tính lại cắt lệnh ${pi.id}`);
+      },
+    };
+    const created =
+      'productionOrderId' in anchor
+        ? await this.cuttingProposalsService.requestForOrder(anchor.productionOrderId, options)
+        : await this.cuttingProposalsService.requestForInvoice(anchor.productionInvoiceId, options);
+    proposalId = BigInt(created.id);
+  }
+
+  /** Duyệt thay phương án cũ bằng bản vừa tính lại; không thay được thì giữ bản cũ và báo Admin. */
+  private async approveRecut(piId: bigint, proposalId: bigint, actorUserId: string): Promise<void> {
+    const hasIssued = async () =>
+      (await this.prisma.steelIssue.count({ where: { productionInvoiceId: piId } })) > 0;
+    let failure: unknown;
+    try {
+      if (!(await hasIssued())) {
+        const slips = await loadPendingSteelSlips(this.prisma, piId);
+        if (slips.length > 0) throw new ConflictException(pendingSlipMessage(slips));
+        const res = await this.cuttingProposalsService.approveCancellationReplan(
+          proposalId,
+          actorUserId,
+        );
+        if (res.approved || res.superseded) return;
+        failure = new ConflictException(res.reason ?? 'không rõ lý do');
+      }
+    } catch (error) {
+      failure = error;
+    }
+    // Đã xuất sắt thì tổ cắt cắt hết theo bảng cũ: không còn gì phải nhập lại, Admin cũng không có việc gì.
+    if (await hasIssued()) {
+      await this.cutReimport!.closeFinished(piId);
+      return;
+    }
+    this.logger.warn(`Không thay phương án cắt của lệnh ${piId}: ${(failure as Error).message}`);
+    await this.cuttingProposalsService.notifyAutoApproveFailed(proposalId, failure, {
+      oldPlanKept: true,
+    });
   }
 
   /** Mã SKU đã duyệt, chưa huỷ mà chưa có lệnh sản xuất (26/12/2026). */
@@ -3982,6 +4297,7 @@ export class ProductionInvoicesService implements OnModuleInit {
     const item = await this.findItemOrThrow(pi.id, itemId);
     this.assertItemStatus(item, ProdApprovalStatus.WAITING_QLSX);
     await this.assertCanManageItems(actorUserId, [item], 'lệnh này');
+    const imported = await this.isCutImportMode(workshopIdOfItems(pi.items));
 
     const data = {
       productionInvoiceId: null,
@@ -3990,6 +4306,7 @@ export class ProductionInvoicesService implements OnModuleInit {
       decidedAt: new Date(),
       decidedById: actorUserId,
     };
+    let returnedCuts: ReturnedImport[] = [];
     const updated = await this.prisma.$transaction(async (tx) => {
       const { count } = await tx.productionInvoiceItem.updateMany({
         where: { id: item.id, prodApprovalStatus: ProdApprovalStatus.WAITING_QLSX },
@@ -4005,11 +4322,15 @@ export class ProductionInvoicesService implements OnModuleInit {
       });
       if (remaining === 0) {
         // Phương án cắt tính trước (nếu có) trỏ FK vào PI - gỡ ra (SUPERSEDED) trước khi xoá PI.
-        await this.cuttingProposalsService.releaseForInvoice(tx, pi.id);
+        returnedCuts = await this.cuttingProposalsService.releaseForInvoice(tx, pi.id, {
+          reason: `QLSX từ chối: ${reason}`,
+          actorUserId,
+        });
         await tx.productionInvoice.delete({ where: { id: pi.id } });
       }
       return { ...item, ...data };
     });
+    await this.cuttingProposalsService.notifyImportsReturned(returnedCuts);
     await this.auditItemApprovalTransition(item, updated);
     // Item vừa rời WAITING_QLSX (kéo theo có thể đã xoá luôn PI ở trên nếu hết SKU) - `pi.id` vẫn
     // dùng được để đóng/tạo thông báo dù PI đã bị xoá (Notification không ràng buộc khoá ngoại tới
@@ -4029,6 +4350,7 @@ export class ProductionInvoicesService implements OnModuleInit {
         piRawCode: pi.code,
         count: 1,
         reason,
+        ...(imported && { imported }),
       },
       undefined,
       actorUserId,
@@ -4091,6 +4413,8 @@ export class ProductionInvoicesService implements OnModuleInit {
         },
       }),
     );
+    const imported = await this.isCutImportMode(workshopIdOfItems(pi.items));
+    let returnedCuts: ReturnedImport[] = [];
     await this.prisma.$transaction(async (tx) => {
       const { count } = await tx.productionInvoiceItem.updateMany({
         where: { id: { in: itemIds }, prodApprovalStatus: ProdApprovalStatus.WAITING_QLSX },
@@ -4107,9 +4431,13 @@ export class ProductionInvoicesService implements OnModuleInit {
           `${pi.code} đã bị 1 yêu cầu khác xử lý một phần trong lúc QLSX từ chối cả phiếu - không ghi đè`,
         );
       }
-      await this.cuttingProposalsService.releaseForInvoice(tx, pi.id);
+      returnedCuts = await this.cuttingProposalsService.releaseForInvoice(tx, pi.id, {
+        reason: `QLSX từ chối: ${reason}`,
+        actorUserId,
+      });
       await tx.productionInvoice.delete({ where: { id: pi.id } });
     });
+    await this.cuttingProposalsService.notifyImportsReturned(returnedCuts);
     for (const t of transitions) {
       await this.auditItemApprovalTransition(t.before, t.after);
     }
@@ -4126,6 +4454,7 @@ export class ProductionInvoicesService implements OnModuleInit {
         piRawCode: pi.code,
         count: itemIds.length,
         reason,
+        ...(imported && { imported }),
       },
       undefined,
       actorUserId,
@@ -4153,6 +4482,7 @@ export class ProductionInvoicesService implements OnModuleInit {
     this.assertNotMergedForSingleReject(pi, 'rejectBatch');
     const item = await this.findItemOrThrow(pi.id, itemId);
     this.assertItemStatus(item, ProdApprovalStatus.WAITING_BOSS);
+    const imported = await this.isCutImportMode(workshopIdOfItems(pi.items));
 
     const data = {
       productionInvoiceId: null,
@@ -4161,6 +4491,7 @@ export class ProductionInvoicesService implements OnModuleInit {
       decidedAt: new Date(),
       decidedById: actorUserId,
     };
+    let returnedCuts: ReturnedImport[] = [];
     const updated = await this.prisma.$transaction(async (tx) => {
       const { count } = await tx.productionInvoiceItem.updateMany({
         where: { id: item.id, prodApprovalStatus: ProdApprovalStatus.WAITING_BOSS },
@@ -4187,11 +4518,15 @@ export class ProductionInvoicesService implements OnModuleInit {
       });
       if (remaining === 0) {
         // Phương án cắt tính trước (nếu có) trỏ FK vào PI - gỡ ra (SUPERSEDED) trước khi xoá PI.
-        await this.cuttingProposalsService.releaseForInvoice(tx, pi.id);
+        returnedCuts = await this.cuttingProposalsService.releaseForInvoice(tx, pi.id, {
+          reason: `Sếp từ chối: ${reason}`,
+          actorUserId,
+        });
         await tx.productionInvoice.delete({ where: { id: pi.id } });
       }
       return { ...item, ...data };
     });
+    await this.cuttingProposalsService.notifyImportsReturned(returnedCuts);
     await this.auditItemApprovalTransition(item, updated);
     const stillWaitingBoss = pi.items.some(
       (it) => it.id !== item.id && it.prodApprovalStatus === ProdApprovalStatus.WAITING_BOSS,
@@ -4208,6 +4543,7 @@ export class ProductionInvoicesService implements OnModuleInit {
         piRawCode: pi.code,
         count: 1,
         reason,
+        ...(imported && { imported }),
       },
       undefined,
       actorUserId,
@@ -4352,10 +4688,15 @@ export class ProductionInvoicesService implements OnModuleInit {
       return this.toResponseDto(await this.findOneOrThrow(piId));
     }
     try {
-      await this.cuttingProposalsService.requestForInvoice(pi.id, {
-        requestedById: actorUserId,
-        onComplete: () => this.afterApprovalSteelSettled(pi.id, `merged PI ${pi.id}`),
-      });
+      if ((await this.cutSourceOfInvoice(pi)) === CutPlanSource.IMPORT) {
+        await this.markCutReimport(pi.id, 'Lệnh đã duyệt nhưng chưa có bảng cắt');
+        await this.afterApprovalSteelSettled(pi.id, `merged PI ${pi.id}`);
+      } else {
+        await this.cuttingProposalsService.requestForInvoice(pi.id, {
+          requestedById: actorUserId,
+          onComplete: () => this.afterApprovalSteelSettled(pi.id, `merged PI ${pi.id}`),
+        });
+      }
     } catch (error) {
       this.logger.error(
         `Auto cutting-proposal trigger failed for merged PI ${pi.id}: ${(error as Error).message}`,
@@ -4414,6 +4755,8 @@ export class ProductionInvoicesService implements OnModuleInit {
         },
       }),
     );
+    const imported = await this.isCutImportMode(workshopIdOfItems(pi.items));
+    let returnedCuts: ReturnedImport[] = [];
     await this.prisma.$transaction(async (tx) => {
       const { count } = await tx.productionInvoiceItem.updateMany({
         where: { id: { in: itemIds }, prodApprovalStatus: ProdApprovalStatus.WAITING_BOSS },
@@ -4440,9 +4783,13 @@ export class ProductionInvoicesService implements OnModuleInit {
         rejectedById: actorUserId,
         rejectedAt: decidedAt,
       });
-      await this.cuttingProposalsService.releaseForInvoice(tx, pi.id);
+      returnedCuts = await this.cuttingProposalsService.releaseForInvoice(tx, pi.id, {
+        reason: `Sếp từ chối: ${reason}`,
+        actorUserId,
+      });
       await tx.productionInvoice.delete({ where: { id: pi.id } });
     });
+    await this.cuttingProposalsService.notifyImportsReturned(returnedCuts);
     for (const t of transitions) {
       await this.auditItemApprovalTransition(t.before, t.after);
     }
@@ -4459,6 +4806,7 @@ export class ProductionInvoicesService implements OnModuleInit {
         piRawCode: pi.code,
         count: itemIds.length,
         reason,
+        ...(imported && { imported }),
       },
       undefined,
       actorUserId,
@@ -5477,8 +5825,10 @@ export class ProductionInvoicesService implements OnModuleInit {
   private async toResponseDtoWithProposalStatus(
     pi: PIWithProposalStatus,
     activeRevisionByProductIn?: Map<string, bigint>,
+    cutPlansIn?: CutPlans,
   ): Promise<ProductionInvoiceResponseDto> {
     const dto = this.toResponseDto(pi);
+    const cutPlans = cutPlansIn ?? (await this.loadCutPlans([pi]));
     dto.cuttingRecheckedByName = pi.cuttingRecheckedBy
       ? `${pi.cuttingRecheckedBy.lastName} ${pi.cuttingRecheckedBy.firstName}`.trim()
       : null;
@@ -5489,7 +5839,23 @@ export class ProductionInvoicesService implements OnModuleInit {
     // Phương án neo PI: PI gộp (luồng cũ) HOẶC bất kỳ PI nào tạo từ phương án tính trước (luồng
     // "Solve trước", 2026-09-30, kể cả PI cắt riêng). PI cắt riêng theo luồng cũ không có phương án
     // neo PI (chúng neo PO) nên mảng rỗng -> rơi về nhánh productionOrder như trước.
-    const piLevelProposal = pi.cuttingProposals?.[0];
+    const piLevelProposal = shownProposal(
+      pi.cuttingProposals?.[0],
+      cutPlans.drafts.get(`pi:${pi.id}`),
+    );
+    // Đã xuất sắt / huỷ / xong thì lệnh giữ bảng cũ; dấu còn lại chờ lượt mở màn Nhập bảng cắt dọn, không hiện ra nữa.
+    const settled =
+      (pi._count?.steelIssues ?? 0) > 0 ||
+      pi.status === ProductionInvoiceStatus.CANCELLED ||
+      pi.status === ProductionInvoiceStatus.DONE;
+    dto.cutReimport =
+      pi.cutReimportAt && !settled
+        ? {
+            reason: pi.cutReimportReason ?? 'Bảng cắt cũ không dùng được nữa',
+            at: pi.cutReimportAt.toISOString(),
+            source: cutPlans.sourceOf(workshopIdOfItems(pi.items)),
+          }
+        : null;
     dto.cuttingPlan = piLevelProposal
       ? {
           proposalId: piLevelProposal.id.toString(),
@@ -5499,12 +5865,14 @@ export class ProductionInvoicesService implements OnModuleInit {
             ? Number(piLevelProposal.wastePercentage)
             : null,
           hasOverThreshold: piLevelProposal.hasOverThreshold ?? false,
+          extraSegments: extraSegmentsOf(piLevelProposal.importInfo),
           // Máy THỰC SỰ đã dùng ở lượt tính (2026-10-23), khác `solverMachine` của PI vốn null khi KHSX
           // để theo mặc định công ty. Nguồn đáng tin nhất là requestParams.machine: runSolverAndSave ghi
           // body ĐÃ resolve (đợt ?? mặc định công ty) ngay trước khi gọi solver, nên có cả khi đang
           // tính. Thiếu (phương án tính trước khi có máy cắt) -> máy của PI -> MC Laser, vì mọi phương
           // án trước tính năng này đều là MC Laser.
           machine: this.machineOfProposal(piLevelProposal.requestParams, pi.solverMachine),
+          source: piLevelProposal.source ?? CutPlanSource.SOLVER,
         }
       : null;
 
@@ -5520,7 +5888,14 @@ export class ProductionInvoicesService implements OnModuleInit {
 
     dto.items.forEach((itemDto, i) => {
       const productionOrder = pi.items[i].productionOrder;
-      const proposal = piLevelProposal ?? productionOrder?.cuttingProposals[0];
+      const proposal =
+        piLevelProposal ??
+        (productionOrder
+          ? shownProposal(
+              productionOrder.cuttingProposals[0],
+              cutPlans.drafts.get(`po:${productionOrder.id}`),
+            )
+          : undefined);
       itemDto.cuttingProposalStatus = proposal?.status ?? null;
       itemDto.cuttingProposalRequestedAt = proposal?.requestedAt ?? null;
       itemDto.productionOrderId = productionOrder?.id?.toString() ?? null;
@@ -5546,12 +5921,70 @@ export class ProductionInvoicesService implements OnModuleInit {
     return dto;
   }
 
+  /**
+   * Phần nạp chung cho cả trang lệnh: bảng nhập còn nháp (bỏ bản nhập lại chưa duyệt được của neo đã có bảng được duyệt: lệnh vẫn đang dùng
+   * bảng cũ) và nguồn bảng cắt của các xưởng, chỉ đọc cấu hình khi có lệnh còn dấu cần nhập lại.
+   */
+  private async loadCutPlans(pis: PIWithProposalStatus[]): Promise<CutPlans> {
+    const out: CutPlans = {
+      drafts: new Map(),
+      sourceOf: pis.some((pi) => pi.cutReimportAt)
+        ? await this.loadCutSources()
+        : () => CutPlanSource.SOLVER,
+    };
+    if (pis.length === 0) return out;
+    const ids = pis.map((pi) => pi.id);
+    const rows = await this.prisma.cuttingProposal.findMany({
+      where: {
+        AND: [
+          {
+            OR: [
+              { productionInvoiceId: { in: ids } },
+              { productionOrder: { productionInvoiceItem: { productionInvoiceId: { in: ids } } } },
+            ],
+          },
+          {
+            OR: [
+              { status: CuttingProposalStatus.APPROVED },
+              { status: CuttingProposalStatus.DRAFT, source: CutPlanSource.IMPORT },
+            ],
+          },
+        ],
+      },
+      orderBy: [{ requestedAt: 'desc' }, { id: 'desc' }],
+      select: {
+        id: true,
+        status: true,
+        source: true,
+        requestedAt: true,
+        productionInvoiceId: true,
+        productionOrderId: true,
+        totalBarsAll: true,
+        wastePercentage: true,
+        hasOverThreshold: true,
+        requestParams: true,
+        importInfo: true,
+      },
+    });
+    const anchorOf = (r: (typeof rows)[number]) =>
+      r.productionInvoiceId != null ? `pi:${r.productionInvoiceId}` : `po:${r.productionOrderId}`;
+    const approved = new Set(
+      rows.filter((r) => r.status === CuttingProposalStatus.APPROVED).map(anchorOf),
+    );
+    for (const row of rows) {
+      const key = anchorOf(row);
+      if (!approved.has(key) && !out.drafts.has(key)) out.drafts.set(key, row);
+    }
+    return out;
+  }
+
   private machineOfProposal(
     requestParams: unknown,
     piMachine: SolverMachine | null,
-  ): SolverMachine {
+  ): SolverMachine | 'laser_tu_dong' {
     const used = (requestParams as { machine?: unknown } | null)?.machine;
     if (used === SolverMachine.laser || used === SolverMachine.tu_dong) return used;
+    if (used === 'laser_tu_dong') return used;
     return piMachine ?? SolverMachine.laser;
   }
 
