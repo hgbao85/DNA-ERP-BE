@@ -355,7 +355,7 @@ export class BossRejectionsService {
 
   private fullName(u: { firstName: string | null; lastName: string | null } | null): string {
     if (!u) return '';
-    return [u.firstName, u.lastName].filter(Boolean).join(' ').trim();
+    return [u.lastName, u.firstName].filter(Boolean).join(' ').trim();
   }
 
   private parseSnapshot(raw: unknown): BossRejectionSkuDto[] {

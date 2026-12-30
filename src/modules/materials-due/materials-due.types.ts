@@ -76,7 +76,7 @@ export interface MaterialsDueRow {
   supplierOrderCode: string | null;
   /** Id đơn đặt hàng NCC (đơn chưa huỷ) - FE mở thẳng dòng ở màn Nhập kho; null = chưa vào đơn. */
   supplierOrderId?: string | null;
-  /** Người mua phụ trách (`Material.buyerId`) + tên hiển thị "firstName lastName". */
+  /** Người mua phụ trách (`Material.buyerId`) + tên hiển thị "Họ Tên" (lastName firstName). */
   buyerId: string | null;
   buyerName: string | null;
   /** Kho nhận thật: `receiveWarehouseCode ?? Material.warehouse.code` (như receiveItem / Bảng mốc). */

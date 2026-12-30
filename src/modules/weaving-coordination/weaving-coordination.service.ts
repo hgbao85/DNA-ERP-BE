@@ -122,7 +122,7 @@ export interface WeavingFollowUpView {
 
 const pointName = (p: { code: string; fullName: string | null }) => p.fullName?.trim() || p.code;
 const userName = (u: { firstName: string; lastName: string }) =>
-  `${u.firstName} ${u.lastName}`.trim();
+  `${u.lastName} ${u.firstName}`.trim();
 
 /**
  * Điều phối đan (25/11/2026, docs THIET-KE-DIEU-PHOI-DAN): bảng theo dõi điểm đan (Đ1, chỉ xem) + ghi chú làm việc có lời hẹn

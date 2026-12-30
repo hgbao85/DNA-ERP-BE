@@ -377,7 +377,7 @@ export class PlanFileImportService {
         actorId: actor.id,
         params: {
           fileName,
-          actorName: user ? `${user.firstName} ${user.lastName}`.trim() : 'KHSX',
+          actorName: user ? `${user.lastName} ${user.firstName}`.trim() : 'KHSX',
           lenhCount: new Set(result.applied.map((c) => c.lenhCode)).size,
           skuCount: result.applied.length,
           late: [...lateByLenh]

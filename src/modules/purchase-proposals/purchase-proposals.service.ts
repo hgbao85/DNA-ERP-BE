@@ -1636,7 +1636,7 @@ export class PurchaseProposalsService {
             receivedQty: r.receivedQty.toNumber(),
             receiptFileUrl: r.receiptFileUrl,
             receivedByName: r.receivedBy
-              ? `${r.receivedBy.firstName} ${r.receivedBy.lastName}`.trim()
+              ? `${r.receivedBy.lastName} ${r.receivedBy.firstName}`.trim()
               : null,
             receivedAt: r.receivedAt,
             receiptId: r.receiptId?.toString() ?? null,

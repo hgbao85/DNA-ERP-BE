@@ -1088,7 +1088,7 @@ export class StockLedgerService {
       createdAt: row.createdAt,
       createdById: row.createdById,
       createdByName: row.createdBy
-        ? `${row.createdBy.firstName} ${row.createdBy.lastName}`.trim()
+        ? `${row.createdBy.lastName} ${row.createdBy.firstName}`.trim()
         : null,
       stockLengthMm: row.stockLengthMm,
       spec: row.spec,

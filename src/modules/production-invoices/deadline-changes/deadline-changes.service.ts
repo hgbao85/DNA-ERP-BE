@@ -124,7 +124,7 @@ const isValidDay = (s: unknown): s is string => {
 const dm = (day: string | null | undefined) =>
   day ? `${day.slice(8, 10)}/${day.slice(5, 7)}` : '(chưa có)';
 const userName = (u: { firstName: string; lastName: string }) =>
-  `${u.firstName} ${u.lastName}`.trim();
+  `${u.lastName} ${u.firstName}`.trim();
 const userRef = (u: { id: string; firstName: string; lastName: string }): UserRef => ({
   id: u.id,
   name: userName(u),

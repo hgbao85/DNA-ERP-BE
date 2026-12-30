@@ -2028,16 +2028,16 @@ describe('WarehouseTransfersService', () => {
     it('trả kèm tên người tạo/xác nhận/từ chối khi relation có dữ liệu', async () => {
       prisma.warehouseTransfer.findUnique.mockResolvedValue(
         transferRow({
-          createdBy: { firstName: 'Văn', lastName: 'A' },
-          confirmedBy: { firstName: 'Thị', lastName: 'Hoa' },
+          createdBy: { firstName: 'A', lastName: 'Nguyễn Văn' },
+          confirmedBy: { firstName: 'Hoa', lastName: 'Lê Thị' },
           rejectedBy: null,
         }),
       );
 
       const result = await service.findOne('50', null);
 
-      expect(result.createdByName).toBe('Văn A');
-      expect(result.confirmedByName).toBe('Thị Hoa');
+      expect(result.createdByName).toBe('Nguyễn Văn A');
+      expect(result.confirmedByName).toBe('Lê Thị Hoa');
       expect(result.rejectedByName).toBeNull();
     });
   });

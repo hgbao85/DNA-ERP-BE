@@ -453,7 +453,7 @@ export class OfficeSuppliesService {
       note: entry.note,
       createdByUserId: entry.createdByUserId,
       createdByUserName: entry.createdByUser
-        ? `${entry.createdByUser.firstName} ${entry.createdByUser.lastName}`
+        ? `${entry.createdByUser.lastName} ${entry.createdByUser.firstName}`.trim()
         : null,
       createdAt: entry.createdAt,
     });

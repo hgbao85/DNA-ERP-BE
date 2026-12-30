@@ -312,7 +312,7 @@ describe('PlanFileImportService', () => {
         actorId: 'khsx-1',
         params: {
           fileName: 'KE_HOACH.xlsx',
-          actorName: 'Lan Nguyễn',
+          actorName: 'Nguyễn Lan',
           lenhCount: 2,
           skuCount: 3,
           late: [{ lenhCode: 'GP-206', days: 5 }],
