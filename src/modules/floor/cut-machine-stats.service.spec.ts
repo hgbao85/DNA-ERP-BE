@@ -252,6 +252,25 @@ describe('CutMachineStatsService', () => {
       expect(po.days[0].bars).toBe(8.3);
     });
 
+    it('đoạn cắt xéo: số cây tính theo số mm thật chiếm trên cây, số mét vẫn theo chiều dài đoạn', async () => {
+      proposals = [
+        {
+          productionInvoiceId: 100n,
+          productionOrder: null,
+          lines: [
+            {
+              materialId: 7n,
+              bestStockLengthMm: 6000,
+              pieceSummary: [{ size: 1000, produced: 100, barMm: 900 }],
+            },
+          ],
+        },
+      ];
+      const [day] = (await service.getStats('u1', {})).days;
+      expect(day.bars).toBe(Math.round(((100 * 901) / 5990) * 10) / 10);
+      expect(day).toMatchObject({ segments: 100, meters: 100 });
+    });
+
     it('cỡ đoạn chỉ cắt tay từ phôi dư không tính vào số cây, số đoạn của máy', async () => {
       const plan = (pieceSummary: unknown) => [
         {

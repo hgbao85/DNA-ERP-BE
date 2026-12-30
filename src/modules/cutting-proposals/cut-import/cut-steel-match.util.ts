@@ -42,6 +42,12 @@ export function fileSteelKey(text: string): SteelKey | null {
   return { key: `${kind}${size.join('-')}`, zem };
 }
 
+/** Bề rộng lớn nhất của cây sắt (mm); null = không đọc được cỡ. */
+export function steelWidthMm(key: SteelKey | null): number | null {
+  const sizes = key?.key.match(/\d+(?:\.\d+)?/g)?.map(Number) ?? [];
+  return sizes.length > 0 ? Math.max(...sizes) : null;
+}
+
 /** Sheet sắt lá ("LA 20x3"): pát, la là linh kiện theo định mức, không vào bảng cắt sắt cây (chốt 21/10/2026). */
 export function isPlateSteel(text: string): boolean {
   return /^LA ?\d/u.test(cleanText(text.slice(0, MAX_SPEC_CHARS)).toUpperCase());

@@ -126,6 +126,7 @@ function segmentHeader(title: string): Omit<ParsedCutSegment, 'count' | 'cutLeng
     name: partName(lines),
     pin: upper.includes('CHỐT'),
     salvage: upper.includes('TẬN DỤNG'),
+    miter: upper.includes('CẮT XÉO'),
   };
 }
 
@@ -217,9 +218,16 @@ function parseSheet(name: string, rows: Rows): ParsedCutSheet {
 
 type Title = ParsedCutFile['titles'][number];
 
+/** Khúc mô tả "V15 100 CẮT XÉO …" chen giữa tên hàng và số bộ: nằm giữa hai dấu gạch, bắt đầu bằng cỡ sắt. */
+const MITER_NOTE =
+  / [–—-] (?=(?:V|H|FI|PHI|Ø)? ?\d)(?:(?! [–—-] )[^×+])*CẮT XÉO(?:(?! [–—-] )[^×+])*(?= [–—-] )/iu;
+
 /** Ô A2: "LỆNH CẮT SẮT {tên} – SỐ LƯỢNG {n} BỘ" hoặc "… GỘP ĐƠN: {tên} ×{n} + {tên} ×{n}". */
 function readTitles(a2: string): Title[] {
-  const text = a2.replace(/ ?[–—-] ?PHẦN \d+ ?\/ ?\d+$/iu, '');
+  const text = a2
+    .replace(/ ?[–—-] ?NGÀY IN LỆNH.*$/iu, '')
+    .replace(/ ?[–—-] ?PHẦN \d+ ?\/ ?\d+$/iu, '')
+    .replace(MITER_NOTE, '');
   const merged = /gộp đơn ?: ?(.+)$/iu.exec(text);
   if (merged) {
     const parts = [...merged[1].matchAll(/(.+?) ?× ?(\d{1,9})(?: \+ |$)/gu)];

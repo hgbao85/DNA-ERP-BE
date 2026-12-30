@@ -138,6 +138,7 @@ function planLineOf(
       produced: s.cut,
       surplus: s.cut + s.manualCut - demand,
       ...(s.manualCut > 0 ? { manual_cut: s.manualCut } : {}),
+      ...(s.barMm ? { bar_mm: s.barMm } : {}),
     };
   });
   return {

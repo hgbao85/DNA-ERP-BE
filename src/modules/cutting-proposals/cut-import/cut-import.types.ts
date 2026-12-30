@@ -85,6 +85,8 @@ export interface ParsedCutSegment {
   pin: boolean;
   /** Đoạn cắt tay từ cùi / dư: tiêu đề có chữ TẬN DỤNG. Vẫn tính vào nhu cầu như đoạn thường. */
   salvage: boolean;
+  /** Tiêu đề có chữ CẮT XÉO: hai đoạn cạnh nhau dùng chung một đường cắt chéo nên chiếm ít hơn chiều dài. */
+  miter: boolean;
 }
 
 export interface ParsedCutPattern {
@@ -301,6 +303,8 @@ export interface CutSegmentRow {
   stockFree: number;
   /** Số đoạn khai cắt tay từ phôi dư (đã áp `edits.manualCut`, không quá phần còn thiếu). */
   manualCut: number;
+  /** Đoạn cắt xéo xếp lồng: số mm trung bình 1 đoạn chiếm trên cây, chưa kể mạch cắt. Không có = bằng chiều dài đoạn. */
+  barMm?: number;
   /** Cỡ này khai cắt tay được: sắt V14, đoạn ngắn, file có loại sắt đó. */
   canCutByHand: boolean;
   /** cut + fromStock + manualCut - need. */

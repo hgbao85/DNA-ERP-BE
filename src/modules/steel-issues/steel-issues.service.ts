@@ -1361,7 +1361,7 @@ export class SteelIssuesService {
                 .get(parseBigIntId(seg.segmentSpecId).toString())!
                 .cutLengthMm.toNumber();
               const fromBars = manualLeft.takeFrom(issue.materialId, cutLengthMm, seg.qty);
-              return t + fromBars * (cutLengthMm + kerfMm);
+              return t + fromBars * (manualLeft.barMmOf(issue.materialId, cutLengthMm) + kerfMm);
             }, 0);
             if (addMm > roomMm + 1e-6) {
               throw new BadRequestException(
@@ -1699,7 +1699,8 @@ export class SteelIssuesService {
     const overrideMm = override._sum.qty?.toNumber() ?? 0;
     const addMm = p.lines.reduce((t, l) => {
       const fromBars = usage.manualLeft.takeFrom(p.materialId, l.cutLengthMm, l.qty);
-      return t + fromBars * (l.cutLengthMm + usage.kerfMm);
+      const barMm = usage.manualLeft.barMmOf(p.materialId, l.cutLengthMm);
+      return t + fromBars * (barMm + usage.kerfMm);
     }, 0);
     // 28/11: trừ cây tổ cắt đã nhập trả (SKU huỷ ngưng cắt) - cây đã rời tổ thì không còn để cắt. Trước đây giới hạn vẫn tính cả cây đã
     // trả nên báo vượt lọt. Số cây theo phương án a (thủ kho đếm thiếu thì phần chênh còn ở tổ) - cùng continuedCutRoomMm.
@@ -1781,7 +1782,8 @@ export class SteelIssuesService {
             cutLengthMm,
             Math.max(0, n.required - n.counted),
           );
-          remainingLiveMm += fromBars * (cutLengthMm + usage.kerfMm);
+          const barMm = usage.manualLeft.barMmOf(p.materialId, cutLengthMm);
+          remainingLiveMm += fromBars * (barMm + usage.kerfMm);
         }
       }
     }
@@ -3261,7 +3263,7 @@ export class SteelIssuesService {
    * đoạn lỗi bằng sắt thừa dưới xưởng (không thuộc đợt xuất nào), và "KCS là chốt kiểm soát" (Sếp chốt).
    *   dùng được = Σ đợt ĐÃ NHẬN (số thực nhận, rơi về barCount với đợt nhận trước 2026-10-12)
    *               × (chiều dài cây − tề đầu)
-   *   đoạn đã báo = Σ số đoạn đã cắt × (chiều dài đoạn + mạch cắt)
+   *   đoạn đã báo = Σ số đoạn đã cắt × (chiều dài đoạn + mạch cắt); đoạn cắt xéo xếp lồng tính theo số mm thật chiếm trên cây
    * Tính theo CẢ PI, không theo từng SteelIssue: kho giao lẻ nhiều đợt, Phôi không cắt hết đợt này mới
    * sang đợt khác (live-test 09/10: báo cả 2 đơn vào lô 20 cây trong khi lô 21 cây cùng PI chưa động).
    * Độ nhạy chỉ bằng phần dư của phương án cắt (0–2,5% trên số thật) - bắt khai khống lớn, không bắt
@@ -3296,7 +3298,7 @@ export class SteelIssuesService {
       const usage = steelUsage({
         bars: received,
         segments: item.segments.map((sg) => ({
-          cutLengthMm: sg.cutLengthMm,
+          barMm: manualLeft.barMmOf(item.materialId, sg.cutLengthMm),
           doneQty: manualLeft.takeFrom(
             item.materialId,
             sg.cutLengthMm,
@@ -3328,7 +3330,8 @@ export class SteelIssuesService {
         }
         remainingSegments += segRemaining;
         const fromBars = manualLeft.takeFrom(item.materialId, sg.cutLengthMm, segRemaining);
-        remainingNeedMm += fromBars * (sg.cutLengthMm + kerfMm);
+        remainingNeedMm +=
+          fromBars * (manualLeft.barMmOf(item.materialId, sg.cutLengthMm) + kerfMm);
       }
       const held = reservations.filter(
         (r) => r.materialId.toString() === item.materialId && r.remaining > 0,
@@ -3343,7 +3346,8 @@ export class SteelIssuesService {
       for (const sg of item.segments) {
         for (const o of sg.byOrder) {
           if (!o.cutContinued) continue;
-          const affordable = Math.floor(continuedRoomMm / (sg.cutLengthMm + kerfMm));
+          const barMm = manualLeft.barMmOf(item.materialId, sg.cutLengthMm);
+          const affordable = Math.floor(continuedRoomMm / (barMm + kerfMm));
           o.maxNow = Math.min(
             o.maxNow,
             manualLeft.maxQty(item.materialId, sg.cutLengthMm, affordable),

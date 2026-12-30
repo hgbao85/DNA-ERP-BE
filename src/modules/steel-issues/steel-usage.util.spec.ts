@@ -8,8 +8,8 @@ describe('steel-usage.util - cân bằng sắt nhận / đoạn đã báo', () =
         { barCount: 2, receivedBarCount: null, barLengthMm: 3000 },
       ],
       segments: [
-        { cutLengthMm: 441, doneQty: 10 },
-        { cutLengthMm: 355, doneQty: 4 },
+        { barMm: 441, doneQty: 10 },
+        { barMm: 355, doneQty: 4 },
       ],
       trimMm: 10,
       kerfMm: 3,
@@ -101,5 +101,39 @@ describe('ManualCuts - đoạn khai cắt tay từ phôi dư', () => {
 
   it('số báo âm (KCS ghi thiếu nhiều hơn) thì để nguyên', () => {
     expect(cuts().takeFrom(7n, 99.5, -2)).toBe(-2);
+  });
+});
+
+describe('ManualCuts.barMmOf - số mm một đoạn chiếm trên cây', () => {
+  it('đoạn thường = chiều dài; đoạn cắt xéo = số ghi trong bảng cắt; không đổi khi trừ dần', () => {
+    const m = new ManualCuts([
+      {
+        materialId: 7n,
+        pieceSummary: [{ size: 130, produced: 480, barMm: 118.5 }, { size: 600 }],
+      },
+    ]);
+    expect(m.barMmOf(7n, 130)).toBe(118.5);
+    expect(m.takeFrom(7n, 130, 480)).toBe(480);
+    expect(m.barMmOf('7', 130)).toBe(118.5);
+    expect(m.barMmOf(7n, 600)).toBe(600);
+    expect(m.barMmOf(8n, 130)).toBe(130);
+    expect(new ManualCuts().barMmOf(7n, 130)).toBe(130);
+  });
+
+  it('đoạn thẳng trả đúng chiều dài, không lệch số lẻ', () => {
+    const m = new ManualCuts([
+      { materialId: 7n, pieceSummary: [{ size: 478.6, produced: 96 }] },
+      { materialId: 7n, pieceSummary: [{ size: 118.8, produced: 72 }] },
+    ]);
+    expect(m.barMmOf(7n, 478.6)).toBe(478.6);
+    expect(m.barMmOf(7n, 118.8)).toBe(118.8);
+  });
+
+  it('nhiều phương án cùng cỡ: trung bình theo số đoạn cắt từ cây', () => {
+    const m = new ManualCuts([
+      { materialId: 7n, pieceSummary: [{ size: 130, produced: 300, barMm: 118 }] },
+      { materialId: 7n, pieceSummary: [{ size: 130, produced: 100 }] },
+    ]);
+    expect(m.barMmOf(7n, 130)).toBe(121);
   });
 });

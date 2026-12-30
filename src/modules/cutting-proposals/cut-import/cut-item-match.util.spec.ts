@@ -401,3 +401,46 @@ describe('matchCutItems - theo tên (luật 32, 33, mục 6.5)', () => {
     expect(r.groups[0].items[0].productionInvoiceItemId).toBe('2');
   });
 });
+
+describe('matchCutItems - số lệnh nhà máy đứng sau tên hàng (30/12/2026)', () => {
+  const chair = cand('1', 100, undefined, { skuCode: 'GHE', skuName: null });
+  const chairWithOrder = cand('2', 100, undefined, { skuCode: 'GHE A01B-123', skuName: null });
+
+  it('không mã nào có tên đầy đủ thì bỏ số lệnh rồi so', () => {
+    const other = cand('3', 100);
+    const r = match([{ patterns: FULL, title: TITLE('GHẾ A01B-123') }], [other, chair]);
+    expect(r.groups[r.autoPick ?? -1]?.items).toEqual([
+      { productionInvoiceItemId: '1', quantity: 100 },
+    ]);
+  });
+
+  it('có mã mang đúng tên đầy đủ thì lấy mã đó', () => {
+    const r = match([{ patterns: FULL, title: TITLE('GHẾ A01B-123') }], [chair, chairWithOrder]);
+    expect(r.groups[r.autoPick ?? -1]?.items).toEqual([
+      { productionInvoiceItemId: '2', quantity: 100 },
+    ]);
+    const byName = match([{ patterns: SHORT, title: TITLE('GHẾ A01B-123') }], [chairWithOrder]);
+    expect(asList(byName)).toEqual([{ by: 'NAME', items: ['2x100'] }]);
+  });
+
+  it('một mã nằm ở hai số lệnh thì cộng số bộ; ghi lại cùng một số lệnh thì không cộng đôi', () => {
+    const waiting = cand('1', 280, undefined, { skuCode: 'GHE', skuName: null });
+    const merged = 'LỆNH CẮT SẮT GỘP ĐƠN: GHẾ A01B-123 ×180 + GHẾ A01B-124 ×100';
+    expect(asList(match([{ patterns: SHORT, title: merged }], [waiting]))).toEqual([
+      { by: 'NAME', items: ['1x280'] },
+    ]);
+    const same: SheetDef[] = [
+      { patterns: SHORT, title: TITLE('GHẾ A01B-123', 180), name: 'a' },
+      { patterns: SHORT, title: TITLE('GHẾ A01B-123', 180), name: 'b' },
+      { patterns: SHORT, title: TITLE('GHẾ', 180), name: 'c' },
+    ];
+    expect(asList(match(same, [waiting]))).toEqual([{ by: 'NAME', items: ['1x180'] }]);
+  });
+
+  it('đơn gộp: bỏ số lệnh sau từng tên', () => {
+    const table = cand('4', 100, undefined, { skuCode: 'BAN', skuName: null });
+    const title = 'LỆNH CẮT SẮT GỘP ĐƠN: GHẾ A01B-123 ×60 + BÀN A01B-124 ×40';
+    const r = match([{ patterns: SHORT, title }], [chair, table]);
+    expect(asList(r)).toEqual([{ by: 'NAME', items: ['1x60', '4x40'] }]);
+  });
+});

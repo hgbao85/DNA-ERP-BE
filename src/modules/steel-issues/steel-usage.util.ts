@@ -11,13 +11,14 @@ import type { PrismaServiceType, PrismaTx } from '../../prisma/prisma.service';
  *   dùng được   = Σ đợt ĐÃ NHẬN (số thực nhận, rơi về barCount với đợt nhận trước 2026-10-12) × max(chiều dài cây − tề đầu, 0)
  *   đoạn đã báo = Σ số đoạn (đã báo − KCS ghi thiếu) × (chiều dài đoạn + mạch cắt)
  * Tề đầu / mạch cắt theo máy của phương án cắt (MC Tự động có cặp riêng; không ghi nhận = MC Laser).
+ * Đoạn cắt xéo xếp lồng (30/12/2026) chiếm ít hơn chiều dài: dùng số mm ghi trong bảng cắt (`ManualCuts.barMmOf`).
  * Đoạn khai cắt tay từ phôi dư (29/12/2026) không tốn cây đã xuất nên không tính vào "đoạn đã báo".
  */
 export interface SteelUsageInput {
   /** Đợt sắt ĐÃ NHẬN (status khác ISSUED) của loại sắt. */
   bars: readonly { barCount: number; receivedBarCount: number | null; barLengthMm: number }[];
-  /** Đoạn đã báo theo cỡ: chiều dài cắt + số đoạn (đã trừ KCS ghi thiếu và phần cắt tay từ phôi dư). */
-  segments: readonly { cutLengthMm: number; doneQty: number }[];
+  /** Đoạn đã báo theo cỡ: số mm 1 đoạn chiếm trên cây (đoạn thường = chiều dài cắt) + số đoạn (đã trừ KCS ghi thiếu và phần cắt tay từ phôi dư). */
+  segments: readonly { barMm: number; doneQty: number }[];
   trimMm: number;
   kerfMm: number;
 }
@@ -37,10 +38,7 @@ export function steelUsage(input: SteelUsageInput): SteelUsage {
     receivedBarCount += bars;
     usableMm += bars * Math.max(i.barLengthMm - input.trimMm, 0);
   }
-  const reportedMm = input.segments.reduce(
-    (t, s) => t + s.doneQty * (s.cutLengthMm + input.kerfMm),
-    0,
-  );
+  const reportedMm = input.segments.reduce((t, s) => t + s.doneQty * (s.barMm + input.kerfMm), 0);
   return { receivedBarCount, usableMm, reportedMm };
 }
 
@@ -55,6 +53,14 @@ export function steelReportLimitMm(
 
 type Db = PrismaTx | PrismaServiceType;
 
+/** 1 cỡ đoạn trong `CuttingProposalLine.pieceSummary` (phần dùng ở đây). */
+interface PlannedPiece {
+  size: number;
+  produced?: number;
+  manualCut?: number;
+  barMm?: number;
+}
+
 export const manualKey = (materialId: bigint | string, cutLengthMm: number) =>
   `${materialId}|${Math.round(cutLengthMm * 10)}`;
 
@@ -64,22 +70,38 @@ export const manualKey = (materialId: bigint | string, cutLengthMm: number) =>
  */
 export class ManualCuts {
   private readonly left = new Map<string, number>();
+  /** Số đoạn cắt từ cây và tổng mm các đoạn cắt xéo bớt được trên cây, không trừ dần. */
+  private readonly onBars = new Map<string, { qty: number; savedMm: number }>();
   private readonly fromBars = new Map<string, number>();
 
   /** `lines`: dòng phương án cắt đã duyệt của lệnh. */
   constructor(lines: readonly { materialId: bigint; pieceSummary: unknown }[] = []) {
     for (const { materialId, pieceSummary } of lines) {
       if (!Array.isArray(pieceSummary)) continue;
-      for (const p of pieceSummary as { size: number; produced?: number; manualCut?: number }[]) {
+      for (const p of pieceSummary as PlannedPiece[]) {
         const key = manualKey(materialId, p.size);
         this.left.set(key, (this.left.get(key) ?? 0) + (p.manualCut ?? 0));
-        this.fromBars.set(key, (this.fromBars.get(key) ?? 0) + (p.produced ?? 0));
+        const produced = p.produced ?? 0;
+        this.fromBars.set(key, (this.fromBars.get(key) ?? 0) + produced);
+        const planned = this.onBars.get(key) ?? { qty: 0, savedMm: 0 };
+        planned.qty += produced;
+        planned.savedMm += produced * (p.size - (p.barMm ?? p.size));
+        this.onBars.set(key, planned);
       }
     }
   }
 
   of(materialId: bigint | string, cutLengthMm: number): number {
     return this.left.get(manualKey(materialId, cutLengthMm)) ?? 0;
+  }
+
+  /**
+   * Số mm 1 đoạn chiếm trên cây, chưa kể mạch cắt: đoạn cắt xéo xếp lồng thì ít hơn chiều dài. Là số trung bình của cả cỡ: cùng cỡ có
+   * cả đoạn xéo và đoạn thẳng thì chỉ đúng khi đã cắt hết cỡ đó (lúc báo cắt không ghi đoạn nào là đoạn xéo).
+   */
+  barMmOf(materialId: bigint | string, cutLengthMm: number): number {
+    const planned = this.onBars.get(manualKey(materialId, cutLengthMm));
+    return planned?.savedMm ? cutLengthMm - planned.savedMm / planned.qty : cutLengthMm;
   }
 
   /** Tính thêm `qty` đoạn (đã báo / còn phải cắt); trả số đoạn PHẢI cắt từ cây sắt. */
@@ -222,7 +244,10 @@ export async function loadSteelUsage(
     segments: cut.map((r) => {
       const cutLengthMm = lengthOf.get(r.segmentSpecId.toString()) ?? 0;
       const doneQty = (r._sum.qty ?? 0) - (shortBySpec.get(r.segmentSpecId.toString()) ?? 0);
-      return { cutLengthMm, doneQty: manualLeft.takeFrom(materialId, cutLengthMm, doneQty) };
+      return {
+        barMm: manualLeft.barMmOf(materialId, cutLengthMm),
+        doneQty: manualLeft.takeFrom(materialId, cutLengthMm, doneQty),
+      };
     }),
     trimMm,
     kerfMm,

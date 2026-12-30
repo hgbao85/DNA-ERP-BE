@@ -247,3 +247,33 @@ describe('đoạn khai cắt tay từ phôi dư', () => {
     ]);
   });
 });
+
+// 30/12/2026: đoạn cắt xéo xếp lồng chiếm ít hơn chiều dài, phần xuất sắt / báo cắt cần biết số này.
+describe('đoạn cắt xéo', () => {
+  it('dòng đoạn ghi số mm mỗi đoạn chiếm trên cây; đoạn thường không ghi', () => {
+    const rows = [demandRow('m15', 600, 50), demandRow('m15', 130, 200)];
+    const checkedMiter = checkCutImport({
+      files: [
+        buildFile('f1', [
+          {
+            segments: [
+              { header: 'A1\nV15x0.6\n01.2 – KHUNG', length: 600 },
+              { header: 'K1\nV15x0.6 (cắt xéo)\n01.1 – MẶT BÀN', length: 130 },
+            ],
+            patterns: [{ counts: [5, 20], bars: 10, offcut: 600 }],
+          },
+        ]),
+      ],
+      context: buildContext({ demand: rows }),
+    });
+    const { purchase_plan } = buildImportResponse({
+      check: checkedMiter,
+      segmentSpecLookup: new Map(rows.map((d) => [`m15:${d.cutLengthMm}`, BigInt(d.cutLengthMm)])),
+      standardLengths: [6000],
+      stockUse: [],
+    });
+    const pieces = purchase_plan[0].pieces ?? [];
+    expect(pieces.find((p) => p.size === 130)).toMatchObject({ produced: 200, bar_mm: 118.5 });
+    expect(pieces.find((p) => p.size === 600)).not.toHaveProperty('bar_mm');
+  });
+});
