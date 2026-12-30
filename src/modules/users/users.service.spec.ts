@@ -588,6 +588,80 @@ describe('UsersService', () => {
       expect(prisma.user.update).not.toHaveBeenCalled();
     });
 
+    // 30/12/2026: tài khoản thống kê gắn xưởng để chỉ nhập cho xưởng đó.
+    describe('xưởng của tài khoản thống kê', () => {
+      const stats = { ...keeper, mfgRole: null, statsStages: ['PHOI', 'HAN'], workshopId: 3n };
+      const use = (u: object) => {
+        prisma.user.findUnique.mockResolvedValue(u);
+        prisma.user.findUniqueOrThrow.mockResolvedValue(u);
+      };
+
+      it('gán tổ và xưởng cùng lúc cho thủ kho; đã có tổ thì đổi / bỏ xưởng được', async () => {
+        use(keeper);
+        await usersService.update(
+          'user-1',
+          { statsStages: ['PHOI', 'HAN'] as never, workshopId: '3' },
+          ADMIN,
+        );
+        expect(lastUpdateData()).toMatchObject({ statsStages: ['PHOI', 'HAN'], workshopId: 3n });
+        prisma.user.update.mockClear();
+        use(stats);
+        await usersService.update('user-1', { workshopId: null }, ADMIN);
+        expect(lastUpdateData().workshopId).toBeNull();
+      });
+
+      it('đổi tổ mà không gửi xưởng thì giữ xưởng (khoá không có mặt)', async () => {
+        use(stats);
+        await usersService.update('user-1', { statsStages: ['PHOI'] as never }, ADMIN);
+        expect('workshopId' in lastUpdateData()).toBe(false);
+      });
+
+      it('bỏ hết tổ thì bỏ luôn xưởng; bỏ hết tổ mà còn chọn xưởng -> 400', async () => {
+        use(stats);
+        await usersService.update('user-1', { statsStages: [] as never, workshopId: null }, ADMIN);
+        expect(lastUpdateData()).toMatchObject({ statsStages: [], workshopId: null });
+        prisma.user.update.mockClear();
+        await expect(
+          usersService.update('user-1', { statsStages: [] as never, workshopId: '3' }, ADMIN),
+        ).rejects.toThrow('Chọn tổ được nhập thay trước');
+        expect(prisma.user.update).not.toHaveBeenCalled();
+      });
+
+      it.each(['PRODUCTION_MANAGER', 'KCS'])(
+        '%s: không đổi xưởng ở đây kể cả có tổ; bỏ hết tổ không làm mất xưởng phụ trách',
+        async (mfgRole) => {
+          use({ ...stats, mfgRole });
+          await expect(usersService.update('user-1', { workshopId: '3' }, ADMIN)).rejects.toThrow(
+            'QLSX / KCS gắn xưởng ở form sửa tài khoản',
+          );
+          await usersService.update('user-1', { statsStages: [] as never }, ADMIN);
+          expect('workshopId' in lastUpdateData()).toBe(false);
+        },
+      );
+
+      it('form chung gửi workshopId null (sửa tên / kho) -> GIỮ xưởng; gửi số vẫn 400', async () => {
+        use(stats);
+        await usersService.updateMfgAttributes(
+          'user-1',
+          { mfgRole: null, workshopId: null, warehouseScope: 'phoi-son-han' } as never,
+          ADMIN,
+        );
+        expect(lastUpdateData().workshopId).toBeUndefined();
+        prisma.user.update.mockClear();
+        await usersService.updateMfgAttributes('user-1', { isSale: false }, ADMIN);
+        expect(lastUpdateData().workshopId).toBeUndefined();
+        await expect(
+          usersService.updateMfgAttributes('user-1', { workshopId: '1' }, ADMIN),
+        ).rejects.toThrow(BadRequestException);
+      });
+
+      it('thủ kho không có tổ: form chung gửi null vẫn gỡ xưởng cũ như trước', async () => {
+        use({ ...stats, statsStages: [] });
+        await usersService.updateMfgAttributes('user-1', { workshopId: null }, ADMIN);
+        expect(lastUpdateData().workshopId).toBeNull();
+      });
+    });
+
     // Lỗi tester-e2e: form sửa tài khoản chung của Admin (roleIds: [] rồi mfg-attributes mfgRole + workshopId null) biến công nhân thành tài
     // khoản tổ cũ (mất FLOOR_WORKER, gắn PHOI_STAFF, mất xưởng).
     describe('công nhân FLOOR_WORKER ở form sửa chung', () => {

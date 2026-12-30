@@ -27,7 +27,7 @@ export class UpdateUserDto extends PartialType(OmitType(CreateUserDto, ['passwor
     type: String,
     nullable: true,
     description:
-      'Gói 2: xưởng của tài khoản công nhân (FLOOR_WORKER); null = bỏ gắn xưởng. Chỉ ADMIN gán. QLSX / KCS gắn xưởng qua PATCH /users/:id/mfg-attributes.',
+      'Gói 2: xưởng của tài khoản công nhân (FLOOR_WORKER) hoặc tài khoản thống kê (có statsStages - chỉ nhập cho xưởng này); null = bỏ gắn xưởng. Chỉ ADMIN gán. QLSX / KCS gắn xưởng qua PATCH /users/:id/mfg-attributes.',
   })
   @IsOptional()
   @IsNumberString()

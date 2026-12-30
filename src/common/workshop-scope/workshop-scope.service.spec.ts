@@ -31,6 +31,34 @@ describe('WorkshopScopeService', () => {
     expect(() => svc.assertCanManage(scope, [1n, 2n])).toThrow(ForbiddenException);
   });
 
+  describe('tài khoản thống kê gắn xưởng (30/12/2026)', () => {
+    const user = (mfgRole: string | null, ...roles: string[]) => ({
+      workshopId: 2n,
+      mfgRole,
+      roles: roles.map((name) => ({ role: { name } })),
+      workshop: { name: 'Xưởng Phước An', paintsFor: [] },
+    });
+
+    it('thủ kho thống kê theo xưởng của mình', async () => {
+      const scope = await make(user(null, 'WAREHOUSE_STAFF')).getScope('u');
+      expect(scope.visibleWorkshopIds).toEqual([2n]);
+    });
+
+    it.each(['BOSS', 'ADMIN', 'PRODUCTION_PLANNER', 'SALES_STAFF', 'PURCHASER'])(
+      'kiêm hoặc chuyển sang vai %s -> không giới hạn',
+      async (role) => {
+        const scope = await make(user(null, 'WAREHOUSE_STAFF', role)).getScope('u');
+        expect(scope.workshopId).toBeNull();
+        expect(scope.visibleWorkshopIds).toBeNull();
+      },
+    );
+
+    it.each(['PRODUCTION_MANAGER', 'KCS'])('%s luôn theo xưởng phụ trách', async (mfgRole) => {
+      const scope = await make(user(mfgRole, 'PRODUCTION_PLANNER')).getScope('u');
+      expect(scope.workshopId).toBe(2n);
+    });
+  });
+
   it('QLSX Phước An chỉ xem Phước An', async () => {
     const svc = make({ workshopId: 2n, workshop: { name: 'Xưởng Phước An', paintsFor: [] } });
     const scope = await svc.getScope('u2');
