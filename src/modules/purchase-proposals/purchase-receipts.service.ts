@@ -683,7 +683,7 @@ export class PurchaseReceiptsService {
       overQty: r.overQty.toNumber(),
       overReason: r.overReason,
       overFileUrls: r.overFileUrls,
-      createdByName: `${r.createdBy.firstName} ${r.createdBy.lastName}`.trim(),
+      createdByName: `${r.createdBy.lastName} ${r.createdBy.firstName}`.trim(),
       createdAt: r.createdAt,
     }));
   }
@@ -723,7 +723,7 @@ export class PurchaseReceiptsService {
       overQty: r.overQty.toNumber(),
       overReason: r.overReason ?? '',
       overFileUrls: r.overFileUrls,
-      createdByName: `${r.createdBy.firstName} ${r.createdBy.lastName}`.trim(),
+      createdByName: `${r.createdBy.lastName} ${r.createdBy.firstName}`.trim(),
     }));
     const group = (keyOf: (i: (typeof items)[number]) => string) => {
       const map = new Map<string, number>();

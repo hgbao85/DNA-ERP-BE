@@ -662,7 +662,7 @@ describe('DeadlineChangesService', () => {
       ).rejects.toThrow(ForbiddenException);
       const dto = await service.getBatch(BOSS, '50');
       expect(dto.counts).toEqual({ total: 1, pending: 1, approved: 0, rejected: 0, cancelled: 0 });
-      expect(dto.requestedBy).toEqual({ id: 'khsx-1', name: 'Lan Nguyễn' });
+      expect(dto.requestedBy).toEqual({ id: 'khsx-1', name: 'Nguyễn Lan' });
       expect(dto.requests[0]).toMatchObject({
         lenhCode: 'MY-20',
         skuCode: 'SKU-20',
@@ -762,14 +762,14 @@ describe('DeadlineChangesService', () => {
             note: null,
             decisionNote: null,
             requestedBy: { id: 'khsx-1', firstName: 'Lan', lastName: 'Nguyễn' },
-            decidedBy: { id: 'boss-1', firstName: 'Sếp', lastName: 'A' },
+            decidedBy: { id: 'boss-1', firstName: 'A', lastName: 'Sếp' },
           },
         },
       ]);
       const history = await service.historyOf('21');
       expect(history.map((h) => h.kind)).toEqual(['APPROVED', 'REQUESTED', 'DIRECT']);
       expect(history[2]).toMatchObject({
-        by: { id: 'khsx-1', name: 'Lan Nguyễn' },
+        by: { id: 'khsx-1', name: 'Nguyễn Lan' },
         changes: [{ key: 'stage.FRAME_HAN', from: '2026-11-10', to: '2026-11-12' }],
       });
       expect(history[0].by).toEqual({ id: 'boss-1', name: 'Sếp A' });

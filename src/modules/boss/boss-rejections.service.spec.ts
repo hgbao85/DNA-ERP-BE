@@ -80,7 +80,7 @@ describe('BossRejectionsService', () => {
           kind: 'SKU',
           rejectedAt: '2026-12-10T02:15:00.000Z',
           reason: 'Sai màu',
-          rejectedByName: 'An Nguyễn',
+          rejectedByName: 'Nguyễn An',
           lenhDisplayCode: null,
           skus: [
             {
@@ -164,7 +164,7 @@ describe('BossRejectionsService', () => {
           kind: 'SKU',
           rejectedAt: '2026-12-01T03:00:00.000Z',
           reason: 'Sai quy cách',
-          rejectedByName: 'Bình Lê',
+          rejectedByName: 'Lê Bình',
           lenhDisplayCode: null,
           skus: [
             {

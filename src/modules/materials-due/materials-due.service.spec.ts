@@ -522,13 +522,13 @@ describe('MaterialsDueService (Phần A – Đợt 4, YC6)', () => {
       expect((await all()).rows[0]).toMatchObject({ supplierName: null, supplierOrderCode: null });
     });
 
-    it('người mua "firstName lastName"; vật tư chưa gán người mua -> null', async () => {
+    it('người mua "Họ Tên"; vật tư chưa gán người mua -> null', async () => {
       lines = [line({ id: 1 }), line({ id: 2, materialId: 501, buyerId: null, buyer: null })];
       items = [item({ materialDeadline: plus(1) })];
       const rows = (await all()).rows;
       expect(rows.find((r) => r.lineId === '1')).toMatchObject({
         buyerId: 'b1',
-        buyerName: 'Lan Nguyễn',
+        buyerName: 'Nguyễn Lan',
       });
       expect(rows.find((r) => r.lineId === '2')).toMatchObject({ buyerId: null, buyerName: null });
     });

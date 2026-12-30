@@ -463,7 +463,7 @@ export class MaterialsDueService {
         supplierOrderCode: order ? `${order.seq}/${order.year}` : null,
         supplierOrderId: order ? String(order.id) : null,
         buyerId: l.material.buyerId ?? null,
-        buyerName: buyer ? `${buyer.firstName} ${buyer.lastName}`.trim() : null,
+        buyerName: buyer ? `${buyer.lastName} ${buyer.firstName}`.trim() : null,
         warehouseCode: whCode,
         warehouseName: whName,
         priorityNote,

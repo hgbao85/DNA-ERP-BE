@@ -1823,13 +1823,13 @@ export class WarehouseTransfersService {
       confirmedById: row.confirmedById,
       rejectedById: row.rejectedById,
       createdByName: row.createdBy
-        ? `${row.createdBy.firstName} ${row.createdBy.lastName}`.trim()
+        ? `${row.createdBy.lastName} ${row.createdBy.firstName}`.trim()
         : null,
       confirmedByName: row.confirmedBy
-        ? `${row.confirmedBy.firstName} ${row.confirmedBy.lastName}`.trim()
+        ? `${row.confirmedBy.lastName} ${row.confirmedBy.firstName}`.trim()
         : null,
       rejectedByName: row.rejectedBy
-        ? `${row.rejectedBy.firstName} ${row.rejectedBy.lastName}`.trim()
+        ? `${row.rejectedBy.lastName} ${row.rejectedBy.firstName}`.trim()
         : null,
       signedSlipUrls: row.signedSlipUrls,
       productionInvoiceId: row.productionInvoiceId?.toString() ?? null,
