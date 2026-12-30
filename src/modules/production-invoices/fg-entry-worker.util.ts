@@ -27,11 +27,6 @@ const KIND_LABEL: Record<FgEntryKind, string> = {
 
 type FgDb = Pick<PrismaTx, 'user' | 'warehouse'>;
 
-export function parseFgEntryKind(raw: string | undefined): FgEntryKind {
-  if (raw === 'TRANSFER_CHECK' || raw === 'PACKAGING') return raw;
-  throw new BadRequestException('Loại không hợp lệ (TRANSFER_CHECK / PACKAGING)');
-}
-
 /** Công tắc + tên của kho thành phẩm có mã `warehouseCode` (đọc DB, không nhớ đệm). Kho không có / chưa mã: tắt. */
 export async function readFgEntrySwitch(
   db: Pick<PrismaTx, 'warehouse'>,

@@ -715,7 +715,7 @@ describe('DeadlineChangesService', () => {
       ]);
     });
 
-    it('pendingByItem + countPendingBatches', async () => {
+    it('pendingByItem', async () => {
       prisma.deadlineChangeRequest.findMany.mockResolvedValue([
         {
           id: 500n,
@@ -728,7 +728,6 @@ describe('DeadlineChangesService', () => {
       ]);
       const map = await service.pendingByItem([21n]);
       expect(map.get('21')).toMatchObject({ requestId: '500', batchId: '50' });
-      expect(await service.countPendingBatches()).toBe(2);
     });
 
     it('historyOf: sửa thẳng (audit) + yêu cầu / duyệt / từ chối, mới nhất trước; bỏ audit "Sếp đã duyệt"', async () => {

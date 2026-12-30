@@ -412,17 +412,6 @@ export class CkDgQrService {
     return { enabled: true, batches: rows.map((r) => this.toBatchDto(r, lenh)) };
   }
 
-  /** Số đợt chờ KCS chuyền kiểm chấm (số đỏ /me/work-queue). */
-  countAwaitingKcs(): Promise<number> {
-    if (!isCkDgQrEnabled()) return Promise.resolve(0);
-    return this.prisma.transferCheckBatch.count({
-      where: {
-        status: TransferCheckBatchStatus.AWAITING_KCS,
-        productionInvoiceItem: { cancelledAt: null },
-      },
-    });
-  }
-
   /**
    * C2/C4: KCS chuyền kiểm chấm 1 đợt. Ghi 1 TransferCheckResult: checkedQty = số đạt KCS (chỉ lúc này mới tính "đã qua chuyền
    * kiểm"), mỗi đơn vị lỗi 1 TransferCheckDefect (lỗi công nhân báo: nguyên nhân + ảnh của công nhân; lỗi KCS chấm thêm: nguyên

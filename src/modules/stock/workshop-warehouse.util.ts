@@ -306,8 +306,3 @@ export class WorkshopWarehouseResolver {
     return root;
   }
 }
-
-/** Gọn cho chỗ chỉ cần 1 lần: kho Phôi của 1 xưởng (điểm ghép ③ với người A). */
-export function phoiWarehouseOfWorkshop(db: Db, workshopId: bigint): Promise<WarehouseLike> {
-  return new WorkshopWarehouseResolver(db).phoiWarehouseOf(workshopId);
-}

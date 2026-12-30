@@ -32,13 +32,6 @@ export function isUsableStockLength(lengthMm: number, filter: StockLengthFilter)
 }
 
 /**
- * Danh sách gửi bộ giải cho 1 loại sắt: chiều dài chuẩn trước, chiều dài tồn sau (đã khử trùng).
- */
-export function mergeStandardAndStockLengths(standard: number[], stock: number[]): number[] {
-  return [...new Set([...standard, ...stock])];
-}
-
-/**
  * Số cây còn dùng được của 1 ô tồn sau khi trừ giữ chỗ - bám
  * StockReservationsService.getAvailableQty.
  */

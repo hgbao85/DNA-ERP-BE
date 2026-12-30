@@ -56,20 +56,11 @@ export interface CutImportEdits {
   manualCut?: { segmentSpecId: string; qty: number }[];
 }
 
-export interface CutImportMatchPayload {
-  files: CutImportFileInput[];
-}
-
 export interface CutImportPreviewPayload {
   target: CutImportTarget;
   workshopId: string;
   files: CutImportFileInput[];
   edits?: CutImportEdits;
-}
-
-export interface CutImportSavePayload extends CutImportPreviewPayload {
-  /** Mã của bản xem trước người nhập đang nhìn; số liệu đã đổi thì BE trả 409. */
-  checkHash: string;
 }
 
 // ---------- Đọc 1 file (nội bộ) ----------

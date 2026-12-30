@@ -2,7 +2,6 @@ import {
   PurchaseLineChoice,
   choiceMaterialIds,
   purchaseLineMatcher,
-  purchaseLineUsedBy,
 } from './purchase-line-sku.util';
 
 const sku = (
@@ -16,6 +15,12 @@ const sku = (
   wireMaterialId: wire == null ? null : BigInt(wire),
   cushionMaterialId: cushion == null ? null : BigInt(cushion),
 });
+
+const purchaseLineUsedBy = (
+  item: PurchaseLineChoice,
+  materialId: string,
+  approvedChoices: readonly PurchaseLineChoice[],
+) => purchaseLineMatcher(item, approvedChoices)(materialId);
 
 describe('purchase-line-sku.util', () => {
   // PI 1: SKU 10 dùng dây 100 + nệm 200, SKU 11 dùng dây 101, SKU 12 (đã Kết thúc, không còn trên bảng) dùng nệm 201.

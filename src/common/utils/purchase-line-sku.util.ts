@@ -36,12 +36,3 @@ export function purchaseLineMatcher(
   );
   return (materialId) => own.has(materialId) || !siblings.has(materialId);
 }
-
-/** Dòng mua của vật tư `materialId` (cùng PI với `item`) có thuộc dòng SKU `item` không. */
-export function purchaseLineUsedBy(
-  item: PurchaseLineChoice,
-  materialId: string,
-  approvedChoices: readonly PurchaseLineChoice[],
-): boolean {
-  return purchaseLineMatcher(item, approvedChoices)(materialId);
-}

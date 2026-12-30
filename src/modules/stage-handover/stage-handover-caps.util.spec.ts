@@ -1,5 +1,4 @@
 import {
-  effectiveMaxNow,
   framePieceCap,
   outstandingAdvance,
   segmentPieceCaps,
@@ -87,13 +86,6 @@ describe('stage-handover-caps.util - trần theo hàng đã nhận (giao nhận 
       overrideQty: 2,
     });
     expect(framePieceCap({ receivedQty: 1, overrideQty: 0, usedQty: 4 }).receivedLeft).toBe(0);
-  });
-
-  it('effectiveMaxNow = min(kế hoạch, hàng đã nhận); không có cổng nhận thì giữ kế hoạch', () => {
-    expect(effectiveMaxNow(5, 3)).toBe(3);
-    expect(effectiveMaxNow(2, 9)).toBe(2);
-    expect(effectiveMaxNow(5, null)).toBe(5);
-    expect(effectiveMaxNow(5, undefined)).toBe(5);
   });
 });
 

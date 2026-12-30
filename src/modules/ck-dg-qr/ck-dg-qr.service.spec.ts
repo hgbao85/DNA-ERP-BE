@@ -79,7 +79,6 @@ describe('CkDgQrService', () => {
         enabled: false,
         reports: [],
       });
-      await expect(service.countAwaitingKcs()).resolves.toBe(0);
       expect(prisma.workstation.findUnique).not.toHaveBeenCalled();
       expect(service.getConfig()).toEqual({ enabled: false });
     });

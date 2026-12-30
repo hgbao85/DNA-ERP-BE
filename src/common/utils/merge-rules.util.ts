@@ -14,10 +14,6 @@ import { ProdItemStageType } from '../../generated/prisma/client';
  * 13/11/2026: Sếp nâng khung mặc định từ 3 lên 5 ngày - mốc ngày 10 gộp được ngày 14 (chênh 4),
  * không gộp được ngày 15 (chênh 5).
  */
-/** Chênh lệch tối đa (ngày) giữa mốc sớm nhất và muộn nhất với khung `windowDays` ngày tính cả ngày đầu. */
-export function maxGapDays(windowDays: number): number {
-  return Math.max(0, windowDays - 1);
-}
 export interface MergeRuleItem {
   materialDeadline: Date | null;
   stages: { stageType: ProdItemStageType; deadline: Date }[];

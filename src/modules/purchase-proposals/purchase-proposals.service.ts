@@ -1303,30 +1303,10 @@ export class PurchaseProposalsService {
     }
   }
 
-  /** Dòng đã đổi sau 1 lần nhận - trả cho FE (cùng mapping với danh sách). */
-  itemResponse(
-    saved: PurchaseProposalItemRow,
-    deadline: Date | null,
-    countableList: readonly string[] = DEFAULT_COUNTABLE_UNITS,
-  ): PurchaseProposalItemResponseDto {
-    return this.toItemResponseDto(saved, deadline, countableList);
-  }
-
   /** Boss/Admin điều phối chung - bỏ qua mọi ràng buộc theo `Material.buyerId` (cả cấp đề xuất lẫn
    *  cấp item), dùng chung ở assertActorMayHandle() và bossApprove(). */
   private isPrivilegedActor(actorRoles: string[]): boolean {
     return actorRoles.includes(BUSINESS_ROLES.BOSS) || actorRoles.includes(DEFAULT_ROLES.ADMIN);
-  }
-
-  /** null = tổng kho (BOSS/ADMIN) - thấy mọi kho, không có gì để chặn. Khác null: phải khớp ĐÚNG
-   *  kho vật lý đích của lần nhận hàng này - cùng idiom MaterialIssuesService/
-   *  WarehouseTransfersService.assertWarehouseScope(). */
-  private assertWarehouseScope(warehouseScope: string | null, targetWarehouseCode: string): void {
-    if (warehouseScope && warehouseScope !== targetWarehouseCode) {
-      throw new ForbiddenException(
-        `Bạn bị giới hạn ở kho '${warehouseScope}', không được nhận hàng vào kho '${targetWarehouseCode}'`,
-      );
-    }
   }
 
   /**
