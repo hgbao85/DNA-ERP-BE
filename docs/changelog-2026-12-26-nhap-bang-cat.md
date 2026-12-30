@@ -139,6 +139,14 @@ Quản lý chốt: tool chừa đoạn V14 dưới 120 mm ra khỏi file thì ng
 
 Lệnh đang chờ nhập lại bảng cắt: quản lý chốt chỉ nhắc thủ kho, không khoá xuất sắt. Giữ như cũ.
 
+## Bổ sung 30/12: duyệt cùng lúc hai lệnh dùng chung sắt trong kho
+
+- **Lỗi:** hai lệnh cùng lấy một loại đoạn dư (kho 50, lệnh A dùng 40, lệnh B dùng 30), Sếp duyệt gần như cùng lúc thì cả hai đều qua. Lệnh giữ chỗ sau thiếu 20 đoạn, chỉ có một dòng log.
+- **Cây lẻ cũng bị:** cổng có khoá từ 21/12 đọc "lệnh khác vừa duyệt" trước khi khoá tồn, nên lượt đứng chờ khoá thấy số cũ và lọt qua. Lệnh sau ghi "đã duyệt" rồi mới lỗi, phương án cắt kẹt nháp.
+- **Sửa:** thêm cổng đoạn dư có khoá `assertPreSolvedSegmentsInTx`, chạy trong cùng transaction ghi "đã duyệt", trước cổng cây lẻ (cùng thứ tự khoá với `approve()`). Cả hai cổng khoá hết rồi mới đọc.
+- **Kết quả:** lệnh sau bị chặn trước khi ghi gì, vẫn nằm chờ Sếp, câu lỗi ghi rõ còn bao nhiêu và bao nhiêu đoạn vừa duyệt cho lệnh khác. Áp dụng cho cả lệnh gộp và lệnh lẻ, cả xưởng nhập từ tool lẫn ERP tự tính.
+- Không có migration, không đổi API. Test: `test/integration/nhap-bang-cat-duyet-cung-luc.integration.spec.ts`.
+
 ## Chưa có / giới hạn
 
 - Máy gật gù, cột tận dụng, lệnh hàn nối: mới thử bằng file tự dựng, chưa có file thật của tool.

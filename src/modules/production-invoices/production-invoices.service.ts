@@ -3224,9 +3224,10 @@ export class ProductionInvoicesService implements OnModuleInit {
     // updateMany+count guard TRƯỚC khi tạo ProductionOrder bên dưới - ngoài chặn race ghi đè
     // audit trail (đúng lỗi Medium), còn chặn luôn 2 request duyệt đồng thời cùng kích hoạt
     // createFromApproval() 2 lần cho cùng item.
-    // Rà soát 18/12 mục 3: cổng cây lẻ có khoá chạy CÙNG transaction ghi APPROVED (2 lệnh dùng chung cây lẻ duyệt cùng lúc).
+    // Rà soát 18/12 mục 3: cổng đoạn dư + cây lẻ có khoá chạy CÙNG transaction ghi APPROVED (2 lệnh dùng chung cây lẻ duyệt cùng lúc).
     const { count } = await this.prisma.$transaction(async (tx) => {
       if (preSolved) {
+        await this.cuttingProposalsService.assertPreSolvedSegmentsInTx(tx, preSolved.id);
         await this.cuttingProposalsService.assertPreSolvedOddBarsInTx(tx, preSolved.id, pi.id);
       }
       return tx.productionInvoiceItem.updateMany({
@@ -4609,8 +4610,9 @@ export class ProductionInvoicesService implements OnModuleInit {
     const itemIds = pi.items.map((item) => item.id);
     const decidedAt = new Date();
     await this.prisma.$transaction(async (tx) => {
-      // Rà soát 18/12 mục 3: cổng cây lẻ có khoá, cùng transaction ghi APPROVED.
+      // Rà soát 18/12 mục 3: cổng đoạn dư + cây lẻ có khoá, cùng transaction ghi APPROVED.
       if (preSolved) {
+        await this.cuttingProposalsService.assertPreSolvedSegmentsInTx(tx, preSolved.id);
         await this.cuttingProposalsService.assertPreSolvedOddBarsInTx(tx, preSolved.id, pi.id);
       }
       const { count } = await tx.productionInvoiceItem.updateMany({

@@ -152,6 +152,7 @@ describe('ProductionInvoicesService', () => {
     assertReadyForApproval: jest.Mock;
     assertPreSolvedStockStillAvailable: jest.Mock;
     assertPreSolvedOddBarsInTx: jest.Mock;
+    assertPreSolvedSegmentsInTx: jest.Mock;
     releaseForInvoice: jest.Mock;
     notifyImportsReturned: jest.Mock;
     invoiceNeedsCutSteel: jest.Mock;
@@ -418,6 +419,7 @@ describe('ProductionInvoicesService', () => {
         .mockResolvedValue({ revisionByItemId: new Map<bigint, bigint>() }),
       assertPreSolvedStockStillAvailable: jest.fn().mockResolvedValue(undefined),
       assertPreSolvedOddBarsInTx: jest.fn().mockResolvedValue(undefined),
+      assertPreSolvedSegmentsInTx: jest.fn().mockResolvedValue(undefined),
       releaseForInvoice: jest.fn().mockResolvedValue(undefined),
       notifyImportsReturned: jest.fn().mockResolvedValue(undefined),
       invoiceNeedsCutSteel: jest.fn().mockResolvedValue(true),
@@ -1690,6 +1692,29 @@ describe('ProductionInvoicesService', () => {
       expect(
         cuttingProposalsService.assertPreSolvedOddBarsInTx.mock.invocationCallOrder[0],
       ).toBeLessThan(prisma.productionInvoiceItem.updateMany.mock.invocationCallOrder[0]);
+    });
+
+    // 30/12: approve() khoá ô đoạn trước, tồn sắt sau; cổng khoá ngược thứ tự là chờ chéo.
+    it('approveItem: cổng đoạn dư chạy trước cổng cây lẻ; thiếu đoạn -> 409, không ghi APPROVED', async () => {
+      prisma.productionInvoice.findUnique.mockResolvedValue(pi());
+      prisma.productionInvoiceItem.findUnique.mockResolvedValue(
+        piItem({ prodApprovalStatus: 'WAITING_BOSS' }),
+      );
+      prisma.productionInvoiceItem.count.mockResolvedValue(0);
+      const gate = cuttingProposalsService.assertPreSolvedSegmentsInTx;
+
+      await service.approveItem('7', '20', 'user-boss');
+      expect(gate).toHaveBeenCalledWith(prisma, 1000n);
+      expect(gate.mock.invocationCallOrder[0]).toBeLessThan(
+        cuttingProposalsService.assertPreSolvedOddBarsInTx.mock.invocationCallOrder[0],
+      );
+
+      prisma.productionInvoiceItem.updateMany.mockClear();
+      cuttingProposalsService.approve.mockClear();
+      gate.mockRejectedValueOnce(new ConflictException('nháp dùng 30, nay còn 10'));
+      await expect(service.approveItem('7', '20', 'user-boss')).rejects.toThrow(ConflictException);
+      expect(prisma.productionInvoiceItem.updateMany).not.toHaveBeenCalled();
+      expect(cuttingProposalsService.approve).not.toHaveBeenCalled();
     });
 
     it('approveItem: cây lẻ vừa bị lệnh khác duyệt lấy -> 409, không ghi APPROVED / không tạo PO', async () => {

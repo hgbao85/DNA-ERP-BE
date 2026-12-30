@@ -140,7 +140,11 @@ import {
   SegmentStockService,
 } from '../segment-stock/segment-stock.service';
 import { isSegmentStockEnabled } from '../segment-stock/segment-stock.config';
-import { normalizeSegmentSteps, segmentCodeLabel } from '../../common/utils/segment-code.util';
+import {
+  normalizeSegmentSteps,
+  segmentBucketLockKey,
+  segmentCodeLabel,
+} from '../../common/utils/segment-code.util';
 import {
   checkMergeRules,
   mergeGroupKeyOf,
@@ -562,6 +566,23 @@ export type SegmentStockUse = {
   segment_spec_id: string;
   segment_steps: string;
   qty: number;
+};
+
+const segmentStockUseOf = (requestParams: Prisma.JsonValue | undefined): SegmentStockUse[] =>
+  (requestParams as { segment_stock_use?: SegmentStockUse[] } | null | undefined)
+    ?.segment_stock_use ?? [];
+
+const segmentCellKey = (proposalId: bigint | string, u: SegmentStockUse): string =>
+  `${proposalId}|${u.warehouse_id}|${u.segment_spec_id}|${u.segment_steps}`;
+
+/** Thứ tự khoá ô như SegmentStockService (compareCells): kho rồi cỡ đoạn theo SỐ, rồi bộ công đoạn - khác thứ tự là chờ chéo. */
+const compareSegmentUse = (a: SegmentStockUse, b: SegmentStockUse): number => {
+  const byId = (x: string, y: string) => Number(BigInt(x) - BigInt(y));
+  return (
+    byId(a.warehouse_id, b.warehouse_id) ||
+    byId(a.segment_spec_id, b.segment_spec_id) ||
+    (a.segment_steps < b.segment_steps ? -1 : a.segment_steps > b.segment_steps ? 1 : 0)
+  );
 };
 
 type SolverJob = {
@@ -3056,6 +3077,28 @@ export class CuttingProposalsService implements OnApplicationBootstrap {
     const ownWorkshopId = await new WorkshopWarehouseResolver(tx).workshopIdOfPi(invoiceId);
     const needs = await this.preSolvedOddBarNeeds(tx, proposal, ownWorkshopId);
     if (needs.length === 0) return;
+    const ordered = [...needs].sort((x, y) =>
+      x.warehouseId !== y.warehouseId
+        ? x.warehouseId < y.warehouseId
+          ? -1
+          : 1
+        : x.materialId !== y.materialId
+          ? x.materialId < y.materialId
+            ? -1
+            : 1
+          : x.lengthMm - y.lengthMm,
+    );
+    // Khoá HẾT rồi mới đọc lệnh khác vừa duyệt (30/12/2026): đọc trước khoá thì lượt đứng chờ khoá vẫn thấy "chưa ai duyệt" và lọt qua.
+    const onHandOf = new Map<(typeof ordered)[number], number>();
+    for (const n of ordered) {
+      const locked = await tx.$queryRaw<{ qty: Prisma.Decimal }[]>`
+        SELECT "qty" FROM "stock_quant"
+        WHERE "warehouseId" = ${n.warehouseId} AND "materialId" = ${n.materialId}
+          AND "stockLengthMm" = ${n.lengthMm} AND "spec" = ''
+        FOR UPDATE
+      `;
+      onHandOf.set(n, Math.floor(locked[0]?.qty.toNumber() ?? 0));
+    }
     // Phương án tính trước khác: Sếp đã duyệt SKU nhưng còn DRAFT (approve() đang chạy hoặc lỗi chờ Admin) - cây lẻ của nó chưa giữ chỗ.
     const inFlight = await tx.cuttingProposal.findMany({
       where: {
@@ -3075,26 +3118,9 @@ export class CuttingProposalsService implements OnApplicationBootstrap {
       );
       inFlightNeeds.push(await this.preSolvedOddBarNeeds(tx, other, otherWorkshopId));
     }
-    const ordered = [...needs].sort((x, y) =>
-      x.warehouseId !== y.warehouseId
-        ? x.warehouseId < y.warehouseId
-          ? -1
-          : 1
-        : x.materialId !== y.materialId
-          ? x.materialId < y.materialId
-            ? -1
-            : 1
-          : x.lengthMm - y.lengthMm,
-    );
     const shorts: string[] = [];
     for (const n of ordered) {
-      const locked = await tx.$queryRaw<{ qty: Prisma.Decimal }[]>`
-        SELECT "qty" FROM "stock_quant"
-        WHERE "warehouseId" = ${n.warehouseId} AND "materialId" = ${n.materialId}
-          AND "stockLengthMm" = ${n.lengthMm} AND "spec" = ''
-        FOR UPDATE
-      `;
-      const onHand = Math.floor(locked[0]?.qty.toNumber() ?? 0);
+      const onHand = onHandOf.get(n) ?? 0;
       const available = await this.stockReservationsService.getAvailableQty(
         tx,
         n.warehouseId,
@@ -3127,6 +3153,133 @@ export class CuttingProposalsService implements OnApplicationBootstrap {
         `Tồn kho đã thay đổi từ lúc tính cắt nháp - ${shorts.join('; ')}. Sếp từ chối lệnh này để ${next}.`,
       );
     }
+  }
+
+  /**
+   * Cổng ĐOẠN DƯ có khoá (30/12/2026), cặp với `assertPreSolvedOddBarsInTx`: hai lệnh cùng khai một ô đoạn dư được Sếp duyệt cùng lúc thì
+   * cổng chỉ đọc cho cả hai qua, lệnh giữ chỗ sau thiếu đoạn mà không ai được báo. Khoá MỌI ô trước (cùng khoá, cùng thứ tự với lúc giữ
+   * thật) rồi mới đọc số dư và phần các lệnh Sếp vừa duyệt chưa kịp giữ: đọc trước khoá thì lượt chờ khoá thấy số cũ. Nơi gọi phải chạy cổng này
+   * TRƯỚC cổng cây lẻ - approve() cũng khoá ô đoạn trước, tồn sắt sau.
+   */
+  async assertPreSolvedSegmentsInTx(tx: PrismaTx, cuttingProposalId: bigint): Promise<void> {
+    if (!this.segmentStock || !isSegmentStockEnabled()) return;
+    const proposal = await tx.cuttingProposal.findUnique({
+      where: { id: cuttingProposalId },
+      select: { requestParams: true },
+    });
+    const use = segmentStockUseOf(proposal?.requestParams);
+    if (use.length === 0) return;
+    const cells = [...use].sort(compareSegmentUse);
+    for (const u of cells) {
+      await lockBusinessKey(
+        tx,
+        segmentBucketLockKey(BigInt(u.warehouse_id), BigInt(u.segment_spec_id), u.segment_steps),
+      );
+    }
+
+    const inFlight = await tx.cuttingProposal.findMany({
+      where: {
+        id: { not: cuttingProposalId },
+        status: CuttingProposalStatus.DRAFT,
+        productionInvoiceId: { not: null },
+        items: {
+          some: { productionInvoiceItem: { prodApprovalStatus: ProdApprovalStatus.APPROVED } },
+        },
+      },
+      select: { id: true, requestParams: true },
+    });
+    const held = await this.segmentHeldByProposals(tx, [
+      cuttingProposalId,
+      ...inFlight.map((o) => o.id),
+    ]);
+    /** Phần phương án còn phải giữ thêm ở từng ô. */
+    const missing = (id: bigint, u: SegmentStockUse) =>
+      Math.max(0, u.qty - Math.max(0, held.get(segmentCellKey(id, u)) ?? 0));
+    const pending = new Map<string, number>();
+    for (const other of inFlight) {
+      for (const u of segmentStockUseOf(other.requestParams)) {
+        const k = segmentCellKey('', u);
+        pending.set(k, (pending.get(k) ?? 0) + missing(other.id, u));
+      }
+    }
+
+    const free = new Map<string, number>();
+    for (const warehouseId of new Set(cells.map((u) => u.warehouse_id))) {
+      const surplus = await this.segmentStock.readSurplusMany(tx, BigInt(warehouseId), [
+        ...new Set(
+          cells.filter((u) => u.warehouse_id === warehouseId).map((u) => BigInt(u.segment_spec_id)),
+        ),
+      ]);
+      for (const [k, qty] of surplus) free.set(`|${warehouseId}|${k}`, qty);
+    }
+    const shorts = cells.flatMap((u) => {
+      const k = segmentCellKey('', u);
+      const taken = pending.get(k) ?? 0;
+      const want = missing(cuttingProposalId, u);
+      const left = Math.max(0, (free.get(k) ?? 0) - taken);
+      return want > left + 1e-9 ? [{ u, left: u.qty - want + left, taken }] : [];
+    });
+    if (shorts.length === 0) return;
+    const label = await this.segmentCellLabeler(
+      tx,
+      shorts.map((x) => x.u),
+    );
+    const next = recutHintOr(
+      await this.hintSourceById(cuttingProposalId),
+      'QLSX tính lại nháp với tồn mới',
+    );
+    const detail = shorts.map(
+      ({ u, left, taken }) =>
+        `đoạn tồn ${label(u)}: nháp dùng ${u.qty}, nay còn ${Math.floor(left)}${taken > 0 ? ` (${Math.ceil(taken)} đoạn vừa được Sếp duyệt cho lệnh khác)` : ''}`,
+    );
+    throw new ConflictException(
+      `Tồn kho đã thay đổi từ lúc tính cắt nháp - ${detail.join('; ')}. Sếp từ chối lệnh này để ${next}.`,
+    );
+  }
+
+  /** Đoạn dư các phương án đang giữ, theo khoá `segmentCellKey(phương án, ô)`. */
+  private async segmentHeldByProposals(
+    db: PrismaTx | PrismaServiceType,
+    proposalIds: bigint[],
+  ): Promise<Map<string, number>> {
+    const logs = await db.segmentReservationLog.findMany({
+      where: {
+        refType: CUTTING_PROPOSAL_SEGMENT_REF,
+        refId: { in: proposalIds.map(String) },
+        kind: { in: ['SURPLUS_IN', 'RELEASE'] },
+      },
+      select: {
+        kind: true,
+        qty: true,
+        refId: true,
+        reservation: { select: { warehouseId: true, segmentSpecId: true, segmentSteps: true } },
+      },
+    });
+    const out = new Map<string, number>();
+    for (const l of logs) {
+      const { warehouseId, segmentSpecId, segmentSteps } = l.reservation;
+      const k = `${l.refId}|${warehouseId}|${segmentSpecId}|${segmentSteps}`;
+      out.set(k, (out.get(k) ?? 0) + (l.kind === 'SURPLUS_IN' ? 1 : -1) * l.qty.toNumber());
+    }
+    return out;
+  }
+
+  /** Nhãn ô đoạn cho câu lỗi. */
+  private async segmentCellLabeler(
+    db: PrismaTx | PrismaServiceType,
+    use: SegmentStockUse[],
+  ): Promise<(u: SegmentStockUse) => string> {
+    const specs = await db.segmentSpec.findMany({
+      where: { id: { in: [...new Set(use.map((u) => BigInt(u.segment_spec_id)))] } },
+      select: { id: true, cutLengthMm: true, material: { select: { code: true } } },
+    });
+    const byId = new Map(specs.map((sp) => [sp.id.toString(), sp]));
+    return (u) => {
+      const sp = byId.get(u.segment_spec_id);
+      return sp
+        ? segmentCodeLabel(sp.material.code, sp.cutLengthMm.toNumber(), u.segment_steps)
+        : `cỡ đoạn ${u.segment_spec_id}`;
+    };
   }
 
   private async preSolvedStockShortReason(
@@ -3183,41 +3336,12 @@ export class CuttingProposalsService implements OnApplicationBootstrap {
         ownWorkshopId != null
           ? await resolver.phoiWarehouseOf(ownWorkshopId).catch(() => null)
           : null;
-      const held = await this.prisma.segmentReservationLog.findMany({
-        where: {
-          refType: CUTTING_PROPOSAL_SEGMENT_REF,
-          refId: cuttingProposalId.toString(),
-          kind: { in: ['SURPLUS_IN', 'RELEASE'] },
-        },
-        select: {
-          kind: true,
-          qty: true,
-          reservation: { select: { warehouseId: true, segmentSpecId: true, segmentSteps: true } },
-        },
-      });
-      const heldByCell = new Map<string, number>();
-      for (const l of held) {
-        const k = `${l.reservation.warehouseId}|${l.reservation.segmentSpecId}|${l.reservation.segmentSteps}`;
-        heldByCell.set(
-          k,
-          (heldByCell.get(k) ?? 0) + (l.kind === 'SURPLUS_IN' ? 1 : -1) * l.qty.toNumber(),
-        );
-      }
+      const heldByCell = await this.segmentHeldByProposals(this.prisma, [cuttingProposalId]);
       const byWarehouse = new Map<string, SegmentStockUse[]>();
       for (const u of use) {
         byWarehouse.set(u.warehouse_id, [...(byWarehouse.get(u.warehouse_id) ?? []), u]);
       }
-      const specs = await this.prisma.segmentSpec.findMany({
-        where: { id: { in: [...new Set(use.map((u) => BigInt(u.segment_spec_id)))] } },
-        select: { id: true, cutLengthMm: true, material: { select: { code: true } } },
-      });
-      const specById = new Map(specs.map((sp) => [sp.id.toString(), sp]));
-      const cellLabel = (c: SegmentStockUse) => {
-        const sp = specById.get(c.segment_spec_id);
-        return sp
-          ? segmentCodeLabel(sp.material.code, sp.cutLengthMm.toNumber(), c.segment_steps)
-          : `cỡ đoạn ${c.segment_spec_id}`;
-      };
+      const cellLabel = await this.segmentCellLabeler(this.prisma, use);
       // Tên kho / xưởng cho câu lỗi (không in số id): chỉ tra khi thật sự có dòng lệch kho.
       const mismatchIds = phoi
         ? [...byWarehouse.keys()].filter((id) => phoi.id.toString() !== id)
@@ -3250,10 +3374,8 @@ export class CuttingProposalsService implements OnApplicationBootstrap {
         ]);
         for (const c of cells) {
           const have =
-            Math.max(
-              0,
-              heldByCell.get(`${warehouseId}|${c.segment_spec_id}|${c.segment_steps}`) ?? 0,
-            ) + (free.get(`${c.segment_spec_id}|${c.segment_steps}`) ?? 0);
+            Math.max(0, heldByCell.get(segmentCellKey(cuttingProposalId, c)) ?? 0) +
+            (free.get(`${c.segment_spec_id}|${c.segment_steps}`) ?? 0);
           if (have + 1e-9 < c.qty) {
             shorts.push(
               `đoạn tồn ${cellLabel(c)}: nháp dùng ${c.qty}, nay còn ${Math.max(0, Math.floor(have))}`,
@@ -8027,19 +8149,8 @@ export class CuttingProposalsService implements OnApplicationBootstrap {
         (heldByCell.get(k) ?? 0) + (l.kind === 'SURPLUS_IN' ? 1 : -1) * l.qty.toNumber(),
       );
     }
-    // Cùng thứ tự khoá ô với SegmentStockService (compareCells: kho rồi cỡ đoạn theo SỐ, rồi bộ công đoạn) - sắp theo chữ thì
-    // id khác số chữ số (9 / 10) khoá ngược chiều, có thể deadlock (review IT 26/11 mục 3.7).
-    const cmpId = (x: string, y: string) => {
-      const a = BigInt(x);
-      const b = BigInt(y);
-      return a < b ? -1 : a > b ? 1 : 0;
-    };
-    for (const u of [...use].sort(
-      (a, b) =>
-        cmpId(a.warehouse_id, b.warehouse_id) ||
-        cmpId(a.segment_spec_id, b.segment_spec_id) ||
-        (a.segment_steps < b.segment_steps ? -1 : a.segment_steps > b.segment_steps ? 1 : 0),
-    )) {
+    // Sắp theo chữ thì id khác số chữ số (9 / 10) khoá ngược chiều, có thể deadlock (review IT 26/11 mục 3.7).
+    for (const u of [...use].sort(compareSegmentUse)) {
       if (skipAll || !phoi || phoi.id.toString() !== u.warehouse_id) {
         if (!precomputed) {
           throw fail(
