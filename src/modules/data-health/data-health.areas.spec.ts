@@ -20,7 +20,12 @@ const EXPECTED_AREAS: ReadonlyArray<{
     code: 'DINH_MUC',
     label: 'Định mức SKU',
     kind: 'FLOW',
-    checks: ['PAT_TWO_KINDS', 'SHARED_POOL_PIECE_NO_CONSUME_STAGE'],
+    checks: [
+      'YIELD_RECIPE_MISSING',
+      'YIELD_RECIPE_NOT_SHARED_POOL',
+      'PAT_TWO_KINDS',
+      'SHARED_POOL_PIECE_NO_CONSUME_STAGE',
+    ],
   },
   {
     code: 'DON_LENH',
@@ -115,7 +120,7 @@ describe('DATA_HEALTH_AREAS (AC1)', () => {
   it('mọi phép kiểm có area thuộc 14 mã và KHỚP bảng gán; mỗi phép kiểm thuộc đúng 1 bước', () => {
     const expected = new Map<string, DataHealthAreaCode>();
     for (const a of EXPECTED_AREAS) for (const c of a.checks) expected.set(c, a.code);
-    expect(expected.size).toBe(32);
+    expect(expected.size).toBe(34);
 
     const codes = new Set<string>(DATA_HEALTH_AREAS.map((a) => a.code));
     const actual = new Map<string, string>(DATA_HEALTH_CHECKS.map((c) => [c.code, c.area]));
