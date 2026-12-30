@@ -148,6 +148,7 @@ describe('readCutImportEdits', () => {
       lengths: [{ materialId: 'm15', fileLengthMm: 6000, stockLengthMm: 5800 }],
       purchaseLengths: { m15: 5800 },
       stockUse: [{ segmentSpecId: 's1', qty: 5 }],
+      manualCut: [{ segmentSpecId: 's2', qty: 40 }],
     };
     expect(readCutImportEdits(edits)).toEqual(edits);
   });
@@ -178,6 +179,8 @@ describe('readCutImportEdits', () => {
     ['stockUse số âm', { stockUse: [{ segmentSpecId: 's', qty: -1 }] }],
     ['stockUse số lẻ', { stockUse: [{ segmentSpecId: 's', qty: 1.5 }] }],
     ['stockUse thiếu mã đoạn', { stockUse: [{ qty: 1 }] }],
+    ['manualCut số âm', { manualCut: [{ segmentSpecId: 's', qty: -1 }] }],
+    ['manualCut thiếu mã đoạn', { manualCut: [{ qty: 1 }] }],
   ])('sai dạng: %s thì BadRequest tiếng Việt', (_label, raw) => {
     expect(errorOf(() => readCutImportEdits(raw))).toMatch(VIETNAMESE);
   });

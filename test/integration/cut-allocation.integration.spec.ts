@@ -254,4 +254,44 @@ describe('Chia máy cắt + đo năng suất (integration, real Postgres)', () =
       barsPerHour: day.barsPerHour,
     });
   });
+
+  it('đ) cỡ vừa máy vừa cắt tay từ phôi dư: trừ phần cắt tay, tính cả lần báo trước đó và lần đã Hoàn tác', async () => {
+    const ws = await fx.makeWorkshop('E1');
+    const machineId = await fx.makeMachine(ws.workshopId, SolverMachine.laser, 'E1');
+    const materialId = await fx.makeMaterial('E1');
+    const piId = await fx.makeOrder(ws.workshopId, 'E1');
+    await fx.makeProposal(piId, materialId, PATTERN_10, SolverMachine.laser);
+    await prisma.cuttingProposalLine.updateMany({
+      where: { materialId, cuttingProposal: { productionInvoiceId: piId } },
+      data: { pieceSummary: [{ size: 100, demand: 1000, produced: 700, manualCut: 300 }] },
+    });
+    const specId = await fx.segmentSpecId(materialId, 100);
+    const report = (day: number, hour: number, qty: number, over = {}) =>
+      prisma.floorReport.create({
+        data: {
+          kind: FloorReportKind.CUT,
+          reportedById: fx.userId,
+          workstationId: machineId,
+          productionInvoiceId: piId,
+          createdAt: new Date(Date.UTC(2026, 10, day, hour - 7, 0, 0)),
+          lines: { create: [{ segmentSpecId: specId, qty }] },
+          ...over,
+        },
+      });
+    // Trước khoảng ngày đang xem, báo từ màn thống kê cũ (không qua máy nào): vẫn chiếm 400 đoạn từ cây.
+    await report(9, 8, 400, { workstationId: null });
+    const undone = await report(10, 7, 500);
+    await report(10, 7, -500, { reversalOfId: undone.id });
+    await report(10, 8, 200); // 200 đoạn máy
+    await report(10, 9, 200); // 100 máy + 100 cắt tay
+    await report(10, 10, 200); // cắt tay hết
+
+    const res = await stats.getStats(fx.userId, {
+      workshopId: ws.workshopId.toString(),
+      from: '2026-11-10',
+      to: '2026-11-10',
+    });
+    expect(res.days).toHaveLength(1);
+    expect(res.days[0]).toMatchObject({ reports: 2, segments: 300, meters: 30, rateMinutes: 60 });
+  });
 });

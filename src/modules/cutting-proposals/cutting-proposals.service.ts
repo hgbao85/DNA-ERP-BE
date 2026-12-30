@@ -383,7 +383,14 @@ export interface SolverProposeResponse {
     /// feasible=true. `surplus` = produced - demand, không lưu lại (Sếp chốt 2026-08-25 bỏ cột
     /// Tồn kho khỏi bản in) - cần thì suy lại được. Trước 2026-08-25 field này bị bỏ qua hoàn
     /// toàn, "SL cần" không có chỗ nào lưu -> bản in thiếu hẳn bảng TỔNG KẾT.
-    pieces?: Array<{ size: number; demand: number; produced: number; surplus?: number }>;
+    /// `manual_cut`: chỉ bảng nhập từ tool, số đoạn người nhập khai cắt tay từ phôi dư (vẫn nằm trong demand).
+    pieces?: Array<{
+      size: number;
+      demand: number;
+      produced: number;
+      surplus?: number;
+      manual_cut?: number;
+    }>;
     cutting_patterns?: Array<{
       pattern_id: number;
       bars: number;
@@ -8545,6 +8552,7 @@ export class CuttingProposalsService implements OnApplicationBootstrap {
         ...(fromStockByKey.get(`${item.material}:${p.size}`)
           ? { fromStock: fromStockByKey.get(`${item.material}:${p.size}`) }
           : {}),
+        ...(p.manual_cut ? { manualCut: p.manual_cut } : {}),
         // Khoá tra cứu dựng y hệt segmentSpecLookup ở dòng lưu pattern bên dưới - `item.material`
         // là materialId thô, `p.size` là number thường từ JSON (xem buildBomRows để biết vì sao
         // KHÔNG được ghép thẳng Decimal vào đây).

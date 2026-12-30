@@ -46,6 +46,8 @@ export interface StatsReport {
   createdAt: Date;
   productionInvoiceId: string | null;
   lines: StatsReportLine[];
+  /** Lần báo chỉ có đoạn cắt tay (đã bỏ khỏi `lines`): không cộng số cây, chỉ giữ giờ báo làm mốc tính tốc độ. */
+  handOnly?: boolean;
 }
 
 export interface BarsParams {
@@ -194,7 +196,7 @@ function calcReport(r: StatsReport, kind: CutMachineKind, p: BarsParams): Report
     cur.bars += bars;
     calc.byMaterial.set(l.materialId, cur);
   }
-  return r.lines.length > 0 ? calc : null;
+  return r.lines.length > 0 || r.handOnly ? calc : null;
 }
 
 interface Acc {
@@ -239,6 +241,9 @@ function groupByMachineDay(input: CutMachineStatsInput): Map<string, DayGroup> {
     const g = groups.get(key) ?? { machine, day, calcs: [] };
     g.calcs.push(calc);
     groups.set(key, g);
+  }
+  for (const [key, g] of groups) {
+    if (g.calcs.every((c) => c.byMaterial.size === 0)) groups.delete(key);
   }
   return groups;
 }
@@ -288,7 +293,7 @@ function buildDayRow(g: DayGroup): DayRow {
     segments += c.segments;
     meters += c.meters;
     addReportBars(c, mats);
-    if (i === 0) return; // lần báo đầu ngày = đánh dấu bắt đầu
+    if (i === 0 || c.byMaterial.size === 0) return; // lần báo đầu ngày = đánh dấu bắt đầu
     const gap = gapMinutesExcludingLunch(g.calcs[i - 1].at, c.at);
     if (!(gap > 0 && gap <= MAX_GAP_MINUTES)) return;
     addReportRate(c, gap, rate, mats);
@@ -307,7 +312,7 @@ function buildDayRow(g: DayGroup): DayRow {
     out: {
       machineId: g.machine.id,
       day: g.day,
-      reports: g.calcs.length,
+      reports: g.calcs.filter((c) => c.byMaterial.size > 0).length,
       firstAt: first.toISOString(),
       lastAt: last.toISOString(),
       segments,

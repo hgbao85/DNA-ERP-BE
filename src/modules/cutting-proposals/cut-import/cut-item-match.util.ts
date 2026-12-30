@@ -13,7 +13,13 @@ import type {
   CutSteel,
   ParsedCutFile,
 } from './cut-import.types';
-import { erpSteelKey, fileSteelKey, isPlateSteel, type SteelKey } from './cut-steel-match.util';
+import {
+  erpSteelKey,
+  fileSteelKey,
+  isHandCutSize,
+  isPlateSteel,
+  type SteelKey,
+} from './cut-steel-match.util';
 
 const MAX_GROUP_ROWS = 4;
 const MAX_TRIES = 20_000;
@@ -35,6 +41,8 @@ interface Demand {
 interface Candidate {
   source: CutMatchCandidate;
   demand: Demand[];
+  /** Đoạn cắt tay, không so: có khi vắng, có khi chỉ một phần nằm trong file. Có đoạn này thì khớp số đoạn chưa chắc đúng mã. */
+  handCuts: { size: string; lengthMm: number }[];
 }
 
 interface Title {
@@ -99,18 +107,23 @@ function toCandidate(
   steels: Map<string, CutSteel>,
   loose: Set<string>,
 ): Candidate {
+  const handCuts: Candidate['handCuts'] = [];
   const demand = source.demandPerSet
     .filter((d) => d.perSet > 0)
-    .map((d) => {
+    .flatMap((d) => {
       const steel = steels.get(d.materialId);
       const key = steel ? erpSteelKey(steel) : null;
       const size = key ? sizeName(key, loose) : `vt:${d.materialId}`;
-      return { size, lengthMm: d.cutLengthMm, perSet: d.perSet };
+      if (isHandCutSize(key, d.cutLengthMm)) {
+        handCuts.push({ size, lengthMm: d.cutLengthMm });
+        return [];
+      }
+      return [{ size, lengthMm: d.cutLengthMm, perSet: d.perSet }];
     });
-  return { source, demand };
+  return { source, demand, handCuts };
 }
 
-/** Đếm đoạn trong file theo chiều dài của định mức nhóm (luật 19); đoạn chốt định mức không có thì bỏ. */
+/** Đếm đoạn trong file theo chiều dài của định mức nhóm (luật 19); bỏ đoạn cắt tay và đoạn chốt định mức không có. */
 function fileCounts(cuts: FileCut[], group: Candidate[]): Counts {
   const lengths = new Map<string, Map<number, number>>();
   for (const { demand } of group) {
@@ -120,11 +133,13 @@ function fileCounts(cuts: FileCut[], group: Candidate[]): Counts {
       lengths.set(d.size, bySize);
     }
   }
+  const handCuts = group.flatMap((c) => c.handCuts);
   const counts: Counts = new Map();
   for (const cut of cuts) {
     const bySize = lengths.get(cut.size);
     let length = bySize?.get(tenths(cut.lengthMm));
     if (length === undefined) {
+      if (handCuts.some((h) => h.size === cut.size && near(h.lengthMm, cut.lengthMm))) continue;
       const close = [...(bySize?.values() ?? [])].filter((l) => near(l, cut.lengthMm));
       if (close.length === 1) length = close[0];
     }
@@ -296,6 +311,25 @@ function groupMatchesTitles(items: Items, pool: Candidate[], titles: Title[]): b
   );
 }
 
+/** Nhóm khớp số đoạn nhưng đã bỏ qua đoạn cắt tay, mà tên hoặc số bộ ghi trong file lại khác. */
+function doubtfulGroup(items: Items, pool: Candidate[], titles: Title[]): boolean {
+  const members = items.flatMap((item) =>
+    pool
+      .filter((c) => c.source.productionInvoiceItemId === item.productionInvoiceItemId)
+      .map((c) => ({ c, quantity: item.quantity })),
+  );
+  if (!members.some(({ c }) => c.handCuts.length > 0)) return false;
+  return (
+    !groupMatchesTitles(items, pool, titles) ||
+    members.some(({ c, quantity }) => {
+      const title = titles.find((t) => namedBy(c.source, t.name));
+      // Một mã nằm ở nhiều đơn thì số bộ trong file là của cả mã, không so với từng đơn được.
+      const rows = members.filter((m) => title && namedBy(m.c.source, title.name)).length;
+      return rows === 1 && !!title?.sets && title.sets > 1 && title.sets !== quantity;
+    })
+  );
+}
+
 export function matchCutItems(input: CutMatchInput): CutMatchResult {
   const files = input.files.map(parseCutFile);
   const { cuts, loose } = readFileCuts(files);
@@ -305,11 +339,21 @@ export function matchCutItems(input: CutMatchInput): CutMatchResult {
     .map((c) => toCandidate(c, steels, loose))
     .filter((c) => c.demand.length > 0);
   const titles = fileTitles(files);
-  const result = (groups: Items[], by: CutMatchGroup['by'], autoPick: number | null) => ({
+  const answer = (groups: CutMatchGroup[], autoPick: number | null) => ({
     files: files.map(summarizeCutFile),
-    groups: groups.slice(0, CUT_MATCH_MAX_GROUPS).map((items) => ({ items, by })),
+    groups: groups.slice(0, CUT_MATCH_MAX_GROUPS),
     autoPick,
   });
+  const result = (groups: Items[], by: CutMatchGroup['by'], autoPick: number | null) =>
+    answer(
+      groups.map((items) => ({ items, by })),
+      autoPick,
+    );
+  const findNamed = () =>
+    nameCombos(titles, pool, input.maxSkus).flatMap((group) => {
+      const items = namedItems(cuts, group, titles);
+      return items ? [items] : [];
+    });
   if (cuts.length === 0) return result([], 'SEGMENTS', null);
 
   // Luật 30: mọi cỡ định mức của mã phải có trong file thì mã mới được đưa vào ghép nhóm.
@@ -317,7 +361,17 @@ export function matchCutItems(input: CutMatchInput): CutMatchResult {
     c.demand.every((d) => cuts.some((f) => f.size === d.size && near(f.lengthMm, d.lengthMm))),
   );
   const { found, incomplete } = searchGroups(cuts, fitting, input.maxSkus);
-  if (found.length === 1) return result(found, 'SEGMENTS', incomplete ? null : 0);
+  if (found.length === 1) {
+    const keyOf = (items: Items) =>
+      JSON.stringify(items.map((i) => `${i.productionInvoiceItemId}x${i.quantity}`).sort());
+    const named = doubtfulGroup(found[0], pool, titles)
+      ? findNamed().filter((items) => keyOf(items) !== keyOf(found[0]))
+      : [];
+    if (named.length === 0) return result(found, 'SEGMENTS', incomplete ? null : 0);
+    // Tên trong file chỉ sang mã / số bộ khác: để người nhập chọn, không tự chọn.
+    const byName = named.map((items) => ({ items, by: 'NAME' as const }));
+    return answer([...byName, { items: found[0], by: 'SEGMENTS' }], null);
+  }
   if (found.length > 1) {
     const byName = found.filter((items) => groupMatchesTitles(items, pool, titles));
     // Nhóm đúng tên đưa lên đầu để không bị cắt mất khi quá 10 nhóm.
@@ -325,9 +379,6 @@ export function matchCutItems(input: CutMatchInput): CutMatchResult {
     return result(ordered, 'SEGMENTS', byName.length === 1 && !incomplete ? 0 : null);
   }
 
-  const named = nameCombos(titles, pool, input.maxSkus).flatMap((group) => {
-    const items = namedItems(cuts, group, titles);
-    return items ? [items] : [];
-  });
+  const named = findNamed();
   return result(named, 'NAME', named.length === 1 ? 0 : null);
 }

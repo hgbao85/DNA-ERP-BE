@@ -204,6 +204,7 @@ export const STEELS: CutSteel[] = [
   { materialId: 'mh', name: 'Sắt hộp 8zem', spec: '13x26' },
   { materialId: 'mh2', name: 'Sắt hộp 8zem', spec: '25x50' },
   { materialId: 'mfi', name: 'Sắt phi 6zem', spec: 'Ø19' },
+  { materialId: 'm14', name: 'Sắt vuông 6zem', spec: '14' },
 ];
 
 export function demandRow(

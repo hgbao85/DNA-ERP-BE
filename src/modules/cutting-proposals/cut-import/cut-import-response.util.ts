@@ -132,7 +132,13 @@ function planLineOf(
   });
   const pieces = demanded.map((s) => {
     const demand = s.need - s.fromStock;
-    return { size: s.cutLengthMm, demand, produced: s.cut, surplus: s.cut - demand };
+    return {
+      size: s.cutLengthMm,
+      demand,
+      produced: s.cut,
+      surplus: s.cut + s.manualCut - demand,
+      ...(s.manualCut > 0 ? { manual_cut: s.manualCut } : {}),
+    };
   });
   return {
     material: line.materialId,
@@ -217,13 +223,13 @@ export function buildImportInfo(
     }
   }
   for (const segment of check.segments) {
-    if (segment.fromStock <= 0) continue;
-    changes.push({
-      kind: 'STOCK_USE',
-      where: `${segment.label}, đoạn ${formatNumber(segment.cutLengthMm)} mm`,
-      from: null,
-      to: String(segment.fromStock),
-    });
+    const where = `${segment.label}, đoạn ${formatNumber(segment.cutLengthMm)} mm`;
+    if (segment.fromStock > 0) {
+      changes.push({ kind: 'STOCK_USE', where, from: null, to: String(segment.fromStock) });
+    }
+    if (segment.manualCut > 0) {
+      changes.push({ kind: 'MANUAL_CUT', where, from: null, to: String(segment.manualCut) });
+    }
   }
   return {
     fileNames,

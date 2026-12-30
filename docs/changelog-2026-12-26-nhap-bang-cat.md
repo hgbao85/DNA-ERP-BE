@@ -124,11 +124,24 @@ Thống kê gắn một xưởng thì chỉ nhập được cho xưởng đó. X
 4. Admin gán tổ Phôi cho tài khoản thống kê (Người dùng › Nhập thay). Tài khoản phải thuộc vai tổ Phôi hoặc thủ kho thì mới nhập được khúc thừa, vì cần quyền xem tồn kho.
 5. Cấu hình hệ thống › Máy cắt › "Bảng cắt lấy từ": đặt Phú An = "Nhập từ tool".
 
+## Bổ sung 29/12: đoạn V14 ngắn cắt tay từ phôi dư
+
+Quản lý chốt: tool chừa đoạn V14 dưới 120 mm ra khỏi file thì người nhập khai "cắt tay từ phôi dư" rồi lưu.
+
+- Chỉ khai được với sắt V14 (mọi độ dày), đoạn dưới 120 mm (đúng 120 mm thì không), và bảng phải còn ít nhất 1 cây loại V14 đó (không có cây nào xuất thì Phôi không báo cắt được). Đoạn khác thiếu vẫn chặn.
+- `edits.manualCut: [{ segmentSpecId, qty }]`; số áp dụng không vượt phần còn thiếu sau khi trừ số cắt trong file và số lấy từ kho. `segments[]` của xem trước thêm `manualCut`, `canCutByHand`.
+- Lưu ở `pieceSummary[].manualCut` của dòng phương án (`demand` vẫn gồm số này), không thêm cột. Lịch sử sửa thêm loại `MANUAL_CUT`, nên giao diện phải lên cùng lượt.
+- Tự tìm mã hàng bỏ qua các đoạn này, nên file chừa đoạn ngắn vẫn nhận ra mã. Tên hoặc số bộ ghi trong file lại chỉ sang mã khác thì đưa cả hai ra cho người nhập chọn, không tự chọn.
+- Phôi: đoạn cắt tay không tính vào sắt đã xuất, ở cả chỗ chặn báo cắt vượt sắt đã nhận, cân đối sắt, sắt còn lại khi huỷ mã. Báo cắt và KCS như đoạn khác.
+- Cỡ vừa cắt từ cây vừa cắt tay: đoạn báo trước tính là cắt từ cây, hết số đó mới tới phần cắt tay. SKU đã huỷ mà cho cắt tiếp vẫn báo đủ đoạn cắt tay dù sắt đã xuất đã hết.
+- Thống kê máy cắt bỏ đoạn cắt tay khỏi số cây, số đoạn, tốc độ của máy (giờ báo vẫn là mốc tính tốc độ). Cỡ vừa cắt máy vừa cắt tay: cộng dồn mọi lần báo của lệnh, đoạn báo trước là máy cắt, hết phần lấy từ cây mới tới cắt tay, cắt quá số đó (cắt bù) lại tính cho máy.
+- Test: `test/integration/nhap-bang-cat-cat-tay.integration.spec.ts` (có ca đối chứng bỏ số khai thì bị chặn).
+
+Lệnh đang chờ nhập lại bảng cắt: quản lý chốt chỉ nhắc thủ kho, không khoá xuất sắt. Giữ như cũ.
+
 ## Chưa có / giới hạn
 
 - Máy gật gù, cột tận dụng, lệnh hàn nối: mới thử bằng file tự dựng, chưa có file thật của tool.
-- **Đoạn V14 ngắn dưới 120 mm:** tool chừa ra để cắt tay từ phôi dư nên không nằm trong file, ERP báo thiếu đoạn và chặn. Chờ quản lý chốt cách khai. Cách tạm: nhập đoạn đã cắt vào
-  tồn đoạn kho Phôi rồi lấy từ kho.
 - Loại sắt có trong định mức mà file không có: kho Phôi còn đủ đoạn mọi cỡ thì cho khai lấy hết từ kho, không đủ thì chặn.
 - Nhập nhầm file mà lệnh đã được duyệt thì chưa có nút tự nhập lại; lệnh chỉ nhập lại được khi có dấu "cần nhập lại".
 - Lệnh đã duyệt đổi sang xưởng nhập từ tool: dùng tiếp bảng cũ, chưa có cách nhập bảng riêng cho xưởng mới.

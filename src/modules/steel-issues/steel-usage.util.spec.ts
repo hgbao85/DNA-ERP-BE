@@ -1,4 +1,4 @@
-import { steelReportLimitMm, steelUsage } from './steel-usage.util';
+import { ManualCuts, steelReportLimitMm, steelUsage } from './steel-usage.util';
 
 describe('steel-usage.util - cân bằng sắt nhận / đoạn đã báo', () => {
   it('dùng được theo số thực nhận (rơi về barCount), trừ tề đầu; đoạn cộng mạch cắt', () => {
@@ -33,5 +33,73 @@ describe('steel-usage.util - cân bằng sắt nhận / đoạn đã báo', () =
   it('giới hạn = (1 + dung sai) × dùng được + mở chặn mm', () => {
     expect(steelReportLimitMm(1000, 0.02, 0)).toBeCloseTo(1020);
     expect(steelReportLimitMm(1000, 0.02, 500)).toBeCloseTo(1520);
+  });
+});
+
+describe('ManualCuts - đoạn khai cắt tay từ phôi dư', () => {
+  const cuts = () =>
+    new ManualCuts([
+      {
+        materialId: 7n,
+        pieceSummary: [{ size: 600 }, { size: 99.5, manualCut: 40 }],
+      },
+      { materialId: 7n, pieceSummary: [{ size: 99.5, manualCut: 10 }] },
+      { materialId: 8n, pieceSummary: null },
+    ]);
+
+  it('cộng mọi phương án của lệnh, tách theo loại sắt và dài đoạn', () => {
+    expect(cuts().of(7n, 99.5)).toBe(50);
+    expect(cuts().of('7', 99.5)).toBe(50);
+    expect(cuts().of(7n, 600)).toBe(0);
+    expect(cuts().of(8n, 99.5)).toBe(0);
+  });
+
+  it('trừ dần: hết phần cắt tay thì phải cắt từ cây sắt', () => {
+    const m = cuts();
+    expect(m.takeFrom(7n, 99.5, 30)).toBe(0);
+    expect(m.takeFrom(7n, 99.5, 30)).toBe(10);
+    expect(m.takeFrom(7n, 99.5, 5)).toBe(5);
+    expect(m.takeFrom(7n, 600, 5)).toBe(5);
+  });
+
+  it('cỡ vừa cắt máy vừa cắt tay: đoạn báo trước tính là cắt từ cây, hết mới tới cắt tay, dư nữa lại từ cây', () => {
+    // Mã A cắt tay 40, mã B cắt máy 40, cùng lệnh cùng cỡ.
+    const mixed = () =>
+      new ManualCuts([
+        { materialId: 7n, pieceSummary: [{ size: 100, produced: 0, manualCut: 40 }] },
+        { materialId: 7n, pieceSummary: [{ size: 100, produced: 40 }] },
+      ]);
+    const m = mixed();
+    expect(m.takeFrom(7n, 100, 40)).toBe(40);
+    expect(m.takeFrom(7n, 100, 30)).toBe(0);
+    expect(m.takeFrom(7n, 100, 30)).toBe(20);
+    expect(mixed().maxQty(7n, 100, 39)).toBe(39);
+    expect(mixed().maxQty(7n, 100, 40)).toBe(80);
+  });
+
+  it('barQty: số đoạn cắt từ cây của từng lần báo, cộng lại khớp takeFrom; không trừ dần', () => {
+    const m = new ManualCuts([
+      { materialId: 7n, pieceSummary: [{ size: 100, produced: 40, manualCut: 40 }] },
+    ]);
+    const batches = [30, 30, 10, 30];
+    let before = 0;
+    const machine = batches.map((qty) => {
+      const got = m.barQty(7n, 100, before, qty);
+      before += qty;
+      return got;
+    });
+    expect(machine).toEqual([30, 10, 0, 20]);
+    expect(m.takeFrom(7n, 100, 100)).toBe(60);
+    // Cỡ chỉ cắt tay: cắt bù quá số khai cũng là cắt tay. Cỡ không khai: mọi đoạn từ cây.
+    expect(cuts().barQty(7n, 99.5, 50, 5)).toBe(0);
+    expect(cuts().barQty(7n, 600, 0, 5)).toBe(5);
+    expect(cuts().hasAny()).toBe(true);
+    expect(new ManualCuts([{ materialId: 7n, pieceSummary: [{ size: 600 }] }]).hasAny()).toBe(
+      false,
+    );
+  });
+
+  it('số báo âm (KCS ghi thiếu nhiều hơn) thì để nguyên', () => {
+    expect(cuts().takeFrom(7n, 99.5, -2)).toBe(-2);
   });
 });

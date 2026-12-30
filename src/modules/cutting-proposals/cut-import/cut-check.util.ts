@@ -34,6 +34,7 @@ import type {
 } from './cut-import.types';
 import {
   erpSteelKey,
+  isHandCutSize,
   fileSteelKey,
   isPlateSteel,
   matchSteel,
@@ -674,11 +675,13 @@ function demandRow(
   demand: CutDemandRow,
   label: string,
   cut: number,
-  requested: number,
+  asked: { fromStock: number; manualCut: number },
+  canCutByHand: boolean,
 ): CutSegmentRow {
   const short = Math.max(0, demand.need - cut);
-  const fromStock = Math.max(0, Math.min(requested, short, demand.stockFree));
-  const delta = cut + fromStock - demand.need;
+  const fromStock = Math.max(0, Math.min(asked.fromStock, short, demand.stockFree));
+  const manualCut = canCutByHand ? Math.min(asked.manualCut, short - fromStock) : 0;
+  const delta = cut + fromStock + manualCut - demand.need;
   const status: CutSegmentStatus = delta < 0 ? 'SHORT' : delta > 0 ? 'EXTRA' : 'OK';
   const { materialId, cutLengthMm, segmentSpecId, names, need, stockFree } = demand;
   return {
@@ -691,6 +694,8 @@ function demandRow(
     cut,
     fromStock,
     stockFree,
+    manualCut,
+    canCutByHand,
     delta,
     status,
   };
@@ -708,6 +713,8 @@ function extraRow(cut: Cut, label: string, status: 'UNKNOWN' | 'PIN'): CutSegmen
     cut: cut.count,
     fromStock: 0,
     stockFree: 0,
+    manualCut: 0,
+    canCutByHand: false,
     delta: status === 'PIN' ? 0 : cut.count,
     status,
   };
@@ -788,6 +795,14 @@ function steelsCoveredByStock(
   return out;
 }
 
+function qtyBySpec(list: { segmentSpecId: string; qty: number }[] = []): Map<string, number> {
+  const out = new Map<string, number>();
+  for (const { segmentSpecId, qty } of list) {
+    out.set(segmentSpecId, (out.get(segmentSpecId) ?? 0) + qty);
+  }
+  return out;
+}
+
 function checkSegments(
   lines: LineWork[],
   input: CutCheckInput,
@@ -803,10 +818,12 @@ function checkSegments(
   if (lines.length === 0) return { rows: [], wrongItem: false, cuts, pins };
 
   const labels = new Map(lines.map((l) => [l.steel.materialId, l.label]));
-  const requested = new Map<string, number>();
-  for (const use of input.edits?.stockUse ?? []) {
-    requested.set(use.segmentSpecId, (requested.get(use.segmentSpecId) ?? 0) + use.qty);
-  }
+  const fromStock = qtyBySpec(input.edits?.stockUse);
+  const manualCut = qtyBySpec(input.edits?.manualCut);
+  const steelKeys = new Map(context.steels.map((s) => [s.materialId, erpSteelKey(s)]));
+  const withBars = new Set(
+    lines.filter((l) => l.patterns.some((p) => p.row.bars > 0)).map((l) => l.steel.materialId),
+  );
   const rows: CutSegmentRow[] = [];
   const missing = new Set<string>();
   const fromStockOnly = steelsCoveredByStock(context, labels, unresolved);
@@ -819,7 +836,15 @@ function checkSegments(
       missing.add(d.materialId);
       continue;
     }
-    const row = demandRow(d, label, cut, requested.get(d.segmentSpecId) ?? 0);
+    const asked = {
+      fromStock: fromStock.get(d.segmentSpecId) ?? 0,
+      manualCut: manualCut.get(d.segmentSpecId) ?? 0,
+    };
+    // Bảng không có cây nào của loại sắt này thì không khai được: không xuất cây nào cho Phôi nên Phôi không báo cắt được.
+    const canCutByHand =
+      withBars.has(d.materialId) &&
+      isHandCutSize(steelKeys.get(d.materialId) ?? null, d.cutLengthMm);
+    const row = demandRow(d, label, cut, asked, canCutByHand);
     rows.push(row);
     reportDemandRow(row, issues);
   }
@@ -916,7 +941,7 @@ function warnStockLeft(
 ) {
   if (blocks.some((b) => b.code !== 'SEGMENT_SHORT')) return;
   const segments = rows
-    .filter((r) => r.status === 'OK' && r.fromStock === 0 && r.stockFree > 0)
+    .filter((r) => r.status === 'OK' && r.fromStock === 0 && r.manualCut === 0 && r.stockFree > 0)
     .map((r) => `${formatNumber(r.stockFree)} đoạn ${formatNumber(r.cutLengthMm)} mm (${r.label})`);
   const left = [
     ...(blocks.length === 0 ? segments : []),
@@ -941,17 +966,19 @@ function checkHash(
   cuts: Map<string, Cut>,
   pins: Map<string, Cut>,
 ): string {
-  const fromStock = new Map(segments.map((s) => [s.segmentSpecId, s.fromStock]));
-  const needs = demand.map((d) =>
-    JSON.stringify([
+  const rowOf = new Map(segments.map((s) => [s.segmentSpecId, s]));
+  const needs = demand.map((d) => {
+    const row = rowOf.get(d.segmentSpecId);
+    return JSON.stringify([
       d.materialId,
       tenths(d.cutLengthMm),
       d.segmentSpecId,
       d.need,
       cuts.get(`${d.materialId}|${tenths(d.cutLengthMm)}`)?.count ?? 0,
-      fromStock.get(d.segmentSpecId) ?? 0,
-    ]),
-  );
+      row?.fromStock ?? 0,
+      ...(row?.manualCut ? [row.manualCut] : []),
+    ]);
+  });
   const demandKeys = new Set(demand.map((d) => `${d.materialId}|${tenths(d.cutLengthMm)}`));
   const outside = [...cuts, ...pins]
     .filter(([key]) => !demandKeys.has(key))

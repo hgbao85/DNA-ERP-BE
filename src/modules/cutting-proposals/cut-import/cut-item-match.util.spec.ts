@@ -182,6 +182,85 @@ describe('matchCutItems - theo số đoạn (luật 29 - 31)', () => {
     expect(r.autoPick).toBeNull();
   });
 
+  it.each([
+    ['V14 dưới 120 mm', 100, 'm14', 'V14x0.6', ['1x100']],
+    ['V14 đúng 120 mm', 120, 'm14', 'V14x0.6', []],
+    ['V15 dưới 120 mm', 100, 'm15', 'V15x0.6', []],
+  ])('đoạn cắt tay vắng trong file: %s', (_label, length, steel, spec, items) => {
+    const short = cand('1', 100, [
+      [600, 1, steel],
+      [450, 2, steel],
+      [length, 4, steel],
+    ]);
+    const r = match([{ patterns: FULL, title: 'bảng', spec }], [short]);
+    expect(asList(r).flatMap((g) => g.items)).toEqual(items);
+  });
+
+  it.each([
+    ['định mức 119,6, file 120', 119.6, 120],
+    ['định mức 120, file 119,6', 120, 119.6],
+  ])('đoạn sát mốc 120 mm lệch trong mức cho phép vẫn tìm ra mã: %s', (_label, erp, file) => {
+    const near120 = cand('1', 100, [
+      [600, 1, 'm14'],
+      [450, 2, 'm14'],
+      [erp, 1, 'm14'],
+    ]);
+    const segments = [SEG_A, SEG_B, { header: 'C1\nV14\n03 – C', length: file }];
+    const patterns = [{ counts: [2, 4, 2], bars: 50 }];
+    const r = match([{ patterns, segments, title: 'bảng', spec: 'V14x0.6' }], [near120]);
+    expect(asList(r)).toEqual([{ by: 'SEGMENTS', items: ['1x100'] }]);
+  });
+
+  it('đoạn cắt tay bị bỏ qua mà tên trong file chỉ sang mã khác: không tự chọn, đưa nhóm theo tên lên đầu', () => {
+    const v14 = (id: string, quantity: number, short: number) =>
+      cand(id, quantity, [
+        [600, 1, 'm14'],
+        [450, 2, 'm14'],
+        [short, 4, 'm14'],
+      ]);
+    const pool = [v14('1', 100, 90), v14('2', 40, 80)];
+    const sheet = (title: string): SheetDef => ({ patterns: FULL, title, spec: 'V14x0.6' });
+    const other = match([sheet(TITLE('MA-2'))], pool);
+    expect(asList(other)).toEqual([
+      { by: 'NAME', items: ['2x40'] },
+      { by: 'SEGMENTS', items: ['1x100'] },
+    ]);
+    expect(other.autoPick).toBeNull();
+    // Tên đúng mã khớp số đoạn, hoặc file không ghi tên mã nào đang chờ, thì vẫn tự chọn.
+    for (const title of [TITLE('MA-1'), 'bảng']) {
+      const r = match([sheet(title)], pool);
+      expect([asList(r), r.autoPick]).toEqual([[{ by: 'SEGMENTS', items: ['1x100'] }], 0]);
+    }
+  });
+
+  it('có đoạn cắt tay mà mã nằm ở 2 đơn, hoặc file ghi dư số bộ: vẫn tự chọn theo số đoạn', () => {
+    const v14 = (id: string, quantity: number, over: Partial<CutMatchCandidate> = {}) =>
+      cand(
+        id,
+        quantity,
+        [
+          [600, 1, 'm14'],
+          [450, 2, 'm14'],
+          [90, 4, 'm14'],
+        ],
+        over,
+      );
+    const same = { skuCode: 'GHE-MAU', skuName: 'Ghế mẫu', mergeKey: 'GHE' };
+    const two = match(
+      [{ patterns: [pat(100)], title: TITLE('GHE-MAU', 200), spec: 'V14x0.6' }],
+      [v14('1', 100, same), v14('2', 100, same)],
+    );
+    expect(asList(two)).toEqual([{ by: 'SEGMENTS', items: ['1x100', '2x100'] }]);
+    expect(two.autoPick).toBe(0);
+
+    const over = match(
+      [{ patterns: FULL, title: TITLE('MA-1', 120), spec: 'V14x0.6' }],
+      [v14('1', 100)],
+    );
+    expect(asList(over)).toEqual([{ by: 'SEGMENTS', items: ['1x100'] }]);
+    expect(over.autoPick).toBe(0);
+  });
+
   it('luật 31: số bộ phải nguyên và không vượt số đang chờ', () => {
     const notInteger = cand('1', 100, [
       [600, 3],

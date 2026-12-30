@@ -2,6 +2,7 @@
 import { BadRequestException } from '@nestjs/common';
 import { SteelReturnStatus } from '../../generated/prisma/client';
 import { SteelIssuesService } from './steel-issues.service';
+import { loadSteelUsage, ManualCuts } from './steel-usage.util';
 
 jest.mock('./steel-usage.util', () => {
   const actual = jest.requireActual('./steel-usage.util');
@@ -14,6 +15,7 @@ jest.mock('./steel-usage.util', () => {
       reportedMm: 0,
       trimMm: 0,
       kerfMm: 0,
+      manualLeft: new actual.ManualCuts(),
     }),
   };
 });
@@ -57,6 +59,24 @@ describe('assertCutWithinSteelInTx - trừ cây đã nhập trả', () => {
   it('đã trả 1 cây 6000: còn 6000 (+2%) -> 7 đoạn bị chặn, 6 đoạn cho', async () => {
     await expect(call([ret()], 7)).rejects.toBeInstanceOf(BadRequestException);
     await expect(call([ret()], 6)).resolves.toBeUndefined();
+  });
+
+  it('đoạn khai cắt tay từ phôi dư không tính vào sắt đã nhận: 12 đoạn từ cây + 5 cắt tay -> cho 17, chặn 18', async () => {
+    const withManual = () =>
+      jest.mocked(loadSteelUsage).mockResolvedValueOnce({
+        receivedBarCount: 2,
+        usableMm: 12000,
+        reportedMm: 0,
+        trimMm: 0,
+        kerfMm: 0,
+        manualLeft: new ManualCuts([
+          { materialId: 2n, pieceSummary: [{ size: 1000, manualCut: 5 }] },
+        ]),
+      });
+    withManual();
+    await expect(call([], 17)).resolves.toBeUndefined();
+    withManual();
+    await expect(call([], 18)).rejects.toBeInstanceOf(BadRequestException);
   });
 
   it('V16: câu chặn ngắn, dùng tên vật tư, không lộ mã thô / số mm', async () => {

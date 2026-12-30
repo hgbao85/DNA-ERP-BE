@@ -202,3 +202,48 @@ describe('đoạn lấy từ kho', () => {
     ]);
   });
 });
+
+// 29/12/2026: đoạn V14 ngắn khai cắt tay từ phôi dư vẫn là việc tổ Phôi phải làm nên số cần giữ nguyên.
+describe('đoạn khai cắt tay từ phôi dư', () => {
+  const rows = [
+    demandRow('m14', 600, 70),
+    demandRow('m14', 450, 84),
+    demandRow('m14', 100, 40, 0, 'sNgan'),
+  ];
+  const checked = checkCutImport({
+    files: [
+      buildFile('f1', [{ spec: 'V14x0.6', patterns: [{ counts: [5, 6], bars: 14, offcut: 284 }] }]),
+    ],
+    edits: { manualCut: [{ segmentSpecId: 'sNgan', qty: 40 }] },
+    context: buildContext({ demand: rows }),
+  });
+
+  it('dòng đoạn ghi số cắt tay, số cần không giảm, không mua thêm cây', () => {
+    const { purchase_plan } = buildImportResponse({
+      check: checked,
+      segmentSpecLookup: new Map(rows.map((d) => [`m14:${d.cutLengthMm}`, BigInt(d.cutLengthMm)])),
+      standardLengths: [6000],
+      stockUse: [],
+    });
+    expect(purchase_plan[0].total_bars).toBe(14);
+    expect(purchase_plan[0].pieces).toContainEqual({
+      size: 100,
+      demand: 40,
+      produced: 0,
+      surplus: 0,
+      manual_cut: 40,
+    });
+    expect(purchase_plan[0].pieces?.find((p) => p.size === 600)).not.toHaveProperty('manual_cut');
+  });
+
+  it('ghi vào danh sách chỗ người nhập đã sửa', () => {
+    expect(buildImportInfo(checked, ['a.xlsx'], undefined).changes).toEqual([
+      {
+        kind: 'MANUAL_CUT',
+        where: 'Sắt vuông 6zem · 14, đoạn 100 mm',
+        from: null,
+        to: '40',
+      },
+    ]);
+  });
+});

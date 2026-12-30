@@ -55,6 +55,14 @@ export function erpSteelKey(steel: CutSteel): SteelKey | null {
 }
 
 /** `sameSize`: cùng cỡ, mọi độ dày; `exact`: thêm đúng độ dày (file không ghi độ dày thì như nhau). */
+/** Tool chừa đoạn V14 ngắn hơn mức này ra khỏi lệnh cắt (đúng 120 mm vẫn cắt máy). */
+const HAND_CUT_BELOW_MM = 120;
+
+/** Đoạn xưởng cắt tay từ phôi dư nên có thể vắng trong file. */
+export function isHandCutSize(key: SteelKey | null, cutLengthMm: number): boolean {
+  return key?.key === 'V14' && cutLengthMm < HAND_CUT_BELOW_MM;
+}
+
 export function matchSteel(
   text: string,
   steels: CutSteel[],

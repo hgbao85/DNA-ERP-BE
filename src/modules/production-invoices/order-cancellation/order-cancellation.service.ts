@@ -48,7 +48,7 @@ import { SegmentProductionService } from '../../segment-stock/segment-production
 import { StockLedgerService } from '../../stock/stock-ledger.service';
 import { WovenStockService } from '../../woven-stock/woven-stock.service';
 import { WorkshopWarehouseResolver } from '../../stock/workshop-warehouse.util';
-import { loadSteelUsage } from '../../steel-issues/steel-usage.util';
+import { loadManualCuts, loadSteelUsage } from '../../steel-issues/steel-usage.util';
 import { DecideCutDto, PendingSteelReturnDto } from './order-cancellation.dto';
 import { buildCutImpactRows, cancelLenhCode, CancelImpactRow } from './order-cancellation.util';
 import {
@@ -488,7 +488,8 @@ export class OrderCancellationService {
    * khỏi lệnh - lệnh huỷ hết không còn dòng nào.
    */
   private async steelLeftoverMm(db: PrismaTx, piId: bigint): Promise<Map<string, number>> {
-    const [issues, cuts, returns] = await Promise.all([
+    const [manualLeft, issues, cuts, returns] = await Promise.all([
+      loadManualCuts(db, piId),
       db.steelIssue.findMany({
         where: { productionInvoiceId: piId, status: { not: SteelIssueStatus.ISSUED } },
         select: { materialId: true, barLengthMm: true, barCount: true, receivedBarCount: true },
@@ -511,10 +512,10 @@ export class OrderCancellationService {
     for (const i of issues)
       add(i.materialId.toString(), (i.receivedBarCount ?? i.barCount) * i.barLengthMm);
     for (const c of cuts) {
-      add(
-        c.cutBundle.steelIssue.materialId.toString(),
-        -c.qty * c.segmentSpec.cutLengthMm.toNumber(),
-      );
+      const materialId = c.cutBundle.steelIssue.materialId.toString();
+      const cutLengthMm = c.segmentSpec.cutLengthMm.toNumber();
+      // Đoạn cắt tay từ phôi dư không tốn cây đã nhận.
+      add(materialId, -manualLeft.takeFrom(materialId, cutLengthMm, c.qty) * cutLengthMm);
     }
     // Nghiệp vụ 28/11 (phương án a): trừ số cây đã rời tổ cắt (thủ kho đếm thiếu thì phần chênh còn ở tổ), không trừ số QLSX ghi.
     const left = barsLeftCutTeamById(returns);

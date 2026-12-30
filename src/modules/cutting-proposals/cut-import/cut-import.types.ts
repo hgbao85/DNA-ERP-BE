@@ -52,6 +52,8 @@ export interface CutImportEdits {
   purchaseLengths?: Record<string, number>;
   /** Lấy đoạn dư từ kho Phôi bù chỗ thiếu. */
   stockUse?: { segmentSpecId: string; qty: number }[];
+  /** Đoạn V14 ngắn tool chừa ra: xưởng cắt tay từ phôi dư, không có trong file (quản lý chốt 29/12/2026). */
+  manualCut?: { segmentSpecId: string; qty: number }[];
 }
 
 export interface CutImportMatchPayload {
@@ -297,7 +299,11 @@ export interface CutSegmentRow {
   /** Số đoạn lấy từ kho Phôi (đã áp `edits.stockUse`). */
   fromStock: number;
   stockFree: number;
-  /** cut + fromStock - need. */
+  /** Số đoạn khai cắt tay từ phôi dư (đã áp `edits.manualCut`, không quá phần còn thiếu). */
+  manualCut: number;
+  /** Cỡ này khai cắt tay được: sắt V14, đoạn ngắn, file có loại sắt đó. */
+  canCutByHand: boolean;
+  /** cut + fromStock + manualCut - need. */
   delta: number;
   status: CutSegmentStatus;
 }
@@ -448,7 +454,7 @@ export interface CutImportInfo {
   fileNames: string[];
   /** Chỗ người nhập đã sửa so với file. */
   changes: {
-    kind: 'BARS' | 'LENGTH' | 'STEEL' | 'STOCK_USE';
+    kind: 'BARS' | 'LENGTH' | 'STEEL' | 'STOCK_USE' | 'MANUAL_CUT';
     /** Loại sắt, kèm sheet + số kiểu khi sửa số cây. */
     where: string;
     from: string | null;

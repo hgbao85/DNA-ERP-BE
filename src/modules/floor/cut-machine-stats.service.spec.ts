@@ -10,6 +10,8 @@ const vn = (ymd: string, hm: string) => new Date(`${ymd}T${hm}:00+07:00`);
 type FindManyArgs = { where: Record<string, unknown> & { OR: unknown[]; status: string } };
 const whereOf = (m: jest.Mock): FindManyArgs['where'] =>
   (m.mock.calls[0] as [FindManyArgs])[0].where;
+const whereIn = (m: jest.Mock, call: number): FindManyArgs['where'] =>
+  (m.mock.calls[call] as [FindManyArgs])[0].where;
 const dayStart = (ymd: string) => new Date(`${ymd}T00:00:00+07:00`);
 
 describe('CutMachineStatsService', () => {
@@ -39,12 +41,14 @@ describe('CutMachineStatsService', () => {
   };
   let service: CutMachineStatsService;
 
+  let lineId = 0n;
   const reportRow = (over: Record<string, unknown> = {}) => ({
     workstationId: 1n,
     createdAt: vn('2026-11-10', '08:00'),
     productionInvoiceId: 100n,
     lines: [
       {
+        id: ++lineId,
         qty: 100,
         segmentSpec: {
           materialId: 7n,
@@ -246,6 +250,67 @@ describe('CutMachineStatsService', () => {
       ];
       const po = await service.getStats('u1', {});
       expect(po.days[0].bars).toBe(8.3);
+    });
+
+    it('cỡ đoạn chỉ cắt tay từ phôi dư không tính vào số cây, số đoạn của máy', async () => {
+      const plan = (pieceSummary: unknown) => [
+        {
+          productionInvoiceId: 100n,
+          productionOrder: null,
+          lines: [{ materialId: 7n, bestStockLengthMm: 6000, pieceSummary }],
+        },
+      ];
+      proposals = plan([{ size: 1000, produced: 0, manualCut: 100 }]);
+      expect((await service.getStats('u1', {})).days).toEqual([]);
+      // Giờ báo đoạn cắt tay vẫn là mốc để tính tốc độ của lần máy cắt sau đó.
+      const [hand] = reportRow().lines;
+      const machine = {
+        ...hand,
+        id: 999n,
+        segmentSpec: { ...hand.segmentSpec, cutLengthMm: 2000 },
+      };
+      reports = [
+        reportRow(),
+        reportRow({ createdAt: vn('2026-11-10', '09:00'), lines: [machine] }),
+      ];
+      const [day] = (await service.getStats('u1', {})).days;
+      expect(day).toMatchObject({ reports: 1, segments: 100, rateMinutes: 60 });
+    });
+
+    it('cỡ vừa máy vừa cắt tay: cộng dồn cả lệnh, đoạn báo trước là máy cắt, hết phần lấy từ cây mới tới cắt tay', async () => {
+      proposals = [
+        {
+          productionInvoiceId: 100n,
+          productionOrder: null,
+          lines: [
+            {
+              materialId: 7n,
+              bestStockLengthMm: 6000,
+              pieceSummary: [{ size: 1000, produced: 150, manualCut: 120 }],
+            },
+          ],
+        },
+      ];
+      const at = (ymd: string, hm: string, over = {}) =>
+        reportRow({ createdAt: vn(ymd, hm), ...over });
+      // Lần đầu ở máy xưởng khác, trước khoảng ngày đang xem; ba lần sau ở máy của xưởng mình.
+      const before = at('2026-10-01', '08:00', { workstationId: 99n });
+      const shown = ['08:00', '09:00', '10:00'].map((hm) => at('2026-11-10', hm));
+      db.floorReport.findMany.mockImplementation(({ where }: FindManyArgs) =>
+        Promise.resolve(where.workstationId ? shown : [before, ...shown]),
+      );
+      const [day] = (await service.getStats('u1', {})).days;
+      // 08:00 còn 50 đoạn từ cây; 09:00 là 70 đoạn cắt tay cuối cùng + 30; 10:00 cắt bù trên máy.
+      expect(day).toMatchObject({ segments: 50 + 30 + 100, meters: 180, rateMinutes: 120 });
+      expect(day.reports).toBe(3);
+      expect(db.floorReport.findMany).toHaveBeenCalledTimes(2);
+      expect(whereIn(db.floorReport.findMany, 1)).toMatchObject({
+        kind: 'CUT',
+        productionInvoiceId: { in: [100n] },
+        createdAt: { lt: dayStart('2026-11-15') },
+        reversalOfId: null,
+        reversedBy: null,
+      });
     });
 
     it('trả đủ khối: workshop, method (mặc định cây = phần tử đầu solverStockLengths), machines kể cả máy chưa có số, bigint là chuỗi', async () => {

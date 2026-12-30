@@ -106,6 +106,8 @@ export interface Batch {
   materialId: bigint;
   specA: bigint;
   specB: bigint;
+  /** Đoạn V14 ngắn xưởng cắt tay từ phôi dư; chỉ có khi `mkBatch({ handCut })`. */
+  specHand?: bigint;
   plateId: bigint;
   skus: Sku[];
   itemIds: bigint[];
@@ -123,9 +125,10 @@ export interface PatternRow {
 }
 
 /** 1 sheet máy tự động đúng khuôn tool: sắt V15x0.6, lưỡi 1, tề 5. */
-export function cutSheet(rows: PatternRow[], stock = 6000): SheetDef {
+export function cutSheet(rows: PatternRow[], stock = 6000, steel = 'V15x0.6'): SheetDef {
   return {
-    name: `V15x0.6 ${stock}`,
+    name: `${steel} ${stock}`,
+    spec: steel,
     machine: 'TU_DONG',
     stock,
     patterns: rows.map((r) => ({
@@ -345,7 +348,7 @@ export async function createCutImportCtx(tag: string) {
   /** Bản định mức mới làm ACTIVE: `perA` đoạn 600, `perB` đoạn 450 mỗi bộ, 1 tấm mua ngoài. */
   const mkRevision = async (
     sku: Omit<Sku, 'revId'>,
-    mats: { specA: bigint; specB: bigint; plateId: bigint },
+    mats: { specA: bigint; specB: bigint; plateId: bigint; hand?: { spec: bigint; per: number } },
     perA = 5,
     perB = 6,
     /** Công đoạn của đoạn 600 (vd dập). */
@@ -364,6 +367,7 @@ export async function createCutImportCtx(tag: string) {
     for (const [segmentSpecId, qtyPerPiece, processSteps] of [
       [mats.specA, perA, stepsA],
       [mats.specB, perB, []],
+      ...(mats.hand ? [[mats.hand.spec, mats.hand.per, []]] : []),
     ] as [bigint, number, ProcessStep[]][]) {
       await prisma.pieceBom.create({
         data: {
@@ -397,18 +401,29 @@ export async function createCutImportCtx(tag: string) {
   };
 
   const mkBatch = async (
-    opts: { skus?: number; qty?: number; stepsA?: ProcessStep[] } = {},
+    opts: {
+      skus?: number;
+      qty?: number;
+      stepsA?: ProcessStep[];
+      /** Sắt V14 thay cho V15, thêm 1 cỡ ngắn: dài mm và số đoạn mỗi bộ. */
+      handCut?: { mm: number; per: number };
+    } = {},
   ): Promise<Batch> => {
     const qty = opts.qty ?? 10;
-    const materialId = await material('Sắt vuông 6zem', '15', true, wa.phoiWhId);
+    const materialId = await material(
+      'Sắt vuông 6zem',
+      opts.handCut ? '14' : '15',
+      true,
+      wa.phoiWhId,
+    );
     const plateId = await material('Tam mua ngoai', null, false, w.outWhId);
     const specs: bigint[] = [];
-    for (const cutLengthMm of [600, 450]) {
+    for (const cutLengthMm of [600, 450, ...(opts.handCut ? [opts.handCut.mm] : [])]) {
       const s = await prisma.segmentSpec.create({ data: { materialId, cutLengthMm } });
       w.ids.specs.push(s.id);
       specs.push(s.id);
     }
-    const [specA, specB] = specs;
+    const [specA, specB, specHand] = specs;
     const skus: Sku[] = [];
     const itemIds: bigint[] = [];
     for (let i = 0; i < (opts.skus ?? 1); i += 1) {
@@ -438,7 +453,8 @@ export async function createCutImportCtx(tag: string) {
         platePieceId: pieces[1],
         revNo: 1,
       };
-      const mats = { specA, specB, plateId };
+      const hand = opts.handCut && { spec: specHand, per: opts.handCut.per };
+      const mats = { specA, specB, plateId, hand };
       skus.push({ ...base, revId: await mkRevision(base, mats, 5, 6, opts.stepsA) });
       const item = await prisma.productionInvoiceItem.create({
         data: { mfgProductId: product.id, quantity: qty, lsxCode: w.code('NBCLSX') },
@@ -446,7 +462,7 @@ export async function createCutImportCtx(tag: string) {
       w.ids.items.push(item.id);
       itemIds.push(item.id);
     }
-    return { materialId, specA, specB, plateId, skus, itemIds, qty };
+    return { materialId, specA, specB, specHand, plateId, skus, itemIds, qty };
   };
 
   const payloadFor = (

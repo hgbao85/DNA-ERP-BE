@@ -147,6 +147,8 @@ export class CuttingProposalPieceSummaryResponseDto {
   @Expose() @ApiProperty({ type: [String] }) names!: string[];
   /// Nghiệp vụ câu 14a (24/11/2026): số đoạn dư có sẵn trong kho Phôi đã dùng trước - `demand` là phần còn phải cắt.
   @Expose() @ApiPropertyOptional() fromStock?: number;
+  /// Bảng nhập từ tool: số đoạn cắt tay từ phôi dư, không nằm trong kiểu cắt nào - `demand` vẫn gồm số này.
+  @Expose() @ApiPropertyOptional() manualCut?: number;
 }
 
 /// Tổng kết cắt theo bó của 1 loại sắt (CHỈ khi machine = 'tu_dong'), camelCase.
@@ -320,8 +322,8 @@ export class CuttingProposalImportPinDto {
 @Exclude()
 export class CuttingProposalImportChangeDto {
   @Expose()
-  @ApiProperty({ enum: ['BARS', 'LENGTH', 'STEEL', 'STOCK_USE'] })
-  kind!: 'BARS' | 'LENGTH' | 'STEEL' | 'STOCK_USE';
+  @ApiProperty({ enum: ['BARS', 'LENGTH', 'STEEL', 'STOCK_USE', 'MANUAL_CUT'] })
+  kind!: 'BARS' | 'LENGTH' | 'STEEL' | 'STOCK_USE' | 'MANUAL_CUT';
   @Expose() @ApiProperty() where!: string;
   @Expose() @ApiPropertyOptional({ nullable: true }) from!: string | null;
   @Expose() @ApiProperty() to!: string;

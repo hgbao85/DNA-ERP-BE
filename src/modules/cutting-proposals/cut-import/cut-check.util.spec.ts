@@ -1007,6 +1007,123 @@ describe('checkCutImport - đoạn (luật 19 - 24)', () => {
   });
 });
 
+// 29/12/2026: tool chừa đoạn V14 dưới 120 mm ra khỏi lệnh cắt, xưởng cắt tay từ phôi dư. Người nhập khai số đó thì lưu được.
+describe('checkCutImport - đoạn V14 ngắn cắt tay từ phôi dư', () => {
+  const v14 = (short: number, stockFree = 0, length = 100): Partial<CutCheckContext> => ({
+    demand: [
+      demandRow('m14', 600, 50, 0, 's600'),
+      demandRow('m14', 450, 60, 0, 's450'),
+      demandRow('m14', length, short, stockFree, 'sNgan'),
+    ],
+  });
+  const sheet = sheetOf([BASE], { spec: 'V14x0.6' });
+  const declared = (qty: number): CutImportEdits => ({
+    manualCut: [{ segmentSpecId: 'sNgan', qty }],
+  });
+
+  it('chưa khai thì vẫn báo thiếu, dòng đoạn cho biết khai được', () => {
+    const r = check([sheet], v14(40));
+    expect(blockCodes(r)).toEqual(['SEGMENT_SHORT']);
+    expect(seg(r, 100, 'm14')).toMatchObject({ delta: -40, manualCut: 0, canCutByHand: true });
+    expect(seg(r, 600, 'm14').canCutByHand).toBe(false);
+    expect(r.canSave).toBe(false);
+  });
+
+  it('sửa mọi kiểu V14 về 0 cây thì không khai được: Phôi không có cây nào để báo cắt', () => {
+    const none = sheetOf([{ ...BASE, bars: 0 }], { spec: 'V14x0.6' });
+    const demand = [
+      demandRow('m15', 600, 50, 0, 's15a'),
+      demandRow('m15', 450, 60, 0, 's15b'),
+      demandRow('m14', 100, 40, 0, 'sNgan'),
+    ];
+    const r = check([sheetOf([BASE]), none], { demand }, declared(40));
+    expect(seg(r, 100, 'm14')).toMatchObject({ manualCut: 0, canCutByHand: false, delta: -40 });
+    expect(r.canSave).toBe(false);
+  });
+
+  it('khai đủ số thiếu thì lưu được', () => {
+    const r = check([sheet], v14(40), declared(40));
+    expect(r.blocks).toEqual([]);
+    expect(seg(r, 100, 'm14')).toMatchObject({ cut: 0, manualCut: 40, delta: 0, status: 'OK' });
+    expect(r.summary.shortSegments).toBe(0);
+    expect(r.canSave).toBe(true);
+  });
+
+  it('khai ít hơn số thiếu thì còn báo phần chưa khai; khai dư thì chỉ lấy đúng số thiếu', () => {
+    const less = check([sheet], v14(40), declared(30));
+    expect(blockOf(less, 'SEGMENT_SHORT')).toContain('thiếu 10');
+    expect(less.canSave).toBe(false);
+    const more = check([sheet], v14(40), declared(90));
+    expect(seg(more, 100, 'm14')).toMatchObject({ manualCut: 40, delta: 0 });
+  });
+
+  it('file đã có một phần (cột TẬN DỤNG) thì chỉ khai phần còn thiếu', () => {
+    const mixed = sheetOf([{ counts: [5, 6, 1], bars: 10, offcut: 183 }], {
+      spec: 'V14x0.6',
+      segments: [SEG_A, SEG_B, { header: 'C1\nV14\n03 – NGẮN', length: 100 }],
+    });
+    const r = check([mixed], v14(40), declared(40));
+    expect(seg(r, 100, 'm14')).toMatchObject({ cut: 10, manualCut: 30, delta: 0 });
+  });
+
+  it('lấy từ kho Phôi trước, phần còn lại mới cắt tay', () => {
+    const r = check([sheet], v14(40, 15), {
+      ...declared(40),
+      stockUse: [{ segmentSpecId: 'sNgan', qty: 15 }],
+    });
+    expect(seg(r, 100, 'm14')).toMatchObject({ fromStock: 15, manualCut: 25, delta: 0 });
+    expect(r.canSave).toBe(true);
+  });
+
+  it.each([
+    [119.9, true],
+    [120, false],
+    [450.5, false],
+  ])('đoạn V14 %s mm: khai được = %s', (length, allowed) => {
+    const r = check([sheet], v14(40, 0, length), declared(40));
+    expect(seg(r, length, 'm14')).toMatchObject({
+      canCutByHand: allowed,
+      manualCut: allowed ? 40 : 0,
+    });
+    expect(r.canSave).toBe(allowed);
+  });
+
+  it('loại sắt khác thì không khai được dù đoạn ngắn', () => {
+    const r = check(
+      [sheetOf([BASE])],
+      { demand: [...buildContext().demand, demandRow('m15', 100, 40, 0, 'sNgan')] },
+      declared(40),
+    );
+    expect(seg(r, 100)).toMatchObject({ canCutByHand: false, manualCut: 0, status: 'SHORT' });
+    expect(r.canSave).toBe(false);
+  });
+
+  it('file không có cả loại V14 thì vẫn báo thiếu loại sắt, khai cắt tay không bỏ qua được', () => {
+    const r = check(
+      [sheetOf([BASE])],
+      { demand: [...buildContext().demand, demandRow('m14', 100, 40, 0, 'sNgan')] },
+      declared(40),
+    );
+    expect(blockCodes(r)).toEqual(['STEEL_MISSING']);
+    expect(r.canSave).toBe(false);
+  });
+
+  it('khai cắt tay thì đổi mã kiểm; khai cho đoạn không thiếu thì không đổi', () => {
+    const none = check([sheet], v14(40)).checkHash;
+    expect(check([sheet], v14(40), declared(40)).checkHash).not.toBe(none);
+    expect(check([sheet], v14(40), declared(30)).checkHash).not.toBe(
+      check([sheet], v14(40), declared(40)).checkHash,
+    );
+    const other = { manualCut: [{ segmentSpecId: 's600', qty: 5 }] };
+    expect(check([sheet], v14(40), other).checkHash).toBe(none);
+  });
+
+  it('đoạn đã khai cắt tay thì không nhắc kho còn dư đoạn đó', () => {
+    const r = check([sheet], v14(40, 15), declared(40));
+    expect(warnCodes(r)).not.toContain('STOCK_LEFT');
+  });
+});
+
 describe('checkCutImport - máy, số bó, nháp (luật 25, mục 6.4)', () => {
   const auto = (bars: number, bundle?: string, over: Partial<SheetDef> = {}): SheetDef[] => [
     sheetOf([{ counts: [5, 6], bars, bundle }], {

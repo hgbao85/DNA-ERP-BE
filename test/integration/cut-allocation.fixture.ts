@@ -248,10 +248,12 @@ export class CutAllocationFixture {
   async cleanup(): Promise<void> {
     const p = this.prisma;
     const { invoices, orders, proposals, machines, materials, warehouses, workshops } = this.ids;
-    await p.floorReportLine.deleteMany({
-      where: { floorReport: { workstationId: { in: machines } } },
-    });
-    await p.floorReport.deleteMany({ where: { workstationId: { in: machines } } });
+    // Kể cả lần báo không qua máy nào (báo từ màn thống kê cũ).
+    const reports = {
+      OR: [{ workstationId: { in: machines } }, { productionInvoiceId: { in: invoices } }],
+    };
+    await p.floorReportLine.deleteMany({ where: { floorReport: reports } });
+    await p.floorReport.deleteMany({ where: reports });
     await p.cutAllocationLog.deleteMany({ where: { workshopId: { in: workshops } } });
     await p.cutAllocation.deleteMany({ where: { workshopId: { in: workshops } } });
     await p.steelIssue.deleteMany({ where: { productionInvoiceId: { in: invoices } } });

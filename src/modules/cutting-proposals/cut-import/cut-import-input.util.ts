@@ -169,11 +169,11 @@ export function readCutImportEdits(raw: unknown): CutImportEdits {
   if (raw.purchaseLengths !== undefined) {
     edits.purchaseLengths = readMap(raw.purchaseLengths, readLength);
   }
-  if (raw.stockUse !== undefined) {
-    edits.stockUse = readList(raw.stockUse, (item) => ({
-      segmentSpecId: readText(item.segmentSpecId, BAD_EDITS),
-      qty: readCount(item.qty),
-    }));
-  }
+  const readSegmentQty = (item: Record<string, unknown>) => ({
+    segmentSpecId: readText(item.segmentSpecId, BAD_EDITS),
+    qty: readCount(item.qty),
+  });
+  if (raw.stockUse !== undefined) edits.stockUse = readList(raw.stockUse, readSegmentQty);
+  if (raw.manualCut !== undefined) edits.manualCut = readList(raw.manualCut, readSegmentQty);
   return edits;
 }

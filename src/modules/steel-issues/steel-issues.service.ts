@@ -106,7 +106,7 @@ import {
   isStageHandoverEnabled,
   PHOI_STEEL_TOLERANCE,
 } from '../stage-handover/stage-handover.config';
-import { loadSteelUsage, steelReportLimitMm, steelUsage } from './steel-usage.util';
+import { loadSteelUsage, ManualCuts, steelReportLimitMm, steelUsage } from './steel-usage.util';
 import {
   barsLeftCutTeamById,
   STEEL_RETURN_BARS_SELECT,
@@ -251,6 +251,8 @@ type CutInputs = BaseInputs & {
   /** Máy cắt của phương án đã duyệt, theo loại sắt (2026-10-23): quyết định dùng tề đầu/lưỡi của máy nào để
    *  đối chiếu sắt vào - đoạn ra. Thiếu khoá = MC Laser (phương án cũ chưa ghi máy). */
   machineByMaterial: Map<string, SolverMachine>;
+  /** Đoạn khai cắt tay từ phôi dư ở bảng nhập từ tool: không tốn cây sắt đã xuất. */
+  manualCuts: ManualCuts;
   cutSegments: CutSegmentRow[];
   qcSegments: CutQcRow[];
   /** P1: cùng mảng với StepInputs - số cần của Cắt cộng cả phần BỎ ở công đoạn phụ nên Cắt cần cả dữ liệu công đoạn. */
@@ -1349,21 +1351,18 @@ export class SteelIssuesService {
           if (continuedCut) {
             // Nghiệp vụ 26/11 câu 3: cắt tiếp SKU huỷ chỉ trong phần sắt đã xuất còn lại. Khoá cùng khoá cân đối sắt.
             await lockBusinessKey(tx, `cut-steel:${issue.productionInvoiceId}:${issue.materialId}`);
-            const { roomMm, kerfMm } = await this.continuedCutRoomMm(tx, {
+            const { roomMm, kerfMm, manualLeft } = await this.continuedCutRoomMm(tx, {
               piId: issue.productionInvoiceId,
               materialId: issue.materialId,
               piOrders,
             });
-            const addMm = dto.segments.reduce(
-              (t, seg) =>
-                t +
-                seg.qty *
-                  (specById
-                    .get(parseBigIntId(seg.segmentSpecId).toString())!
-                    .cutLengthMm.toNumber() +
-                    kerfMm),
-              0,
-            );
+            const addMm = dto.segments.reduce((t, seg) => {
+              const cutLengthMm = specById
+                .get(parseBigIntId(seg.segmentSpecId).toString())!
+                .cutLengthMm.toNumber();
+              const fromBars = manualLeft.takeFrom(issue.materialId, cutLengthMm, seg.qty);
+              return t + fromBars * (cutLengthMm + kerfMm);
+            }, 0);
             if (addMm > roomMm + 1e-6) {
               throw new BadRequestException(
                 `SKU đã huỷ chỉ được cắt tiếp trong phần sắt đã xuất còn lại: còn khoảng ${Math.round(roomMm)} mm, lần này cần ${Math.round(addMm)} mm. Sắt còn lại nhập trả kho Phôi (QLSX chọn "Ngưng").`,
@@ -1698,7 +1697,10 @@ export class SteelIssuesService {
       }),
     ]);
     const overrideMm = override._sum.qty?.toNumber() ?? 0;
-    const addMm = p.lines.reduce((t, l) => t + l.qty * (l.cutLengthMm + usage.kerfMm), 0);
+    const addMm = p.lines.reduce((t, l) => {
+      const fromBars = usage.manualLeft.takeFrom(p.materialId, l.cutLengthMm, l.qty);
+      return t + fromBars * (l.cutLengthMm + usage.kerfMm);
+    }, 0);
     // 28/11: trừ cây tổ cắt đã nhập trả (SKU huỷ ngưng cắt) - cây đã rời tổ thì không còn để cắt. Trước đây giới hạn vẫn tính cả cây đã
     // trả nên báo vượt lọt. Số cây theo phương án a (thủ kho đếm thiếu thì phần chênh còn ở tổ) - cùng continuedCutRoomMm.
     const leftBars = barsLeftCutTeamById(returned);
@@ -1737,7 +1739,7 @@ export class SteelIssuesService {
       materialId: bigint;
       piOrders: readonly OrderForBom[];
     },
-  ): Promise<{ roomMm: number; kerfMm: number }> {
+  ): Promise<{ roomMm: number; kerfMm: number; manualLeft: ManualCuts }> {
     const [usage, returned] = await Promise.all([
       loadSteelUsage(db, p.piId, p.materialId),
       db.steelReturn.findMany({
@@ -1773,14 +1775,20 @@ export class SteelIssuesService {
           const input = index.get(order.id.toString(), s.id.toString());
           if (!input) continue;
           const n = computePhoiStep(input, 'CAT');
-          remainingLiveMm +=
-            Math.max(0, n.required - n.counted) * (s.cutLengthMm.toNumber() + usage.kerfMm);
+          const cutLengthMm = s.cutLengthMm.toNumber();
+          const fromBars = usage.manualLeft.takeFrom(
+            p.materialId,
+            cutLengthMm,
+            Math.max(0, n.required - n.counted),
+          );
+          remainingLiveMm += fromBars * (cutLengthMm + usage.kerfMm);
         }
       }
     }
     return {
       roomMm: Math.max(0, usage.usableMm - returnedMm - usage.reportedMm - remainingLiveMm),
       kerfMm: usage.kerfMm,
+      manualLeft: usage.manualLeft,
     };
   }
 
@@ -2811,6 +2819,7 @@ export class SteelIssuesService {
         select: {
           materialId: true,
           machine: true,
+          pieceSummary: true,
           cuttingProposal: {
             select: {
               productionInvoiceId: true,
@@ -2851,11 +2860,14 @@ export class SteelIssuesService {
       // Một loại sắt có thể do nhiều phương án phủ (gộp PI + từng SKU): chỉ cần MỘT dòng cắt bằng MC Tự động là
       // coi cả loại là MC Tự động (trong cùng PI hai máy khác nhau cho cùng loại sắt là ca không thực tế).
       const machineByMaterial = new Map<string, SolverMachine>();
+      const piLines: typeof machineLines = [];
       for (const line of machineLines) {
         const linePi =
           line.cuttingProposal.productionInvoiceId ??
           line.cuttingProposal.productionOrder?.productionInvoiceItem.productionInvoiceId;
-        if (linePi?.toString() !== piKey || line.machine !== SolverMachine.tu_dong) continue;
+        if (linePi?.toString() !== piKey) continue;
+        piLines.push(line);
+        if (line.machine !== SolverMachine.tu_dong) continue;
         machineByMaterial.set(line.materialId.toString(), SolverMachine.tu_dong);
       }
       const piCutSegments: CutSegmentRow[] = cutSegments
@@ -2913,6 +2925,7 @@ export class SteelIssuesService {
       cut.set(piKey, {
         returnedMmByMaterial,
         machineByMaterial,
+        manualCuts: new ManualCuts(piLines),
         orders,
         bomPieces: piBomPieces,
         pieceBoms: piPieceBoms,
@@ -3000,6 +3013,7 @@ export class SteelIssuesService {
       byMaterial,
       inputs.issues,
       inputs.machineByMaterial,
+      inputs.manualCuts,
       inputs.reservations,
       inputs.returnedMmByMaterial,
       preloaded?.config,
@@ -3257,6 +3271,7 @@ export class SteelIssuesService {
     byMaterial: Map<string, PhoiProgressItemResponseDto>,
     issues: BaseInputs['issues'],
     machineByMaterial: Map<string, SolverMachine>,
+    manualLeft: ManualCuts,
     reservations: CutInputs['reservations'] = [],
     returnedMmByMaterial: Map<string, number> = new Map(),
     // Rà màn 23/12 (N+1): lô nhiều PI đọc cấu hình 1 lần rồi truyền vào; không truyền = tự đọc như cũ.
@@ -3282,7 +3297,11 @@ export class SteelIssuesService {
         bars: received,
         segments: item.segments.map((sg) => ({
           cutLengthMm: sg.cutLengthMm,
-          doneQty: sg.byOrder.reduce((s, o) => s + o.done, 0),
+          doneQty: manualLeft.takeFrom(
+            item.materialId,
+            sg.cutLengthMm,
+            sg.byOrder.reduce((s, o) => s + o.done, 0),
+          ),
         })),
         trimMm,
         kerfMm,
@@ -3308,7 +3327,8 @@ export class SteelIssuesService {
           recutSegments += Math.min(o.extraNeed, remaining);
         }
         remainingSegments += segRemaining;
-        remainingNeedMm += segRemaining * (sg.cutLengthMm + kerfMm);
+        const fromBars = manualLeft.takeFrom(item.materialId, sg.cutLengthMm, segRemaining);
+        remainingNeedMm += fromBars * (sg.cutLengthMm + kerfMm);
       }
       const held = reservations.filter(
         (r) => r.materialId.toString() === item.materialId && r.remaining > 0,
@@ -3323,7 +3343,11 @@ export class SteelIssuesService {
       for (const sg of item.segments) {
         for (const o of sg.byOrder) {
           if (!o.cutContinued) continue;
-          o.maxNow = Math.min(o.maxNow, Math.floor(continuedRoomMm / (sg.cutLengthMm + kerfMm)));
+          const affordable = Math.floor(continuedRoomMm / (sg.cutLengthMm + kerfMm));
+          o.maxNow = Math.min(
+            o.maxNow,
+            manualLeft.maxQty(item.materialId, sg.cutLengthMm, affordable),
+          );
         }
       }
       item.steelBalance = new PhoiSteelBalanceDto({
