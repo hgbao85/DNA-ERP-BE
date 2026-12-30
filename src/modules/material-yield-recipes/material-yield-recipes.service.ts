@@ -23,6 +23,8 @@ import { loadRecipeOutputSupply } from './recipe-output-supply.util';
 import { addBarNeed } from '../production-invoices/non-steel-demand.util';
 import { MaterialYieldRecipeDemandItemResponseDto } from './dto/material-yield-recipe-demand-item-response.dto';
 import { MaterialYieldRecipeResponseDto } from './dto/material-yield-recipe-response.dto';
+import { MissingYieldRecipeResponseDto } from './dto/missing-yield-recipe-response.dto';
+import { loadMissingYieldRecipes } from './missing-recipe.util';
 import { UpdateMaterialYieldRecipeDto } from './dto/update-material-yield-recipe.dto';
 import { NOT_CANCELLED_ORDER } from '../../common/utils/cancelled-order.util';
 
@@ -94,6 +96,25 @@ export class MaterialYieldRecipesService {
       orderBy: { id: 'asc' },
     });
     return rows.map((r) => this.toResponseDto(r));
+  }
+
+  /** Vật tư tự làm đang dùng mà nguyên liệu cắt chưa được tính mua - dải cảnh báo ở màn Định mức vật tư thành phẩm. */
+  async findMissing(): Promise<MissingYieldRecipeResponseDto[]> {
+    const rows = await loadMissingYieldRecipes(this.prisma);
+    return rows.map(
+      (r) =>
+        new MissingYieldRecipeResponseDto({
+          materialId: r.materialId.toString(),
+          materialCode: r.code,
+          materialName: r.name,
+          unit: r.unit,
+          hasInactiveRecipe: r.hasInactiveRecipe,
+          needsSharedPool: r.needsSharedPool,
+          products: r.products,
+          lenhCodes: r.lenhCodes,
+          requiredQty: r.requiredQty,
+        }),
+    );
   }
 
   async findOne(id: string): Promise<MaterialYieldRecipeResponseDto> {
