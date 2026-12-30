@@ -10,6 +10,7 @@ import {
   loadMaterialIdsUsedByOrders,
   toDemandOrder,
 } from '../production-invoices/non-steel-demand.util';
+import { loadMissingYieldRecipes } from '../material-yield-recipes/missing-recipe.util';
 import type { DataHealthAreaCode } from './data-health.areas';
 import { ROW_LIMIT } from './data-health.constants';
 import { loadStaleKcsRows } from './data-health.kcs';
@@ -276,6 +277,30 @@ async function loadTwoSourceMaterialRows(
 }
 
 /**
+ * Vật tư tự làm (pat, chân nhôm...) đang dùng mà nguyên liệu cắt chưa được tính mua (29/12/2026): `needsSharedPool` false = chưa có
+ * công thức, true = có công thức nhưng chưa bật "Theo tồn chung". Tối đa 5 mã lệnh mỗi dòng cho dễ đọc. CHỈ ĐỌC.
+ */
+async function loadMissingRecipeRows(
+  db: PrismaServiceType,
+  needsSharedPool: boolean,
+): Promise<Record<string, unknown>[]> {
+  const rows = (await loadMissingYieldRecipes(db)).filter(
+    (r) => r.needsSharedPool === needsSharedPool,
+  );
+  return rows.slice(0, ROW_LIMIT).map((r) => {
+    const more = r.lenhCodes.length - 5;
+    return {
+      entity_key: `material:${r.materialId}`,
+      vat_tu: r.code,
+      ten: r.name,
+      sku: r.products.join(', '),
+      lenh: r.lenhCodes.slice(0, 5).join(', ') + (more > 0 ? ` và ${more} lệnh khác` : '') || '-',
+      can: r.requiredQty,
+    };
+  });
+}
+
+/**
  * Lượt tính cắt treo (22/12/2026, góp ý B điểm 4): lượt CALCULATING quá 30 phút TRỪ các lượt còn trong hàng đợi / đang chạy của
  * máy chủ (`ctx.activeSolveIds`) - lượt chờ lâu vì hàng đợi dài không phải treo. Mã lệnh theo cùng luật `lenhCodeSql`: các LSX
  * khác nhau của MỌI dòng PI (kể cả dòng đã huỷ) nối " + ", không có thì mã PI. CHỈ ĐỌC.
@@ -458,6 +483,40 @@ export const DATA_HEALTH_CHECKS: DataHealthCheck[] = [
       HAVING SUM(sq.qty) < 0
       ORDER BY w.code, m.code
       LIMIT ${ROW_LIMIT}`,
+  },
+  {
+    code: 'YIELD_RECIPE_MISSING',
+    area: 'DINH_MUC',
+    title: 'Pat / vật tư tự làm chưa có công thức cắt',
+    severity: 'HIGH',
+    description:
+      'Định mức đang dùng (hoặc định mức của lệnh đang mở) có vật tư tự làm nhưng chưa khai 1 tấm / 1 thanh cắt được bao nhiêu cái. Phần mềm bỏ qua vật tư này khi tính mua, nên nguyên liệu để cắt ra nó không có trong đề xuất mua.',
+    hint: 'Vào Định mức vật tư thành phẩm, bấm "Thêm định mức VTTP" (hoặc bật lại "Hoạt động" nếu công thức đang tắt). Khai xong, vật tư không đi kèm mảnh khi xuất đan (như pat) chỉ được tính mua khi Admin bật "Theo tồn chung" rồi bấm "Tính mua tồn chung". Còn lại, lệnh đã duyệt không tự tính mua lại: báo kỹ thuật kèm số lệnh.',
+    columns: [
+      { key: 'vat_tu', label: 'Mã vật tư' },
+      { key: 'ten', label: 'Tên' },
+      { key: 'sku', label: 'SKU đang dùng' },
+      { key: 'lenh', label: 'Lệnh đang mở' },
+      { key: 'can', label: 'Số cần' },
+    ],
+    load: (db) => loadMissingRecipeRows(db, false),
+  },
+  {
+    code: 'YIELD_RECIPE_NOT_SHARED_POOL',
+    area: 'DINH_MUC',
+    title: 'Pat / vật tư tự làm có công thức nhưng chưa bật "Theo tồn chung"',
+    severity: 'MEDIUM',
+    description:
+      'Vật tư tự làm không đi kèm mảnh khi xuất đan (như pat, sắt phi cắt) đã có công thức cắt nhưng chưa bật "Theo tồn chung". Phần mềm chưa tính mua nguyên liệu để cắt ra nó.',
+    hint: 'Đếm và nhập tồn đầu kỳ của pat, sắt phi, la tấm theo từng kho trước (bật khi chưa nhập tồn sẽ mua dư). Sau đó Admin vào Định mức vật tư thành phẩm bật "Theo tồn chung" từng công thức rồi bấm "Tính mua tồn chung".',
+    columns: [
+      { key: 'vat_tu', label: 'Mã vật tư' },
+      { key: 'ten', label: 'Tên' },
+      { key: 'sku', label: 'SKU đang dùng' },
+      { key: 'lenh', label: 'Lệnh đang mở' },
+      { key: 'can', label: 'Số cần' },
+    ],
+    load: (db) => loadMissingRecipeRows(db, true),
   },
   {
     // Lỗi C (AC10): kiểu (i) pat cắt từ la tấm theo lệnh (piece_material_yield) cùng lúc kiểu (ii) pat tồn chung (piece_material_item)

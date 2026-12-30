@@ -66,6 +66,13 @@ export class MaterialYieldRecipesController {
     return this.service.findAll();
   }
 
+  /** Phải đứng trước route `:id`. */
+  @Get('material-yield-recipes/missing')
+  @RequirePermissions(VIEW)
+  findMissing() {
+    return this.service.findMissing();
+  }
+
   @Get('material-yield-recipes/:id')
   @RequirePermissions(VIEW)
   findOne(@Param('id') id: string) {
