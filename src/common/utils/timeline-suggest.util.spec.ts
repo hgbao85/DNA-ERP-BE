@@ -4,7 +4,6 @@ import {
   frameDaysOf,
   packagingDaysOf,
   suggestTimeline,
-  timelineWarnings,
   type TimelineInput,
 } from './timeline-suggest.util';
 
@@ -164,41 +163,6 @@ describe('suggestTimeline', () => {
     expect(s.dates.PHOI_START).toBe('2026-12-24');
     expect(s.dates.WEAVING).toBe('2027-01-05');
     expect(s.dates.PACKAGING).toBe('2027-01-07');
-  });
-});
-
-describe('timelineWarnings (v8 10.14 - chỉ cảnh báo, không chặn)', () => {
-  it('đúng thứ tự -> không cảnh báo; cùng ngày không tính là sớm hơn', () => {
-    const s = phuAn(240, 80, { saved: { PHOI_START: '2026-11-09' }, delivery: '2026-12-31' })!;
-    expect(timelineWarnings({ ...s.dates, delivery: '2026-12-31' })).toEqual([]);
-    expect(timelineWarnings({ FRAME_SON: '2026-11-13', WEAVING: '2026-11-13' })).toEqual([]);
-  });
-
-  it('Nhập đan sớm hơn Sơn xong (Sơn thiếu thì so Khung), Chuyền kiểm sớm hơn Nhập đan, Đóng gói xong sau hạn giao', () => {
-    const codes = timelineWarnings({
-      FRAME: '2026-11-25',
-      WEAVING: '2026-11-21',
-      TRANSFER_CHECK: '2026-11-20',
-      PACKAGING_START: '2026-11-19',
-      PACKAGING: '2026-11-18',
-      PHOI_START: '2026-11-10',
-      FRAME_PHOI: '2026-11-09',
-      delivery: '2026-11-17',
-    }).map((w) => w.code);
-    expect(codes).toEqual([
-      'PHOI_END_BEFORE_START',
-      'WEAVING_BEFORE_SON',
-      'TRANSFER_CHECK_BEFORE_WEAVING',
-      'PACKAGING_START_BEFORE_TRANSFER_CHECK',
-      'PACKAGING_END_BEFORE_START',
-      'PACKAGING_AFTER_DELIVERY',
-    ]);
-  });
-
-  it('câu cảnh báo có ngày dd/MM', () => {
-    expect(timelineWarnings({ FRAME_SON: '2026-11-13', WEAVING: '2026-11-12' })[0].message).toBe(
-      'Mốc Nhập đan (12/11) sớm hơn ngày xong Sơn (13/11)',
-    );
   });
 });
 

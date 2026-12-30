@@ -1,11 +1,6 @@
-/** PIN công nhân xưởng: đúng 6 chữ số (2026-10-13, tự đặt ở lần đăng nhập đầu - xem AuthService.pinSetup). */
-export const PIN_REGEX = /^\d{6}$/;
-
 /** Khoá tạm sau bấy nhiêu lần nhập sai liên tiếp / trong bấy nhiêu phút (chỉ tài khoản công nhân). */
 export const MAX_FAILED_LOGINS = 5;
 export const LOCK_MINUTES = 15;
-/** Sau khi QLSX tạo tài khoản / cho đặt lại PIN, công nhân có bấy nhiêu giờ để tự đặt PIN. */
-export const PIN_CLAIM_HOURS = 72;
 
 /**
  * PIN quá dễ đoán: cả 6 số giống nhau (000000), dãy tăng/giảm (123456, 654321), lặp 2 hoặc 3 số (121212, 123123),

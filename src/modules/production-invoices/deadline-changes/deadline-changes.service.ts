@@ -539,10 +539,6 @@ export class DeadlineChangesService implements DeadlineChangesPort {
     return out;
   }
 
-  async countPendingBatches(): Promise<number> {
-    return this.prisma.deadlineChangeBatch.count({ where: { status: 'PENDING' } });
-  }
-
   async listBatches(
     actor: DeadlineActor,
     opts: { status?: DeadlineChangeBatchStatus | 'ALL'; mine?: boolean },

@@ -95,10 +95,6 @@ export function averagePercent(parts: MilestoneProgress[]): number {
   return Math.max(sum > 0 ? 1 : 0, Math.floor(sum / active.length));
 }
 
-export function isDone(p: MilestoneProgress): boolean {
-  return p.known && p.need > 0 && p.done >= p.need;
-}
-
 /**
  * Trạng thái 1 mốc. `deadlineDay` = hạn đã lưu (ngày VN 'YYYY-MM-DD') - null = chưa đặt hạn thì KHÔNG báo trễ (không lấy ngày
  * đề xuất kiểu Phú An, quyết định 32.24).

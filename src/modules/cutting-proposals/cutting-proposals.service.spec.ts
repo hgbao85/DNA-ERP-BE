@@ -8121,12 +8121,11 @@ describe('CuttingProposalsService', () => {
       jest.restoreAllMocks();
     });
 
-    it('chỉ đọc số dư để trừ vào phương án, KHÔNG gọi holdForProposal / releaseProposalAllocations', async () => {
+    it('chỉ đọc số dư để trừ vào phương án, KHÔNG gọi releaseProposalAllocations', async () => {
       process.env.SEGMENT_STOCK_ENABLED = 'true';
       const segmentStock = {
         readSurplusMany: jest.fn().mockResolvedValue(new Map([['100|', 5]])),
         allocatedFromStockByPi: jest.fn(),
-        holdForProposal: jest.fn(),
         releaseProposalAllocations: jest.fn(),
       };
       const svc = new CuttingProposalsService(
@@ -8168,7 +8167,6 @@ describe('CuttingProposalsService', () => {
       // Cần 8 đoạn, kho dư 5 -> trừ 5, còn cắt 3.
       expect(r?.use.map((u) => u.qty)).toEqual([5]);
       expect(r?.bomRows[0].qty_per_part).toBe(3);
-      expect(segmentStock.holdForProposal).not.toHaveBeenCalled();
       expect(segmentStock.releaseProposalAllocations).not.toHaveBeenCalled();
       expect(prisma.$transaction).not.toHaveBeenCalled();
     });

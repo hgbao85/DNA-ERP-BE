@@ -6,9 +6,7 @@ import {
   IsInt,
   IsOptional,
   IsString,
-  MaxLength,
   Min,
-  MinLength,
   ValidateNested,
 } from 'class-validator';
 
@@ -69,14 +67,6 @@ export class ScanReceiveSteelDto {
   @IsInt()
   @Min(1, { message: 'Số cây nhận phải từ 1 trở lên. Không nhận được cây nào thì báo thủ kho.' })
   receivedBarCount?: number;
-}
-
-export class ReverseFloorReportDto {
-  @ApiProperty({ description: 'Lý do hủy lần báo - bắt buộc, công nhân xem được' })
-  @IsString()
-  @MinLength(3)
-  @MaxLength(300)
-  reason!: string;
 }
 
 export class MyOutputQueryDto {

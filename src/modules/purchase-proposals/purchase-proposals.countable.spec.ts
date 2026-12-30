@@ -56,7 +56,7 @@ describe('Dòng mua: cờ countable (22/12/2026)', () => {
     {} as never,
   );
   const resp = (r: ReturnType<typeof row>, list: readonly string[] = DEFAULT_COUNTABLE_UNITS) =>
-    service.itemResponse(r as never, null, list);
+    service['toItemResponseDto'](r as never, null, list);
 
   it('đơn vị "Cái" -> countable true', () => {
     expect(resp(row({ unit: 'Cái' })).countable).toBe(true);

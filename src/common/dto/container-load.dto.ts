@@ -29,19 +29,6 @@ export class ContainerLoadDto {
   @Expose() @ApiPropertyOptional({ nullable: true }) updatedAt!: Date | null;
 }
 
-/** Các cột MfgProduct mà mapper cần (thêm vào mọi `select` của mfgProduct khi muốn trả containerLoad). */
-export const CONTAINER_LOAD_SELECT = {
-  boxLengthCm: true,
-  boxWidthCm: true,
-  boxHeightCm: true,
-  boxesPerSet: true,
-  loadContManual: true,
-  boxVolumeM3: true,
-  loadContFormula: true,
-  loadCont: true,
-  containerLoadUpdatedAt: true,
-} as const;
-
 type DecimalLike = { toNumber(): number } | number | null;
 const num = (v: DecimalLike | undefined): number | null =>
   v === null || v === undefined ? null : typeof v === 'number' ? v : v.toNumber();

@@ -3,7 +3,6 @@ import {
   buildSizesRelaxNote,
   isUsableStockLength,
   loadAvailableStockLengths,
-  mergeStandardAndStockLengths,
   parseMaxSizesPerBarByWorkshop,
   workshopLabel,
 } from './steel-stock-lengths.util';
@@ -29,10 +28,6 @@ describe('steel-stock-lengths.util', () => {
       expect(isUsableStockLength(-50, filter)).toBe(false);
       expect(isUsableStockLength(5950.5, filter)).toBe(false);
     });
-  });
-
-  it('mergeStandardAndStockLengths: chuẩn trước, tồn sau, khử trùng', () => {
-    expect(mergeStandardAndStockLengths([6000], [5950, 5900, 6000])).toEqual([6000, 5950, 5900]);
   });
 
   describe('parseMaxSizesPerBarByWorkshop', () => {

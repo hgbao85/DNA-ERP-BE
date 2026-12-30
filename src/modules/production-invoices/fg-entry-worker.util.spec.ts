@@ -3,7 +3,6 @@ import type { PrismaTx } from '../../prisma/prisma.service';
 import {
   assertFgWorker,
   listFgWorkers,
-  parseFgEntryKind,
   readFgEntrySwitch,
   resolveFgEntryWorker,
 } from './fg-entry-worker.util';
@@ -33,11 +32,6 @@ describe('fg-entry-worker.util (CK / ĐG ghi tên)', () => {
       user: { findUnique: jest.fn(), findMany: jest.fn() },
       warehouse: { findUnique: jest.fn() },
     };
-  });
-
-  it('parseFgEntryKind: loại sai -> 400', () => {
-    expect(parseFgEntryKind('PACKAGING')).toBe('PACKAGING');
-    expect(() => parseFgEntryKind('X')).toThrow('Loại không hợp lệ (TRANSFER_CHECK / PACKAGING)');
   });
 
   it('readFgEntrySwitch: không có mã kho -> tắt, không truy vấn', async () => {

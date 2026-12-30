@@ -75,18 +75,6 @@ export async function takeLocationStock(
       AND "qty" = 0`;
 }
 
-/** Tổng bộ của 1 dòng SKU đang nằm ở các ô (mọi kho). */
-export async function sumLocationStockOfItem(
-  tx: Pick<PrismaTx, 'locationStock'>,
-  productionInvoiceItemId: bigint,
-): Promise<number> {
-  const r = await tx.locationStock.aggregate({
-    where: { productionInvoiceItemId },
-    _sum: { qty: true },
-  });
-  return r._sum.qty ?? 0;
-}
-
 export const isUniqueViolation = (e: unknown): boolean =>
   e instanceof Prisma.PrismaClientKnownRequestError && e.code === 'P2002';
 

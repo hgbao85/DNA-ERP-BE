@@ -139,9 +139,3 @@ export function framePieceCap(input: {
     overrideQty: input.overrideQty,
   };
 }
-
-/** Số báo được lần tới = min(còn theo kế hoạch, còn theo hàng đã nhận). receivedLeft null = cổng nhận không áp dụng. */
-export function effectiveMaxNow(maxNow: number, receivedLeft: number | null | undefined): number {
-  if (receivedLeft == null) return maxNow;
-  return Math.max(0, Math.min(maxNow, receivedLeft));
-}

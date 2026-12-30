@@ -1,3 +1,4 @@
+import { DEFAULT_COUNTABLE_UNITS } from '../../common/utils/countable-unit.util';
 import {
   BadRequestException,
   ConflictException,
@@ -1160,7 +1161,7 @@ describe('PurchaseProposalsService', () => {
         }),
       );
       await service.afterItemReceipt(line, qty, saved, userId);
-      return service.itemResponse(saved, null);
+      return service['toItemResponseDto'](saved, null, DEFAULT_COUNTABLE_UNITS);
     };
 
     it('throws NotFoundException when the item does not belong to this proposal', async () => {
