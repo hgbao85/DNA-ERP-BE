@@ -59,6 +59,13 @@ export type AuthUserProfile = NonNullable<
   Awaited<ReturnType<UsersService['findAuthProfileByUsername']>>
 >;
 
+const STATS_WORKSHOP_NEEDS_STAGE_MESSAGE =
+  'Chọn tổ được nhập thay trước rồi mới gắn xưởng cho tài khoản';
+
+/** Vai có xưởng phụ trách riêng (phạm vi xem / thao tác): QLSX và KCS. */
+const isWorkshopScopedMfgRole = (mfgRole: string | null | undefined): boolean =>
+  mfgRole === 'PRODUCTION_MANAGER' || mfgRole === 'KCS';
+
 @Injectable()
 export class UsersService {
   constructor(@Inject(PRISMA_SERVICE) private readonly prisma: PrismaServiceType) {}
@@ -228,6 +235,8 @@ export class UsersService {
   /**
    * Gói 2: `statsStages` (tổ được nhập thay, chỉ PHOI / HAN / SON) và `workshopId` của tài khoản FLOOR_WORKER. Chỉ ADMIN; không gửi
    * thì không đụng. Trả phần `data` của `user.update` (khoá không gửi thì không có mặt).
+   * 30/12/2026: tài khoản thống kê (có tổ nhập thay) cũng gắn được xưởng để chỉ nhập cho xưởng đó; null = mọi xưởng. Bỏ hết tổ thì
+   * bỏ luôn xưởng. Xưởng của QLSX / KCS là phạm vi của vai đó nên không đổi ở đây, kể cả khi họ có tổ nhập thay.
    */
   private async resolveStatsFields(
     actor: PrivilegeActor,
@@ -248,10 +257,20 @@ export class UsersService {
         throw new BadRequestException('Tài khoản công nhân không được gán tổ nhập thay');
       }
     }
+    const isWorker = this.hasRole(current, BUSINESS_ROLES.FLOOR_WORKER);
+    const ownsWorkshopByRole = isWorkshopScopedMfgRole(current.mfgRole);
+    const stages = out.statsStages ?? current.statsStages ?? [];
+    if (!isWorker && !ownsWorkshopByRole && dto.statsStages !== undefined && stages.length === 0) {
+      if (dto.workshopId) throw new BadRequestException(STATS_WORKSHOP_NEEDS_STAGE_MESSAGE);
+      out.workshopId = null;
+      return out;
+    }
     if (dto.workshopId !== undefined) {
-      if (!this.hasRole(current, BUSINESS_ROLES.FLOOR_WORKER)) {
+      if (!isWorker && (ownsWorkshopByRole || stages.length === 0)) {
         throw new BadRequestException(
-          'Chỉ tài khoản công nhân mới gán xưởng ở đây (QLSX / KCS gắn xưởng ở thuộc tính sản xuất)',
+          ownsWorkshopByRole
+            ? 'QLSX / KCS gắn xưởng ở form sửa tài khoản (Xưởng phụ trách)'
+            : STATS_WORKSHOP_NEEDS_STAGE_MESSAGE,
         );
       }
       if (dto.workshopId === null) {
@@ -345,9 +364,12 @@ export class UsersService {
 
     // Xưởng chỉ có nghĩa với QLSX và KCS (câu 10, chốt 25/11/2026: KCS Hàn / Sơn mỗi xưởng 1 người, chỉ thấy xưởng mình); đổi
     // mfgRole khỏi 2 vai đó thì bỏ gắn xưởng để không còn phạm vi "mồ côi".
-    const workshopRole = effectiveMfgRole === 'PRODUCTION_MANAGER' || effectiveMfgRole === 'KCS';
+    const workshopRole = isWorkshopScopedMfgRole(effectiveMfgRole);
+    // 30/12/2026: xưởng của tài khoản thống kê gán ở `PATCH /users/:id`. Form chung gửi workshopId null khi sửa tên / kho - KHÔNG được
+    // xoá, vì mất xưởng là tài khoản nhập được cho mọi xưởng.
+    const isStatsAccount = !workshopRole && (current.statsStages ?? []).length > 0;
     let workshopId: bigint | null | undefined;
-    if (isWorker) {
+    if (isWorker || (isStatsAccount && !dto.workshopId)) {
       workshopId = undefined;
     } else if (dto.workshopId !== undefined && dto.workshopId !== null) {
       if (!workshopRole) {

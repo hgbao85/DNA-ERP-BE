@@ -1,6 +1,7 @@
 import { ForbiddenException, Inject, Injectable } from '@nestjs/common';
 import { Prisma } from '../../generated/prisma/client';
 import { PRISMA_SERVICE, PrismaServiceType } from '../../prisma/prisma.service';
+import { BUSINESS_ROLES, DEFAULT_ROLES } from '../constants/roles.constant';
 
 /**
  * Phạm vi xưởng của 1 tài khoản (QLSX theo xưởng, 2026-11-12).
@@ -22,6 +23,19 @@ export interface WorkshopScope {
   outsourcedWorkshopIds?: bigint[];
 }
 
+/** Vai làm việc cho cả công ty: xưởng gắn trên tài khoản không được thu hẹp những gì họ xem / thao tác. */
+const COMPANY_WIDE_ROLES: readonly string[] = [
+  DEFAULT_ROLES.ADMIN,
+  BUSINESS_ROLES.BOSS,
+  BUSINESS_ROLES.PRODUCTION_PLANNER,
+  BUSINESS_ROLES.SALES_STAFF,
+  BUSINESS_ROLES.PURCHASER,
+  BUSINESS_ROLES.MATERIALS_MANAGER,
+  BUSINESS_ROLES.SPEC_STEEL_STAFF,
+  BUSINESS_ROLES.SPEC_ACCESSORY_PACKAGING_STAFF,
+  BUSINESS_ROLES.WEAVING_COORDINATOR,
+];
+
 const UNSCOPED: WorkshopScope = { workshopId: null, workshopName: null, visibleWorkshopIds: null };
 
 @Injectable()
@@ -34,6 +48,8 @@ export class WorkshopScopeService {
       where: { id: userId },
       select: {
         workshopId: true,
+        mfgRole: true,
+        roles: { select: { role: { select: { name: true } } } },
         workshop: {
           select: {
             name: true,
@@ -44,6 +60,13 @@ export class WorkshopScopeService {
       },
     });
     if (!user?.workshopId) return UNSCOPED;
+    // 30/12/2026: tài khoản thống kê cũng gắn xưởng (users.service) để khoá NHẬP SẢN LƯỢNG. Người đó kiêm hoặc chuyển sang vai cả công ty
+    // (KHSX, Sếp...) thì phạm vi này không áp dụng, không thì họ âm thầm mất lệnh của xưởng khác. QLSX / KCS giữ nguyên.
+    const scopedByMfgRole = user.mfgRole === 'PRODUCTION_MANAGER' || user.mfgRole === 'KCS';
+    const roles = (user.roles ?? []).map((x) => x.role.name);
+    if (!scopedByMfgRole && roles.some((name) => COMPANY_WIDE_ROLES.includes(name))) {
+      return UNSCOPED;
+    }
     return {
       workshopId: user.workshopId,
       workshopName: user.workshop?.name ?? null,
