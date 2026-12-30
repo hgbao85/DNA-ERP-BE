@@ -242,16 +242,33 @@ function namedBy(candidate: CutMatchCandidate, name: string): boolean {
   );
 }
 
-/** Tên hàng ở ô A2 của mọi file, khử trùng theo tên đã chuẩn hoá (giữ số bộ lớn nhất). */
-function fileTitles(files: ParsedCutFile[]): Title[] {
-  const titles = new Map<string, Title>();
+/** Số lệnh sản xuất của nhà máy đứng cuối tên hàng ("GHẾ MẪU A01B-123"). */
+const FACTORY_ORDER = / [A-Z]\d{2}[A-Z]-\d{3,4}$/u;
+
+/**
+ * Tên hàng ở ô A2 của mọi file, khử trùng theo tên đã chuẩn hoá (giữ số bộ lớn nhất). Tool ghi kèm số lệnh nhà máy mà không mã nào mang
+ * tên đầy đủ đó thì bỏ số lệnh; một mã nằm ở nhiều số lệnh thì cộng số bộ các lệnh.
+ */
+function fileTitles(files: ParsedCutFile[], pool: Candidate[]): Title[] {
+  const written = new Map<string, { key: string; sets: number }>();
   for (const { name, sets } of files.flatMap((f) => f.titles)) {
-    const key = normName(name);
+    const full = normName(name);
+    const named = pool.some((c) => namedBy(c.source, full));
+    const key = named ? full : normName(name.replace(FACTORY_ORDER, ''));
     if (!key) continue;
-    const old = titles.get(key);
-    titles.set(key, { name: key, sets: Math.max(old?.sets ?? 0, sets ?? 0) || null });
+    written.set(full, { key, sets: Math.max(written.get(full)?.sets ?? 0, sets ?? 0) });
   }
-  return [...titles.values()];
+  const titles = new Map<string, { plain: number; orders: number }>();
+  for (const [full, { key, sets }] of written) {
+    const title = titles.get(key) ?? { plain: 0, orders: 0 };
+    if (full === key) title.plain = sets;
+    else title.orders += sets;
+    titles.set(key, title);
+  }
+  return [...titles].map(([name, { plain, orders }]) => ({
+    name,
+    sets: Math.max(plain, orders) || null,
+  }));
 }
 
 /** Các nhóm mà mỗi tên lấy 1 mã; dừng ở 20.000 bước. */
@@ -338,7 +355,7 @@ export function matchCutItems(input: CutMatchInput): CutMatchResult {
     .filter((c) => c.quantity >= 1)
     .map((c) => toCandidate(c, steels, loose))
     .filter((c) => c.demand.length > 0);
-  const titles = fileTitles(files);
+  const titles = fileTitles(files, pool);
   const answer = (groups: CutMatchGroup[], autoPick: number | null) => ({
     files: files.map(summarizeCutFile),
     groups: groups.slice(0, CUT_MATCH_MAX_GROUPS),

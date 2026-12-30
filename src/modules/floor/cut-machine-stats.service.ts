@@ -103,18 +103,25 @@ function machineQtyByLine(
 }
 
 /** Đoạn cắt tay báo qua điểm quét của máy nhưng không phải máy cắt: bỏ ra, chỉ giữ giờ báo. */
-function toStatsReports(rows: ReportRow[], machineQty: Map<bigint, number>): StatsReport[] {
+function toStatsReports(
+  rows: ReportRow[],
+  machineQty: Map<bigint, number>,
+  manualCuts: Map<string, ManualCuts>,
+): StatsReport[] {
   const reports: StatsReport[] = [];
   for (const r of rows) {
     if (r.workstationId == null) continue;
+    const plan = manualCuts.get(r.productionInvoiceId?.toString() ?? '');
     const lines = r.lines.flatMap((l) => {
       const qty = machineQty.get(l.id) ?? l.qty;
       if (!l.segmentSpec || qty === 0) return [];
+      const cutLengthMm = Number(l.segmentSpec.cutLengthMm);
       return [
         {
           materialId: l.segmentSpec.materialId.toString(),
           label: materialLabel(l.segmentSpec.material),
-          cutLengthMm: Number(l.segmentSpec.cutLengthMm),
+          cutLengthMm,
+          barMm: plan?.barMmOf(l.segmentSpec.materialId, cutLengthMm),
           qty,
         },
       ];
@@ -285,7 +292,7 @@ export class CutMachineStatsService {
           });
     const result = computeCutMachineStats({
       machines,
-      reports: toStatsReports(reportRows, machineQtyByLine(handRows, manualCuts)),
+      reports: toStatsReports(reportRows, machineQtyByLine(handRows, manualCuts), manualCuts),
       blade: params.blade,
       trim: params.trim,
       defaultBarLengthMm: params.defaultBarLengthMm,

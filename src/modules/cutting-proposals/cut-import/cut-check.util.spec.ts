@@ -1339,3 +1339,140 @@ describe('checkCutImport - checkHash (luật 27)', () => {
     expect(run(files, { demand: more })).toBe(base);
   });
 });
+
+// 30/12/2026: đoạn cắt xéo hai đầu, xếp xuôi ngược và chung một đường cắt nên mỗi đoạn chiếm ít hơn chiều dài.
+// Cây 6000, tề 5, lưỡi 1, sắt 15: 48 đoạn 130 cắt thẳng thì hụt 293; 48 đoạn có 47 đường cắt chung, bớt tối đa 47 x 15 = 705 nên dư nhiều nhất 412.
+describe('checkCutImport - đoạn cắt xéo', () => {
+  const MITER: SegDef = { header: 'K1\nV15x0.6 (cắt xéo, 1 lỗ)\n01.1 – MẶT BÀN', length: 130 };
+  const STRAIGHT: SegDef = { header: 'K1\nV15x0.6 (1 lỗ)\n01.1 – MẶT BÀN', length: 130 };
+  const run = (segments: SegDef[], pattern: PatDef, demand: [number, number][]) =>
+    check([sheetOf([pattern], { segments })], {
+      demand: demand.map(([length, need]) => demandRow('m15', length, need)),
+    });
+
+  it('xếp lồng nên số dư lớn hơn cách tính cắt thẳng: lưu được, giữ số dư của file, ghi số mm mỗi đoạn chiếm', () => {
+    const r = run([MITER], { counts: [48], bars: 10, offcut: 300 }, [[130, 480]]);
+    expect(r.blocks).toEqual([]);
+    expect(r.canSave).toBe(true);
+    expect(r.lines[0].patterns[0]).toMatchObject({ offcutMm: 300, bad: false });
+    // 130 - (300 + 293) / 48 = 117,646
+    expect(seg(r, 130)).toMatchObject({ need: 480, cut: 480, delta: 0, barMm: 117.64 });
+  });
+
+  it('cùng số liệu mà tiêu đề không ghi cắt xéo thì vẫn chặn', () => {
+    const r = run([STRAIGHT], { counts: [48], bars: 10, offcut: 300 }, [[130, 480]]);
+    expect(blockCodes(r)).toEqual(['PATTERN_TOO_LONG']);
+  });
+
+  it('dư nhiều hơn mức xếp lồng được (bề rộng cây sắt mỗi đường cắt chung) thì vẫn chặn', () => {
+    expect(run([MITER], { counts: [48], bars: 10, offcut: 412 }, [[130, 480]]).blocks).toEqual([]);
+    const r = run([MITER], { counts: [48], bars: 10, offcut: 413 }, [[130, 480]]);
+    expect(blockOf(r, 'PATTERN_TOO_LONG')).toContain('số dư trong file không khớp dài cây');
+  });
+
+  it('số dư âm vẫn chặn', () => {
+    const r = run([MITER], { counts: [48], bars: 10, offcut: -1 }, [[130, 480]]);
+    expect(blockOf(r, 'PATTERN_TOO_LONG')).toContain('các đoạn không vừa cây');
+  });
+
+  it('cắt xéo mà không xếp lồng: tính như đoạn thẳng, không ghi số mm riêng', () => {
+    // 5995 - 40 x 131 = 755
+    const r = run([MITER], { counts: [40], bars: 10, offcut: 755 }, [[130, 400]]);
+    expect(r.blocks).toEqual([]);
+    expect(seg(r, 130)).not.toHaveProperty('barMm');
+  });
+
+  it('kiểu cắt có cả đoạn thẳng: chỉ đoạn xéo được bớt', () => {
+    const plain: SegDef = { header: 'A1\nV15x0.6\n01.2 – KHUNG', length: 600 };
+    // Cắt thẳng: 5995 - 5 x 601 - 20 x 131 = 370; bớt nhiều nhất 19 x 15 = 285.
+    const demand: [number, number][] = [
+      [600, 50],
+      [130, 200],
+    ];
+    const r = run([plain, MITER], { counts: [5, 20], bars: 10, offcut: 600 }, demand);
+    expect(r.blocks).toEqual([]);
+    expect(seg(r, 130)).toMatchObject({ barMm: 118.5 });
+    expect(seg(r, 600)).not.toHaveProperty('barMm');
+    const over = run([plain, MITER], { counts: [5, 20], bars: 10, offcut: 656 }, demand);
+    expect(blockCodes(over)).toEqual(['PATTERN_TOO_LONG']);
+  });
+
+  it('cây chỉ có 1 đoạn xéo: không có đường cắt chung nên không được bớt', () => {
+    const plain: SegDef = { header: 'A1\nV15x0.6\n01.2 – KHUNG', length: 600 };
+    const rest: SegDef = { header: 'B1\nV15x0.6\n01.3 – CHÂN', length: 464 };
+    // 5995 - 9 x 601 - 465 - 131 = -10: thật ra hụt 10 mm.
+    const r = run([plain, rest, MITER], { counts: [9, 1, 1], bars: 10, offcut: 5 }, [
+      [600, 90],
+      [464, 10],
+      [130, 10],
+    ]);
+    expect(blockCodes(r)).toEqual(['PATTERN_TOO_LONG']);
+  });
+
+  it('có thêm đoạn TẬN DỤNG, ô Dư ghi số âm: vẫn lưu được khi phần xếp lồng đủ bù', () => {
+    const salvage: SegDef = {
+      header: 'C1\nV15\n03 – NẸP – TẬN DỤNG CÙI/DƯ (cắt tay)',
+      length: 100,
+    };
+    const demand: [number, number][] = [
+      [130, 480],
+      [100, 10],
+    ];
+    const r = run([MITER, salvage], { counts: [48, 1], bars: 10, offcut: -20 }, demand);
+    expect(r.blocks).toEqual([]);
+    expect(r.lines[0].patterns[0]).toMatchObject({ offcutMm: 0, bad: false });
+    // 53 đoạn xéo: 5995 - 53 x 131 - 101 = -1049, bớt tối đa 52 x 15 = 780 vẫn hụt 269.
+    const over = run([MITER, salvage], { counts: [53, 1], bars: 10, offcut: -20 }, [
+      [130, 530],
+      [100, 10],
+    ]);
+    expect(blockOf(over, 'PATTERN_TOO_LONG')).toContain('hụt 269 mm');
+  });
+
+  it('có đoạn TẬN DỤNG: chỉ nới thêm phần kẹp cuối cây, không bỏ qua ô Dư của file', () => {
+    const salvage: SegDef = {
+      header: 'C1\nV15\n03 – NẸP – TẬN DỤNG CÙI/DƯ (cắt tay)',
+      length: 100,
+    };
+    const at = (offcut: number, stockLengthMm?: number) =>
+      check(
+        [sheetOf([{ counts: [48, 1], bars: 10, offcut }], { segments: [MITER, salvage] })],
+        { demand: [demandRow('m15', 130, 480), demandRow('m15', 100, 10)] },
+        stockLengthMm
+          ? { lengths: [{ materialId: 'm15', fileLengthMm: 6000, stockLengthMm }] }
+          : undefined,
+      );
+    expect(at(-60).blocks).toEqual([]);
+    expect(blockOf(at(-61), 'PATTERN_TOO_LONG')).toContain('hụt 1 mm');
+    expect(blockOf(at(10, 5700), 'PATTERN_TOO_LONG')).toContain('hụt 230 mm');
+  });
+
+  it('số mm mỗi đoạn làm tròn xuống để tổng không vượt dài cây', () => {
+    // 130 - 293 / 48 = 123,8958
+    const r = run([MITER], { counts: [48], bars: 10, offcut: 0 }, [[130, 480]]);
+    const barMm = seg(r, 130).barMm ?? 0;
+    expect(barMm).toBe(123.89);
+    expect(48 * (barMm + 1)).toBeLessThanOrEqual(5995);
+  });
+
+  it('cùng một cỡ có đoạn xéo và đoạn thẳng: ghi số mm trung bình', () => {
+    const r = check(
+      [
+        sheetOf([{ counts: [48], bars: 10, offcut: 300 }], { name: 'xeo', segments: [MITER] }),
+        sheetOf([{ counts: [40], bars: 12, offcut: 755 }], { name: 'thang', segments: [STRAIGHT] }),
+      ],
+      { demand: [demandRow('m15', 130, 960)] },
+    );
+    expect(r.blocks).toEqual([]);
+    // 480 đoạn bớt 12,354 mm chia cho 960 đoạn.
+    expect(seg(r, 130).barMm).toBe(123.82);
+  });
+
+  it('đổi số mm mỗi đoạn chiếm thì mã kiểm đổi', () => {
+    const a = run([MITER], { counts: [40], bars: 10, offcut: 755 }, [[130, 400]]);
+    const b = run([STRAIGHT], { counts: [40], bars: 10, offcut: 755 }, [[130, 400]]);
+    const c = run([MITER], { counts: [40], bars: 10, offcut: 800 }, [[130, 400]]);
+    expect(a.checkHash).toBe(b.checkHash);
+    expect(c.checkHash).not.toBe(a.checkHash);
+  });
+});

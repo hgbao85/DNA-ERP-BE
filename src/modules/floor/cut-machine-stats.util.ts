@@ -38,6 +38,8 @@ export interface StatsReportLine {
   /** "tên · quy cách". */
   label: string;
   cutLengthMm: number;
+  /** Số mm 1 đoạn chiếm trên cây khi khác chiều dài (đoạn cắt xéo xếp lồng). */
+  barMm?: number;
   qty: number;
 }
 
@@ -127,14 +129,14 @@ export const round1 = (n: number) => Math.round(n * 10) / 10;
 
 /** Số cây quy đổi của 1 dòng: qty × (cắt + lưỡi) / (chiều dài cây − tề đầu). Mẫu ≤ 0 thì 0 cây. */
 export function lineBars(
-  line: { qty: number; cutLengthMm: number },
+  line: { qty: number; cutLengthMm: number; barMm?: number },
   barLengthMm: number,
   bladeMm: number,
   trimMm: number,
 ): number {
   const usable = barLengthMm - trimMm;
   if (!(usable > 0)) return 0;
-  return (line.qty * (line.cutLengthMm + bladeMm)) / usable;
+  return (line.qty * ((line.barMm ?? line.cutLengthMm) + bladeMm)) / usable;
 }
 
 /** Số phút giữa a và b (a ≤ b) trừ phần trùng với nghỉ trưa 11:30-13:00 giờ VN của ngày chứa a. */

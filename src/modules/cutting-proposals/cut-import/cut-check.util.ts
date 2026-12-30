@@ -39,10 +39,15 @@ import {
   isPlateSteel,
   matchSteel,
   steelLabel,
+  steelWidthMm,
 } from './cut-steel-match.util';
 
 /** Sai số khi so "dư trong file" với dư tính lại. */
 const OFFCUT_SLACK_MM = 0.11;
+/** Phần kẹp cuối cây của máy laser (mức mặc định của tool). */
+const CLAMP_MM = 60;
+/** Đoạn cắt xéo bớt dưới mức này thì coi như không xếp lồng. */
+const MITER_SAVED_MIN_MM = 0.05;
 /** Trên số cây này thì xếp trước bó lớn nhất rồi mới chia tối ưu phần còn lại (giữ thời gian chạy). */
 const BUNDLE_DP_MAX = 2000;
 const STOCK_LEFT_MAX_ITEMS = 5;
@@ -74,6 +79,8 @@ interface SteelPick {
 interface PatternWork {
   row: Omit<CutPatternRow, 'counts'>;
   segments: ParsedCutSegment[];
+  /** Mỗi đoạn cắt xéo chiếm trên cây ít hơn chiều dài bao nhiêu mm. */
+  miterSavedMm: number;
 }
 
 interface LineWork {
@@ -91,6 +98,8 @@ interface Cut {
   materialId: string;
   cutLengthMm: number;
   count: number;
+  /** Tổng mm các đoạn cắt xéo được bớt trên cây. */
+  savedMm: number;
   names: Set<string>;
 }
 
@@ -259,13 +268,24 @@ function patternBundles(
   return splitBundles(bars, bundleFactors(line.steel, context));
 }
 
+/**
+ * Đoạn cắt xéo 45° xếp xuôi ngược: mỗi đường cắt chung của hai đoạn cạnh nhau bớt được nhiều nhất bề rộng cây sắt (k đoạn có k - 1
+ * đường cắt chung). Trả số đoạn xéo và phần bớt tối đa của cả cây.
+ */
+function miterRoom({ source, pattern, line }: PatternPlace): { pieces: number; maxMm: number } {
+  const pieces = pattern.segments.reduce((sum, s) => sum + (s.miter ? s.count : 0), 0);
+  const width =
+    steelWidthMm(fileSteelKey(source.sheet.specText)) ?? steelWidthMm(erpSteelKey(line.steel));
+  return { pieces, maxMm: Math.max(0, pieces - 1) * (width ?? 0) };
+}
+
 /** Dư sau khi sửa dài cây và việc kiểu cắt có vừa cây không (luật 14-16). */
 function checkPatternFit(
   place: PatternPlace,
   stockLengthMm: number,
   unreadBars: boolean,
   issues: Issues,
-): { offcutMm: number; bad: boolean } {
+): { offcutMm: number; bad: boolean; miterSavedMm: number } {
   const { source, pattern, line, id, bars } = place;
   const { sheet } = source;
   const used = pattern.segments.reduce(
@@ -277,9 +297,18 @@ function checkPatternFit(
     pattern.offcutMm === null
       ? room
       : round1(pattern.offcutMm + (stockLengthMm - sheet.stockLengthMm));
+  const miter = miterRoom(place);
   // Đoạn tận dụng cắt tay từ phần kẹp cuối cây mà ô Dư của tool vẫn trừ phần kẹp, nên ghi số âm dù cây đủ dài.
-  if (offcutMm < 0 && pattern.segments.some((s) => s.salvage)) offcutMm = Math.min(0, room);
-  if (bars === 0 && !unreadBars) return { offcutMm, bad: false };
+  if (offcutMm < 0 && pattern.segments.some((s) => s.salvage)) {
+    // Đoạn thẳng thì `room` là số thật. Có đoạn xéo thì số thật nằm trong ô Dư, chỉ được cộng lại tối đa phần kẹp.
+    const real = Math.max(room, Math.min(room + miter.maxMm, offcutMm + CLAMP_MM));
+    offcutMm = Math.min(0, round1(real));
+  }
+  // Tool đã trừ sẵn phần xếp lồng trong ô Dư: phần dư hơn cách tính cắt thẳng là phần các đoạn xéo được bớt.
+  const savedMm = Math.min(Math.max(0, offcutMm - room), miter.maxMm);
+  const miterSavedMm = savedMm > 0 ? savedMm / miter.pieces : 0;
+  const result = (bad: boolean) => ({ offcutMm, bad, miterSavedMm });
+  if (bars === 0 && !unreadBars) return result(false);
 
   const at = {
     materialId: line.steel.materialId,
@@ -295,19 +324,19 @@ function checkPatternFit(
     const message = `${where}: ${missing.join('; ')}`;
     issues.pattern.push({ code: 'PATTERN_BAD', message, ...at });
   }
-  if (unreadBars) return { offcutMm, bad: true };
+  if (unreadBars) return result(true);
 
   if (offcutMm < 0) {
     const message = `${where}: các đoạn không vừa cây ${formatNumber(stockLengthMm)} mm, hụt ${formatNumber(-offcutMm)} mm`;
     issues.pattern.push({ code: 'PATTERN_TOO_LONG', message, ...at });
-    return { offcutMm, bad: true };
+    return result(true);
   }
-  if (offcutMm > room + OFFCUT_SLACK_MM) {
+  if (offcutMm > room + miter.maxMm + OFFCUT_SLACK_MM) {
     const message = `${where}: số dư trong file không khớp dài cây`;
     issues.pattern.push({ code: 'PATTERN_TOO_LONG', message, ...at });
-    return { offcutMm, bad: true };
+    return result(true);
   }
-  return { offcutMm, bad: pattern.offcutMm === null };
+  return result(pattern.offcutMm === null);
 }
 
 function buildPattern(
@@ -331,9 +360,10 @@ function buildPattern(
   );
   const stockLengthMm = wholeMm(lengthEdit?.stockLengthMm ?? sheet.stockLengthMm);
   const place: PatternPlace = { source, pattern, line, id, bars };
-  const fit = checkPatternFit(place, stockLengthMm, unreadBars, issues);
+  const { miterSavedMm, ...fit } = checkPatternFit(place, stockLengthMm, unreadBars, issues);
   return {
     segments: pattern.segments,
+    miterSavedMm,
     row: {
       id,
       fileKey: source.fileKey,
@@ -418,7 +448,7 @@ function addCut(
   const key = `${materialId}|${tenths(lengthMm)}`;
   let cut = map.get(key);
   if (!cut) {
-    cut = { materialId, cutLengthMm: lengthMm, count: 0, names: new Set() };
+    cut = { materialId, cutLengthMm: lengthMm, count: 0, savedMm: 0, names: new Set() };
     map.set(key, cut);
   }
   if (seg.name) cut.names.add(seg.name);
@@ -437,12 +467,14 @@ function countCuts(
   const rounded = new Set<string>();
   for (const line of lines) {
     const { materialId } = line.steel;
-    for (const { row, segments } of line.patterns) {
+    for (const { row, segments, miterSavedMm } of line.patterns) {
       if (row.bars === 0) continue;
       for (const seg of segments) {
         const length = resolve(materialId, seg.cutLengthMm);
         const isPin = seg.pin && !demandKeys.has(`${materialId}|${tenths(length)}`);
-        addCut(isPin ? pins : cuts, materialId, length, seg).count += seg.count * row.bars;
+        const cut = addCut(isPin ? pins : cuts, materialId, length, seg);
+        cut.count += seg.count * row.bars;
+        if (seg.miter) cut.savedMm += seg.count * row.bars * miterSavedMm;
         const roundKey = `${materialId}|${tenths(seg.cutLengthMm)}`;
         if (tenths(length) !== tenths(seg.cutLengthMm) && !rounded.has(roundKey)) {
           rounded.add(roundKey);
@@ -595,6 +627,9 @@ function lineLengths(
   return { purchaseLengthMm: purchase.stockLengthMm, lengths };
 }
 
+/** Làm tròn xuống 2 số lẻ: tổng các đoạn không được vượt dài cây. */
+const floor2 = (n: number) => Math.floor(n * 100 + 1e-6) / 100;
+
 /** Mọi khúc thừa cuối cây so với tổng dài cây (cách tính của bộ giải); chỉ tính trên kiểu không hỏng. */
 function wastePctOf(rows: PatternWork['row'][]): number {
   let total = 0;
@@ -674,10 +709,13 @@ interface SegmentOutcome {
 function demandRow(
   demand: CutDemandRow,
   label: string,
-  cut: number,
+  cutOut: Cut | undefined,
   asked: { fromStock: number; manualCut: number },
   canCutByHand: boolean,
 ): CutSegmentRow {
+  const cut = cutOut?.count ?? 0;
+  // Dư quá 0,05 mm mỗi đoạn mới tính là xếp lồng, dưới mức đó là tool làm tròn ô Dư.
+  const saved = cutOut && cut > 0 ? cutOut.savedMm / cut : 0;
   const short = Math.max(0, demand.need - cut);
   const fromStock = Math.max(0, Math.min(asked.fromStock, short, demand.stockFree));
   const manualCut = canCutByHand ? Math.min(asked.manualCut, short - fromStock) : 0;
@@ -695,6 +733,7 @@ function demandRow(
     fromStock,
     stockFree,
     manualCut,
+    ...(saved > MITER_SAVED_MIN_MM ? { barMm: floor2(cutLengthMm - saved) } : {}),
     canCutByHand,
     delta,
     status,
@@ -829,8 +868,8 @@ function checkSegments(
   const fromStockOnly = steelsCoveredByStock(context, labels, unresolved);
   let matched = 0;
   for (const d of context.demand) {
-    const cut = cuts.get(keyOf(d))?.count ?? 0;
-    if (cut > 0) matched++;
+    const cut = cuts.get(keyOf(d));
+    if (cut && cut.count > 0) matched++;
     const label = labels.get(d.materialId) ?? fromStockOnly.get(d.materialId);
     if (label === undefined) {
       missing.add(d.materialId);
@@ -977,6 +1016,7 @@ function checkHash(
       cuts.get(`${d.materialId}|${tenths(d.cutLengthMm)}`)?.count ?? 0,
       row?.fromStock ?? 0,
       ...(row?.manualCut ? [row.manualCut] : []),
+      ...(row?.barMm ? [`bar:${row.barMm}`] : []),
     ]);
   });
   const demandKeys = new Set(demand.map((d) => `${d.materialId}|${tenths(d.cutLengthMm)}`));

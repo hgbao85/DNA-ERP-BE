@@ -268,6 +268,54 @@ describe('parseCutFile - tên hàng, unreadable, tóm tắt (luật 7, 8)', () =
     ]);
   });
 
+  it('luật 7: bỏ đuôi "– NGÀY IN LỆNH …" sau số bộ, có hay không có PHẦN', () => {
+    const title = 'LỆNH CẮT SẮT GHẾ MẪU – SỐ LƯỢNG 100 BỘ';
+    const parsed = parseCutFile(
+      buildFile('f1', [
+        { ...ONE, name: 'p1', title: `${title} – PHẦN 1/8 – NGÀY IN LỆNH: 27/12/2026` },
+        { ...ONE, name: 'p2', title: `${title} – NGÀY IN LỆNH: 27/12/2026` },
+      ]),
+    );
+    expect(parsed.titles).toEqual([{ name: 'GHẾ MẪU', sets: 100 }]);
+  });
+
+  it('luật 7: bỏ phần mô tả cắt xéo sau tên hàng, giữ gạch nối trong tên', () => {
+    const parsed = parseCutFile(
+      buildFile('f1', [
+        {
+          ...ONE,
+          title:
+            'LỆNH CẮT SẮT GHẾ – BÀN MẪU – V15 100 CẮT XÉO 45° 2 ĐẦU (MẶT BÀN) – SỐ LƯỢNG 100 BỘ – NGÀY IN LỆNH: 27/12/2026',
+        },
+        {
+          ...ONE,
+          name: 'gạch ngắn',
+          title: 'LỆNH CẮT SẮT GHẾ - BÀN MẪU - V15 100 CẮT XÉO 45° 2 ĐẦU – SỐ LƯỢNG 90 BỘ',
+        },
+      ]),
+    );
+    expect(parsed.titles).toEqual([
+      { name: 'GHẾ – BÀN MẪU', sets: 100 },
+      { name: 'GHẾ - BÀN MẪU', sets: 90 },
+    ]);
+  });
+
+  it('luật 7: chỉ bỏ khúc mô tả bắt đầu bằng cỡ sắt; chữ "cắt xéo" trong tên hàng giữ nguyên', () => {
+    const titlesOf = (title: string) => parseCutFile(buildFile('f1', [{ ...ONE, title }])).titles;
+    expect(titlesOf('LỆNH CẮT SẮT KỆ - CẮT XÉO – SỐ LƯỢNG 100 BỘ')).toEqual([
+      { name: 'KỆ - CẮT XÉO', sets: 100 },
+    ]);
+    expect(titlesOf('LỆNH CẮT SẮT GỘP ĐƠN: TỦ - BÀN CẮT XÉO ×30 + GHẾ - TỰA ×50')).toEqual([
+      { name: 'TỦ - BÀN CẮT XÉO', sets: 30 },
+      { name: 'GHẾ - TỰA', sets: 50 },
+    ]);
+    expect(
+      titlesOf('LỆNH CẮT SẮT GỘP ĐƠN: GHẾ - V15 100 CẮT XÉO ×30 + BÀN - TỰA ×50').map(
+        (t) => t.sets,
+      ),
+    ).toEqual([30, 50]);
+  });
+
   it('luật 7: ô A2 không đọc được thì không có titles, sheet vẫn OK', () => {
     const parsed = parseCutFile(buildFile('f1', [{ ...ONE, title: 'bảng nháp' }]));
     expect(parsed.titles).toEqual([]);

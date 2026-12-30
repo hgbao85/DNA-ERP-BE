@@ -79,6 +79,24 @@ describe('assertCutWithinSteelInTx - trừ cây đã nhập trả', () => {
     await expect(call([], 18)).rejects.toBeInstanceOf(BadRequestException);
   });
 
+  it('đoạn cắt xéo tính theo số mm thật chiếm trên cây: 13 đoạn 1000 mm chiếm 900 mm -> cho, 14 đoạn chặn', async () => {
+    const mitered = () =>
+      jest.mocked(loadSteelUsage).mockResolvedValueOnce({
+        receivedBarCount: 2,
+        usableMm: 12000,
+        reportedMm: 0,
+        trimMm: 0,
+        kerfMm: 0,
+        manualLeft: new ManualCuts([
+          { materialId: 2n, pieceSummary: [{ size: 1000, produced: 13, barMm: 900 }] },
+        ]),
+      });
+    mitered();
+    await expect(call([], 13)).resolves.toBeUndefined();
+    mitered();
+    await expect(call([], 14)).rejects.toBeInstanceOf(BadRequestException);
+  });
+
   it('V16: câu chặn ngắn, dùng tên vật tư, không lộ mã thô / số mm', async () => {
     const err: Error = await call([], 13).then(
       () => new Error('không chặn'),

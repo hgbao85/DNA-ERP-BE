@@ -147,8 +147,22 @@ Lệnh đang chờ nhập lại bảng cắt: quản lý chốt chỉ nhắc th�
 - **Kết quả:** lệnh sau bị chặn trước khi ghi gì, vẫn nằm chờ Sếp, câu lỗi ghi rõ còn bao nhiêu và bao nhiêu đoạn vừa duyệt cho lệnh khác. Áp dụng cho cả lệnh gộp và lệnh lẻ, cả xưởng nhập từ tool lẫn ERP tự tính.
 - Không có migration, không đổi API. Test: `test/integration/nhap-bang-cat-duyet-cung-luc.integration.spec.ts`.
 
+## Bổ sung 30/12: đoạn cắt xéo và tiêu đề có ngày in lệnh
+
+Thử file một đơn thật thì lộ hai chỗ, đã sửa:
+
+- **Đoạn cắt xéo xếp lồng bị chặn lưu** ("số dư trong file không khớp dài cây"). Hai đoạn cạnh nhau dùng chung một đường cắt chéo nên mỗi đoạn chiếm trên cây ít hơn chiều dài.
+  - Cột có chữ "cắt xéo" thì mỗi đường cắt chung được bớt nhiều nhất bằng bề rộng cây sắt (cây có 1 đoạn xéo thì không được bớt). Dư nhiều hơn mức đó, hoặc dư số âm, vẫn chặn. Cột không có chữ này kiểm y như cũ.
+  - Kiểu cắt có cả đoạn xéo và đoạn tận dụng: số dư trong file chỉ được cộng lại tối đa phần kẹp cuối cây (60 mm).
+  - Số mm thật một đoạn chiếm lưu ở `pieceSummary[].barMm`; đoạn thường không có trường này. Cùng cỡ có cả đoạn xéo và đoạn thẳng thì lấy trung bình, xem phần giới hạn.
+  - Chỗ chặn báo cắt vượt sắt đã nhận, cân đối sắt, cắt tiếp khi huỷ mã, sắt còn lại khi huỷ mã và số cây trong thống kê máy cắt đều dùng số này. Không có nó thì tổ Phôi cắt đủ vẫn bị báo thiếu sắt.
+- **Không đọc ra tên hàng và số bộ** khi ô tiêu đề có đuôi "– NGÀY IN LỆNH …". Nay bỏ đuôi này, bỏ phần mô tả cắt xéo. Số lệnh nhà máy đứng sau tên hàng (cả đơn gộp) chỉ bỏ khi không mã nào mang đúng tên đầy đủ; một mã nằm ở hai số lệnh thì cộng số bộ.
+- Không có migration, không đổi API.
+
 ## Chưa có / giới hạn
 
+- Cùng loại sắt, cùng chiều dài mà có cả đoạn cắt xéo và đoạn thẳng: số mm mỗi đoạn là trung bình nên chỉ đúng khi đã cắt hết cỡ đó. Mới giao một phần sắt và cắt phần xéo
+  trước thì vẫn có thể bị báo thiếu sắt oan (QLSX mở chặn được), hoặc trả được ít cây hơn thực tế khi huỷ mã. Báo cắt không ghi đoạn nào là xéo nên chưa tách được.
 - Máy gật gù, cột tận dụng, lệnh hàn nối: mới thử bằng file tự dựng, chưa có file thật của tool.
 - Loại sắt có trong định mức mà file không có: kho Phôi còn đủ đoạn mọi cỡ thì cho khai lấy hết từ kho, không đủ thì chặn.
 - Nhập nhầm file mà lệnh đã được duyệt thì chưa có nút tự nhập lại; lệnh chỉ nhập lại được khi có dấu "cần nhập lại".

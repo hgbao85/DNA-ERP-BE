@@ -515,7 +515,8 @@ export class OrderCancellationService {
       const materialId = c.cutBundle.steelIssue.materialId.toString();
       const cutLengthMm = c.segmentSpec.cutLengthMm.toNumber();
       // Đoạn cắt tay từ phôi dư không tốn cây đã nhận.
-      add(materialId, -manualLeft.takeFrom(materialId, cutLengthMm, c.qty) * cutLengthMm);
+      const barMm = manualLeft.barMmOf(materialId, cutLengthMm);
+      add(materialId, -manualLeft.takeFrom(materialId, cutLengthMm, c.qty) * barMm);
     }
     // Nghiệp vụ 28/11 (phương án a): trừ số cây đã rời tổ cắt (thủ kho đếm thiếu thì phần chênh còn ở tổ), không trừ số QLSX ghi.
     const left = barsLeftCutTeamById(returns);
