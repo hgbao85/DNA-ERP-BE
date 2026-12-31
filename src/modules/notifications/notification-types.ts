@@ -3021,7 +3021,7 @@ const notificationTypeDefinitions = {
     title: (p: BookingShortNotificationParams) =>
       `Booking ${p.bookingNo} (${p.customerName}): chưa đủ hàng`,
     message: (p: BookingShortNotificationParams) =>
-      `${p.dueKind} ${p.dueDate} (${p.daysLeft < 0 ? `đã trễ ${-p.daysLeft} ngày` : p.daysLeft === 0 ? 'hôm nay' : 'ngày mai'}) - còn thiếu ${p.shortQty} bộ ở ${p.shortLines} dòng: ${p.lines}. "Chưa đủ hàng" = đã đóng gói − đã xuất.`,
+      `${p.dueKind} ${p.dueDate} (${p.daysLeft < 0 ? `đã trễ ${-p.daysLeft} ngày` : p.daysLeft === 0 ? 'hôm nay' : 'ngày mai'}) - còn thiếu ${p.shortQty} bộ ở ${p.shortLines} dòng: ${p.lines}. "Chưa đủ hàng" = đã đóng gói − đã xuất của từng lệnh.`,
     link: (p: BookingShortNotificationParams) => ({
       module: 'sales',
       page: 'bookings',

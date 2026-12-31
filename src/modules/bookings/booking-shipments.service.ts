@@ -19,6 +19,7 @@ import { RealtimeService } from '../../realtime/realtime.service';
 import { allocateSlipCode } from '../issue-slips/slip-code.util';
 import { NotificationsService } from '../notifications/notifications.service';
 import { assertShipMatchesContainers } from '../vi-tri-kho/booking-ship-guard';
+import { loadReadyStock } from './booking-ready.util';
 import { BookingsService } from './bookings.service';
 import { BookingResponseDto } from './dto/booking-response.dto';
 import { ShipBookingDto } from './dto/ship-booking.dto';
@@ -41,7 +42,8 @@ const ddmmyyyy = (d: Date | string | null | undefined): string => {
  * phẩm (`Booking.warehouseCode`); thủ kho kho đó in phiếu xuất XK, người nhận ký, tải ảnh, nhập số THỰC XUẤT từng dòng rồi xác
  * nhận -> cộng "đã xuất" cho dòng booking + dòng đơn hàng (SalesOrderItem.shippedQty - nguồn `orderShippedQtyOf`), booking SHIPPED.
  *
- * - Không xuất vượt số còn của dòng booking, cũng không vượt "hàng sẵn" (đã đóng gói − đã xuất của dòng đơn, 5.8).
+ * - Không xuất vượt số còn của dòng booking, cũng không vượt "hàng sẵn" (đã đóng gói − đã xuất của dòng lệnh, 5.8 - xem
+ *   booking-ready.util.ts).
  * - Thực xuất ít hơn số đã xếp: booking vẫn đóng, phần chưa xuất quay về "còn lại" của đơn (booking SHIPPED không còn giữ chỗ).
  * - Tồn thành phẩm không có sổ kho riêng: "tồn" = đã đóng gói − đã xuất, nên cộng đã xuất CHÍNH LÀ trừ tồn.
  * - Thay nút "Xuất giao" cũ (5.7) - route ship từng dòng đơn đã gỡ.
@@ -157,7 +159,11 @@ export class BookingShipmentsService {
             lines: {
               include: {
                 productionInvoiceItem: {
-                  select: { mfgProduct: { select: { factoryCode: true } } },
+                  select: {
+                    lsxCode: true,
+                    productionInvoice: { select: { code: true } },
+                    mfgProduct: { select: { factoryCode: true } },
+                  },
                 },
               },
             },
@@ -206,37 +212,35 @@ export class BookingShipmentsService {
         const soiRows = await tx.$queryRaw<{ id: bigint; totalQty: number; shippedQty: number }[]>`
           SELECT "id", "totalQty", "shippedQty" FROM "sales_order_items"
           WHERE "id" = ANY(${soiIds}::bigint[]) ORDER BY "id" FOR UPDATE`;
-        const soiById = new Map(soiRows.map((r) => [r.id.toString(), r]));
-        const packedRows = await tx.packagingRecord.groupBy({
-          by: ['productionInvoiceItemId'],
-          where: {
-            productionInvoiceItemId: { in: plan.map((x) => x.line.productionInvoiceItemId) },
-          },
-          _sum: { boxesPacked: true },
-        });
-        const packedByPii = new Map(
-          packedRows.map((r) => [r.productionInvoiceItemId.toString(), r._sum.boxesPacked ?? 0]),
+        const stock = await loadReadyStock(
+          tx,
+          plan.map((x) => ({
+            itemId: x.line.productionInvoiceItemId,
+            salesOrderItemId: x.line.salesOrderItemId,
+          })),
+          new Map(soiRows.map((r) => [r.id.toString(), Number(r.shippedQty)])),
         );
         const shipBySoi = new Map<string, number>();
         for (const { line, qty } of plan) {
-          const sku = line.productionInvoiceItem.mfgProduct.factoryCode;
+          const pii = line.productionInvoiceItem;
+          const lenh = pii.lsxCode ?? pii.productionInvoice?.code;
+          // Một booking có thể có 2 dòng cùng SKU khác lệnh nên câu lỗi phải ghi cả lệnh.
+          const label = `SKU ${pii.mfgProduct.factoryCode}${lenh ? ` (lệnh ${lenh})` : ''}`;
           const remain = line.qty - line.shippedQty;
           if (qty > remain) {
             throw new BadRequestException(
-              `SKU ${sku}: xuất ${qty} bộ vượt số còn của booking (${remain} bộ)`,
+              `${label}: xuất ${qty} bộ vượt số còn của booking (${remain} bộ)`,
             );
           }
           const soiKey = line.salesOrderItemId.toString();
-          shipBySoi.set(soiKey, (shipBySoi.get(soiKey) ?? 0) + qty);
-          const soi = soiById.get(soiKey)!;
-          const ready =
-            (packedByPii.get(line.productionInvoiceItemId.toString()) ?? 0) -
-            Number(soi.shippedQty);
-          if ((shipBySoi.get(soiKey) ?? 0) > ready) {
+          // Mỗi dòng lệnh chỉ có 1 dòng trong booking nên so thẳng, không phải cộng dồn.
+          const ready = stock.readyOf(line.productionInvoiceItemId);
+          if (qty > ready) {
             throw new ConflictException(
-              `SKU ${sku}: chỉ còn ${Math.max(0, ready)} bộ đã đóng gói chưa xuất - không xuất được ${shipBySoi.get(soiKey)} bộ`,
+              `${label}: chỉ còn ${ready} bộ đã đóng gói chưa xuất - không xuất được ${qty} bộ`,
             );
           }
+          shipBySoi.set(soiKey, (shipBySoi.get(soiKey) ?? 0) + qty);
         }
 
         // KH2 19/11: chỉ người đã in (giữ số) mới dùng được số đó - như phiếu nhập NK (L2 14/11). Trước đây thủ kho khác dùng

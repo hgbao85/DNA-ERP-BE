@@ -29,6 +29,7 @@ import {
   lineM3,
   setVolumeM3,
 } from './booking-calc.util';
+import { loadReadyStock, type ReadyStock } from './booking-ready.util';
 import {
   BookingAttachmentInputDto,
   BookingLineInputDto,
@@ -128,8 +129,8 @@ interface ActiveLine {
 
 interface EnrichContext {
   containerVolumeM3: number;
-  /** Σ boxesPacked theo productionInvoiceItemId. */
-  packed: Map<string, number>;
+  /** Đã đóng gói / hàng sẵn theo dòng lệnh. */
+  stock: ReadyStock;
   activeBySoi: Map<string, ActiveLine[]>;
   activeByPii: Map<string, ActiveLine[]>;
 }
@@ -275,11 +276,7 @@ export class BookingsService {
       if (!soi) return false;
       return soi.totalQty - orderShippedQtyOf(soi) > 0 || currentByPii.has(p.id.toString());
     });
-    const ctx = await this.loadContext(
-      this.prisma,
-      rows.map((p) => p.salesOrderItemId!),
-      rows.map((p) => p.id),
-    );
+    const ctx = await this.loadContext(this.prisma, rows);
     const excludeId = bookingId?.toString() ?? null;
     const out: BookingCandidateDto[] = [];
     for (const pii of rows) {
@@ -882,22 +879,23 @@ export class BookingsService {
   // ─── Làm giàu response (dùng chung list / detail / candidates / cảnh báo) ──────────────────────────────────────────────
 
   /** Gom số liệu cho cả lô: mỗi loại 1 truy vấn, không N+1. */
-  private async loadContext(
-    client: PrismaTx,
-    soiIds: bigint[],
-    piiIds: bigint[],
-  ): Promise<EnrichContext> {
-    const uniqSoi = [...new Set(soiIds.map((i) => i.toString()))].map((s) => BigInt(s));
-    const uniqPii = [...new Set(piiIds.map((i) => i.toString()))].map((s) => BigInt(s));
-    const [cfg, packedRows, activeRows] = await Promise.all([
+  private async loadContext(client: PrismaTx, piis: PiiRow[]): Promise<EnrichContext> {
+    const refs = piis.flatMap((p) =>
+      p.salesOrderItemId === null ? [] : [{ itemId: p.id, salesOrderItemId: p.salesOrderItemId }],
+    );
+    const orderShipped = new Map(
+      piis.flatMap((p) =>
+        p.salesOrderItem
+          ? [[p.salesOrderItem.id.toString(), orderShippedQtyOf(p.salesOrderItem)] as const]
+          : [],
+      ),
+    );
+    const uniqSoi = [...new Set(refs.map((r) => r.salesOrderItemId.toString()))].map((s) =>
+      BigInt(s),
+    );
+    const [cfg, stock, activeRows] = await Promise.all([
       client.systemConfig.findUnique({ where: { id: 1 }, select: { containerVolumeM3: true } }),
-      uniqPii.length
-        ? client.packagingRecord.groupBy({
-            by: ['productionInvoiceItemId'],
-            where: { productionInvoiceItemId: { in: uniqPii } },
-            _sum: { boxesPacked: true },
-          })
-        : Promise.resolve([]),
+      loadReadyStock(client, refs, orderShipped),
       uniqSoi.length
         ? client.bookingLine.findMany({
             where: {
@@ -915,10 +913,6 @@ export class BookingsService {
           })
         : Promise.resolve([]),
     ]);
-    const packed = new Map<string, number>();
-    for (const r of packedRows) {
-      packed.set(r.productionInvoiceItemId.toString(), r._sum.boxesPacked ?? 0);
-    }
     const activeBySoi = new Map<string, ActiveLine[]>();
     const activeByPii = new Map<string, ActiveLine[]>();
     for (const r of activeRows) {
@@ -935,7 +929,7 @@ export class BookingsService {
     }
     return {
       containerVolumeM3: num(cfg?.containerVolumeM3) ?? DEFAULT_CONTAINER_VOLUME_M3,
-      packed,
+      stock,
       activeBySoi,
       activeByPii,
     };
@@ -952,7 +946,7 @@ export class BookingsService {
       if (a.bookingId === excludeBookingId) continue;
       bookedOtherQty += Math.max(0, a.qty - a.shippedQty);
     }
-    const packedQty = ctx.packed.get(pii.id.toString()) ?? 0;
+    const packedQty = ctx.stock.packedOf(pii.id);
     const boxVolumeM3 = num(pii.mfgProduct.boxVolumeM3);
     const boxesPerSet = pii.mfgProduct.boxesPerSet;
     return {
@@ -974,7 +968,7 @@ export class BookingsService {
       bookedOtherQty,
       availableQty: Math.max(0, orderQty - orderShippedQty - bookedOtherQty),
       packedQty,
-      readyQty: Math.max(0, packedQty - orderShippedQty),
+      readyQty: ctx.stock.readyOf(pii.id),
       boxVolumeM3,
       boxesPerSet,
       setVolumeM3: setVolumeM3(boxVolumeM3, boxesPerSet),
@@ -987,12 +981,11 @@ export class BookingsService {
     if (bookings.length === 0) return [];
     const allLines = bookings.flatMap((b) => b.lines);
     const piiIds = allLines.map((l) => l.productionInvoiceItemId);
-    const soiIds = allLines.map((l) => l.salesOrderItemId);
     const warehouseCodes = [
       ...new Set(bookings.map((b) => b.warehouseCode).filter((c): c is string => !!c)),
     ];
 
-    const [piis, whs, ctx] = await Promise.all([
+    const [piis, whs] = await Promise.all([
       piiIds.length
         ? client.productionInvoiceItem.findMany({
             where: {
@@ -1007,8 +1000,8 @@ export class BookingsService {
             select: { code: true, name: true },
           })
         : Promise.resolve([] as { code: string; name: string }[]),
-      this.loadContext(client, soiIds, piiIds),
     ]);
+    const ctx = await this.loadContext(client, piis);
     const piiById = new Map(piis.map((p) => [p.id.toString(), p]));
     const whName = new Map(whs.map((w) => [w.code, w.name]));
 

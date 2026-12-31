@@ -33,7 +33,8 @@ describe('BookingShipmentsService - kho thành phẩm xuất hàng theo booking 
     booking: { findUnique: jest.Mock; update: jest.Mock; findMany: jest.Mock };
     user: { findMany: jest.Mock };
     warehouse: { findUnique: jest.Mock };
-    bookingLine: { update: jest.Mock };
+    bookingLine: { update: jest.Mock; groupBy: jest.Mock };
+    productionInvoiceItem: { findMany: jest.Mock };
     salesOrderItem: { findMany: jest.Mock };
     packagingRecord: { groupBy: jest.Mock };
     reservedSlipCode: { updateMany: jest.Mock; findUnique: jest.Mock };
@@ -63,7 +64,8 @@ describe('BookingShipmentsService - kho thành phẩm xuất hàng theo booking 
           }),
         ),
       },
-      bookingLine: { update: jest.fn() },
+      bookingLine: { update: jest.fn(), groupBy: jest.fn().mockResolvedValue([]) },
+      productionInvoiceItem: { findMany: jest.fn().mockResolvedValue([]) },
       salesOrderItem: { findMany: jest.fn().mockResolvedValue([{ salesOrderId: 70n }]) },
       packagingRecord: {
         groupBy: jest.fn().mockResolvedValue([
@@ -269,6 +271,88 @@ describe('BookingShipmentsService - kho thành phẩm xuất hàng theo booking 
       service.ship('1', dto([{ lineId: '12', qty: 40 }]), 'u', null, 'k2'),
     ).rejects.toThrow(/chỉ còn 30 bộ đã đóng gói/);
     expect(prisma.bookingLine.update).not.toHaveBeenCalled();
+  });
+
+  describe('dòng đơn tách ra hai lệnh (60 + 40)', () => {
+    const packed = (a: number, b: number) =>
+      prisma.packagingRecord.groupBy.mockResolvedValue([
+        { productionInvoiceItemId: 900n, _sum: { boxesPacked: a } },
+        { productionInvoiceItemId: 901n, _sum: { boxesPacked: b } },
+      ]);
+    const useLines = (lines: ReturnType<typeof line>[]) =>
+      prisma.booking.findUnique.mockImplementation(({ where }: { where: { shipKey?: string } }) =>
+        Promise.resolve(where.shipKey ? null : booking({ lines })),
+      );
+    const orderShipped = (shippedQty: number) =>
+      prisma.$queryRaw.mockResolvedValue([{ id: 500n, totalQty: 100, shippedQty }]);
+    const A = line(11n, 60, 0, 500n, 900n);
+    const B = line(12n, 40, 0, 500n, 901n);
+
+    it('lệnh trước xuất hết 60 thì lệnh sau vẫn xuất được 40', async () => {
+      useLines([B]);
+      packed(60, 40);
+      orderShipped(60);
+      prisma.bookingLine.groupBy.mockResolvedValue([
+        { salesOrderItemId: 500n, productionInvoiceItemId: 900n, _sum: { shippedQty: 60 } },
+      ]);
+      await service.ship('1', dto([{ lineId: '12', qty: 40 }]), 'u', null, 'k1');
+      expect(prisma.bookingLine.update).toHaveBeenCalledWith({
+        where: { id: 12n },
+        data: { shippedQty: { increment: 40 } },
+      });
+    });
+
+    it('hai lệnh trong cùng một booking xuất được cả hai', async () => {
+      useLines([A, B]);
+      packed(60, 40);
+      orderShipped(0);
+      await service.ship(
+        '1',
+        dto([
+          { lineId: '11', qty: 60 },
+          { lineId: '12', qty: 40 },
+        ]),
+        'u',
+        null,
+        'k1',
+      );
+      expect(prisma.bookingLine.update).toHaveBeenCalledTimes(2);
+      expect(prisma.$executeRaw).toHaveBeenCalledTimes(1);
+    });
+
+    it('lệnh này thiếu thì không lấy hàng của lệnh kia', async () => {
+      useLines([A, B]);
+      packed(60, 25);
+      orderShipped(0);
+      await expect(
+        service.ship('1', dto([{ lineId: '12', qty: 26 }]), 'u', null, 'k1'),
+      ).rejects.toThrow(/chỉ còn 25 bộ đã đóng gói chưa xuất - không xuất được 26 bộ/);
+      expect(prisma.bookingLine.update).not.toHaveBeenCalled();
+    });
+
+    it('từng xuất 30 bộ ngoài booking: trừ vào lệnh trước, cả booking chỉ xuất thêm được 70', async () => {
+      useLines([A, B]);
+      packed(60, 40);
+      orderShipped(30);
+      prisma.productionInvoiceItem.findMany.mockResolvedValue([
+        { id: 900n, salesOrderItemId: 500n },
+        { id: 901n, salesOrderItemId: 500n },
+      ]);
+      const ship = (a: number, key: string) =>
+        service.ship(
+          '1',
+          dto([
+            { lineId: '11', qty: a },
+            { lineId: '12', qty: 40 },
+          ]),
+          'u',
+          null,
+          key,
+        );
+      await expect(ship(31, 'k1')).rejects.toThrow(/chỉ còn 30 bộ/);
+      await ship(30, 'k2');
+      expect(prisma.bookingLine.update).toHaveBeenCalledTimes(2);
+    });
   });
 
   it('thiếu ảnh phiếu / số phiếu không hợp lệ / không nhập số nào -> chặn', async () => {
