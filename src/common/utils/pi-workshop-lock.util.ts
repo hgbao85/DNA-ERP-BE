@@ -60,9 +60,9 @@ export async function lockPisForIssue(
 }
 
 /**
- * Khoá dòng lệnh khi duyệt phương án cắt, lưu bảng cắt nhập lại, huỷ SKU (26/12/2026): xếp hàng với nhau và với lockPisForIssue
- * (xuất sắt, đổi xưởng), cùng thứ tự "dòng lệnh TRƯỚC giữ chỗ / tồn / production_orders". NO KEY UPDATE để không chặn các luồng đang
- * giữ dòng production_orders mà ghi dòng có khoá ngoại trỏ về lệnh (báo sản lượng).
+ * Khoá dòng lệnh khi duyệt phương án cắt, lưu bảng cắt nhập lại, huỷ SKU (26/12/2026), kết thúc lệnh gia công ngoài (31/12/2026):
+ * xếp hàng với nhau và với lockPisForIssue (xuất sắt, đổi xưởng), cùng thứ tự "dòng lệnh TRƯỚC giữ chỗ / tồn / production_orders".
+ * NO KEY UPDATE để không chặn các luồng đang giữ dòng production_orders mà ghi dòng có khoá ngoại trỏ về lệnh (báo sản lượng).
  */
 export async function lockPiForPlan(tx: PrismaTx, productionInvoiceId: bigint): Promise<void> {
   await tx.$executeRaw`

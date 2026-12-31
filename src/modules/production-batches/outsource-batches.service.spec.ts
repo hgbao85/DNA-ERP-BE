@@ -86,11 +86,14 @@ describe('OutsourceBatchesService', () => {
           },
         ]),
       },
-      stockQuant: { findFirst: jest.fn().mockResolvedValue({ qty: { toNumber: () => 12 } }) },
       auditLog: { create: jest.fn().mockResolvedValue({}) },
-      $queryRaw: jest
-        .fn()
-        .mockResolvedValue([{ floorStage: ProductionOrderFloorStage.ACTIVE, status: 'RELEASED' }]),
+      $queryRaw: jest.fn((sql: TemplateStringsArray) =>
+        Promise.resolve(
+          sql.join('').includes('"stock_quant"')
+            ? [{ qty: { toNumber: () => 12 } }]
+            : [{ floorStage: ProductionOrderFloorStage.ACTIVE, status: 'RELEASED' }],
+        ),
+      ),
       $executeRaw: jest.fn().mockResolvedValue(1),
       $transaction: jest.fn((fn: (tx: unknown) => unknown) => fn(prisma)),
     };
