@@ -100,6 +100,7 @@ describe('BookingsService (Phần A – Đợt 10a)', () => {
       deleteMany: jest.fn().mockResolvedValue({ count: 0 }),
       update: jest.fn().mockResolvedValue({}),
       createMany: jest.fn().mockResolvedValue({ count: 1 }),
+      groupBy: jest.fn().mockResolvedValue([]),
     },
     productionInvoiceItem: { findMany: jest.fn().mockResolvedValue([pii()]) },
     // Huỷ lệnh câu 7 (24/11): mặc định không SKU nào đang chờ Sếp duyệt huỷ.

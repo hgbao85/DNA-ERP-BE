@@ -6,13 +6,15 @@ import { BookingStatus } from '../../../generated/prisma/client';
  * Phần A – Đợt 10a (YC5): response của module bookings. HỢP ĐỒNG với FE `src/types/booking.ts` - đổi 2 bên cùng lúc.
  *
  * Số liệu 1 dòng đơn (SalesOrderItem) - tính ở BookingsService, KHÔNG lưu:
- * - orderQty         = SalesOrderItem.totalQty (= ProductionInvoiceItem.quantity, đã ghim từ lúc sinh dòng lệnh).
+ * - orderQty         = SalesOrderItem.totalQty. Dòng đơn tách nhiều lệnh thì lớn hơn ProductionInvoiceItem.quantity của từng lệnh.
  * - orderShippedQty  = "đã xuất" của dòng đơn = SalesOrderItem.shippedQty (nút "Xuất giao" cũ; 10b sẽ ghi qua booking). ĐỌC Ở 1
  *                      CHỖ DUY NHẤT trong service để người B đổi nguồn khi làm 10b.
  * - bookedOtherQty   = Σ phần CHƯA XUẤT (qty − shippedQty) của các dòng cùng dòng đơn ở booking KHÁC đang DRAFT/CONFIRMED.
  * - availableQty     = max(0, orderQty − orderShippedQty − bookedOtherQty) = số tối đa booking này được giữ cho dòng đó.
  * - packedQty        = Σ PackagingRecord.boxesPacked của dòng lệnh (đơn vị BỘ - V4-11).
- * - readyQty         = max(0, packedQty − orderShippedQty) - "đã đóng gói − đã xuất" (5.8).
+ * - readyQty         = hàng sẵn của DÒNG LỆNH = đã đóng gói − đã xuất qua booking của chính dòng lệnh (5.8). KHÔNG phải
+ *                      packedQty − orderShippedQty: orderShippedQty gồm cả phần của lệnh khác cùng dòng đơn. Dòng đơn từng xuất
+ *                      ngoài booking thì trừ thêm phần đó vào lệnh tạo trước, xem booking-ready.util.ts.
  * - shortQty (dòng booking) = phần chưa xuất của dòng này không có hàng sẵn sau khi chia hàng sẵn (readyQty) cho các booking
  *                      DRAFT/CONFIRMED cùng dòng đơn theo "ngày hạn" = ngày SỚM HƠN giữa ngày lấy cont và ngày (giờ VN) của
  *                      CUT OFF (booking không có cả 2 ngày xếp cuối; cùng ngày thì id nhỏ trước). Chỉ 1 booking thì
