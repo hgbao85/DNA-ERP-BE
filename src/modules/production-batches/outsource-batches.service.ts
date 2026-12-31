@@ -24,6 +24,7 @@ import {
   assertItemPiHasActiveFloorLocked,
 } from '../../common/utils/floor-gate.util';
 import { parseBigIntId } from '../../common/utils/parse-bigint-id.util';
+import { lockPiForPlan } from '../../common/utils/pi-workshop-lock.util';
 import { PRISMA_SERVICE, PrismaServiceType } from '../../prisma/prisma.service';
 import { RealtimeService } from '../../realtime/realtime.service';
 import { personName } from '../floor/floor-entry-worker.util';
@@ -365,6 +366,11 @@ export class OutsourceBatchesService {
   /**
    * Câu 7b: hết lệnh thì xoá tồn sắt dư - sắt lệnh còn giữ ở kho Phôi của xưởng gia công ngoài ghi ra "Đang sản xuất" (đã dùng +
    * hao hụt, Phú Tài không trả), nhả giữ chỗ. Chỉ Admin / KHSX. Chạy lại không ghi thêm (giữ chỗ đã rút hết).
+   *
+   * Thứ tự khoá (31/12/2026): dòng lệnh -> ô tồn -> giữ chỗ. Khoá dòng lệnh để phiếu xuất sắt của chính lệnh này ghi xong rồi mới đọc
+   * xưởng và số còn giữ (đọc sớm thì trừ lố sang sắt lệnh khác, hoặc trừ ở xưởng cũ khi lệnh vừa đổi xưởng); khoá ô tồn rồi mới đọc
+   * tồn để phiếu của lệnh khác không làm âm kho. Khoá HẾT ô tồn rồi mới rút giữ chỗ vì nhận hàng / nhận phiếu chuyển ghi tồn trước,
+   * cộng giữ chỗ sau, mà mỗi lượt rút khoá giữ chỗ mọi chiều dài của loại sắt đó.
    */
   async closeSteel(
     productionInvoiceId: string,
@@ -378,21 +384,21 @@ export class OutsourceBatchesService {
       throw new ForbiddenException('Chỉ KHSX hoặc Admin được kết thúc lệnh xưởng gia công ngoài');
     }
     const piId = parseBigIntId(productionInvoiceId);
-    const item = await this.prisma.productionInvoiceItem.findFirst({
-      where: { productionInvoiceId: piId, workshopId: { not: null } },
-      select: {
-        workshopId: true,
-        workshop: { select: { isOutsourced: true, name: true } },
-        productionInvoice: { select: { code: true } },
-      },
-    });
-    if (!item?.workshop?.isOutsourced || item.workshopId == null) {
-      throw new BadRequestException('Lệnh này không làm ở xưởng gia công ngoài');
-    }
-    const workshopId = item.workshopId;
     const lines = await this.prisma.$transaction(
       async (tx) => {
-        await lockBusinessKey(tx, `outsource-close:${piId}`);
+        await lockPiForPlan(tx, piId);
+        const item = await tx.productionInvoiceItem.findFirst({
+          where: { productionInvoiceId: piId, workshopId: { not: null } },
+          select: {
+            workshopId: true,
+            workshop: { select: { isOutsourced: true, name: true } },
+            productionInvoice: { select: { code: true } },
+          },
+        });
+        if (!item?.workshop?.isOutsourced || item.workshopId == null) {
+          throw new BadRequestException('Lệnh này không làm ở xưởng gia công ngoài');
+        }
+        const workshopId = item.workshopId;
         const production = await tx.warehouse.findUniqueOrThrow({
           where: { code: PRODUCTION_WAREHOUSE_CODE },
           select: { id: true },
@@ -447,7 +453,27 @@ export class OutsourceBatchesService {
           groups.set(key, g);
         }
         const out: OutsourceCloseResultDto['lines'] = [];
-        for (const g of groups.values()) {
+        // Theo vật tư như phiếu xuất (IssueSlipsService.sortKeyOf). Phiếu có 2 chiều dài cùng loại sắt thì xếp theo dòng nhập, vẫn có
+        // thể ngược chiều với ở đây: Postgres huỷ một bên, số không sai.
+        const ordered = [...groups.values()].sort(
+          (a, b) =>
+            Number(a.materialId - b.materialId) ||
+            Number(a.warehouseId - b.warehouseId) ||
+            a.stockLengthMm - b.stockLengthMm ||
+            (a.spec < b.spec ? -1 : 1),
+        );
+        const onHandOf = new Map<(typeof ordered)[number], number>();
+        for (const g of ordered) {
+          if (g.sharedIssue) continue;
+          const [quant] = await tx.$queryRaw<{ qty: Prisma.Decimal }[]>`
+            SELECT "qty" FROM "stock_quant"
+            WHERE "warehouseId" = ${g.warehouseId} AND "materialId" = ${g.materialId}
+              AND "stockLengthMm" = ${g.stockLengthMm} AND "spec" = ${g.spec}
+              AND "pieceId" IS NULL AND "segmentSpecId" IS NULL
+            FOR UPDATE`;
+          onHandOf.set(g, quant?.qty.toNumber() ?? 0);
+        }
+        for (const g of ordered) {
           // Vật tư xuất dùng chung (28/12/2026): thủ kho đã trừ kho theo phiếu "Dùng chung" - chỉ nhả giữ chỗ, ghi ra nữa là trừ 2 lần.
           if (g.sharedIssue) {
             await this.reservations.drainPoolBestEffort(tx, {
@@ -459,19 +485,7 @@ export class OutsourceBatchesService {
             });
             continue;
           }
-          const quant = await tx.stockQuant.findFirst({
-            where: {
-              warehouseId: g.warehouseId,
-              materialId: g.materialId,
-              stockLengthMm: g.stockLengthMm,
-              spec: g.spec,
-              pieceId: null,
-              segmentSpecId: null,
-            },
-            select: { qty: true },
-          });
-          const onHand = quant?.qty.toNumber() ?? 0;
-          const qty = Math.min(g.qty, Math.max(0, onHand));
+          const qty = Math.min(g.qty, Math.max(0, onHandOf.get(g) ?? 0));
           if (qty > 0) {
             await this.stockLedger.postEntry(
               {
@@ -481,7 +495,7 @@ export class OutsourceBatchesService {
                 qty,
                 refType: StockLedgerRefType.STEEL_ISSUE,
                 refId: piId.toString(),
-                note: `Kết thúc lệnh ${item.productionInvoice?.code ?? piId} ở ${item.workshop!.name}: sắt đã dùng + hao hụt (gia công ngoài không trả sắt dư)`,
+                note: `Kết thúc lệnh ${item.productionInvoice?.code ?? piId} ở ${item.workshop.name}: sắt đã dùng + hao hụt (gia công ngoài không trả sắt dư)`,
                 createdById: userId,
                 stockLengthMm: g.stockLengthMm,
                 spec: g.spec || undefined,
