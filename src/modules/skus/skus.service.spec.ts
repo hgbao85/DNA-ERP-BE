@@ -739,13 +739,13 @@ describe('SkusService', () => {
   });
 
   describe('updateManhQuota (materialLines Dây/Đinh/Tán rút/Nút nhựa trong mảnh)', () => {
-    /** Các lần hỏi ảnh của dòng mảnh lần lượt trả `responses`; lần hỏi vải sofa (where.material - loadWoodFabricIds) trả rỗng. */
+    /** Các lần hỏi ảnh của dòng mảnh lần lượt trả `responses`; lần hỏi vải sofa (where.pieceMaterialKind) trả rỗng. */
     const mockPhotoQueries = (...responses: unknown[][]) => {
       let i = 0;
       prisma.pieceMaterialItem.findMany.mockImplementation(
-        (args: { where?: { material?: unknown } }) =>
+        (args: { where?: { pieceMaterialKind?: unknown } }) =>
           Promise.resolve(
-            args?.where?.material ? [] : responses[Math.min(i++, responses.length - 1)],
+            args?.where?.pieceMaterialKind ? [] : responses[Math.min(i++, responses.length - 1)],
           ),
       );
     };
@@ -1609,6 +1609,7 @@ describe('SkusService', () => {
         segments: [],
         materialLines: materialIds.map((materialId) => ({
           group: 'WOOD' as const,
+          pieceMaterialKind: 'FABRIC' as const,
           materialId,
           qtyPerPiece: 2,
         })),
@@ -1617,9 +1618,9 @@ describe('SkusService', () => {
       const arrangeWoodFabric = (prev: bigint[], next: bigint[]) => {
         let n = 0;
         prisma.pieceMaterialItem.findMany.mockImplementation(
-          (args: { where?: { material?: unknown } }) =>
+          (args: { where?: { pieceMaterialKind?: unknown } }) =>
             Promise.resolve(
-              args?.where?.material
+              args?.where?.pieceMaterialKind
                 ? (n++ === 0 ? prev : next).map((materialId) => ({ materialId }))
                 : [],
             ),
@@ -1634,12 +1635,14 @@ describe('SkusService', () => {
             code: 'VAI-XAM',
             materialGroupId: SYSTEM_GROUP_IDS.OTHER,
             detailKind: 'CUSHION',
+            pieceMaterialKind: 'FABRIC',
           },
           {
             id: 72n,
             code: 'VAI-BE',
             materialGroupId: SYSTEM_GROUP_IDS.OTHER,
             detailKind: 'CUSHION',
+            pieceMaterialKind: 'FABRIC',
           },
         ]);
       });
@@ -2827,7 +2830,13 @@ describe('SkusService', () => {
         imageUrl: null,
       });
       prisma.pieceMaterialItem.findMany.mockResolvedValue([
-        { bomRevisionId: 99n, pieceId: 1n, materialId: 71n, material: mat(71n, 'VAI-XAM') },
+        {
+          bomRevisionId: 99n,
+          pieceId: 1n,
+          materialId: 71n,
+          pieceMaterialKind: 'FABRIC',
+          material: mat(71n, 'VAI-XAM'),
+        },
       ]);
       prisma.bomAccessoryItem.findMany.mockResolvedValue([
         {

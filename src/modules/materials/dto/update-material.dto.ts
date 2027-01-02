@@ -1,10 +1,24 @@
 import { ApiPropertyOptional, OmitType, PartialType } from '@nestjs/swagger';
 import { IsBoolean, IsOptional } from 'class-validator';
+import { PieceMaterialKind } from '../../../generated/prisma/client';
 import { CreateMaterialDto } from './create-material.dto';
 
 export class UpdateMaterialDto extends PartialType(
-  OmitType(CreateMaterialDto, ['materialGroupId', 'warehouseId', 'buyerId'] as const),
+  OmitType(CreateMaterialDto, [
+    'materialGroupId',
+    'warehouseId',
+    'buyerId',
+    'pieceMaterialKind',
+  ] as const),
 ) {
+  @ApiPropertyOptional({
+    enum: PieceMaterialKind,
+    nullable: true,
+    description: 'null = gỡ phân loại Gỗ / Vải / Mút',
+  })
+  @IsOptional()
+  pieceMaterialKind?: PieceMaterialKind | null;
+
   @ApiPropertyOptional()
   @IsOptional()
   @IsBoolean()

@@ -19,6 +19,7 @@ import {
   MaterialDetailKind,
   MfgStage,
   PlanFormStatus,
+  PieceMaterialKind,
   Prisma,
   PrismaClient,
   ProcessStep,
@@ -115,6 +116,7 @@ interface DiffEntry {
   item: string;
   unit: string | null;
   qty: number;
+  pieceMaterialKind?: PieceMaterialKind | null;
 }
 interface QuotaLineLike {
   materialId?: string;
@@ -128,6 +130,7 @@ interface QuotaLineLike {
   qtyPerPiece?: number;
   cutLengthMm?: number;
   processSteps?: string[];
+  pieceMaterialKind?: PieceMaterialKind | null;
 }
 interface QuotaPieceLike {
   pieceId?: string;
@@ -203,12 +206,14 @@ function collectQuotaEntries(manhData: unknown, detailQuota: unknown): Map<strin
     }
     for (const listName of PIECE_MATERIAL_LISTS) {
       for (const l of p[listName] ?? []) {
-        put(`${pk}|I|${listName}|${l.materialId}`, {
+        const pieceMaterialKind = listName === 'wood' ? (l.pieceMaterialKind ?? null) : null;
+        put(`${pk}|I|${listName}|${l.materialId}|${pieceMaterialKind ?? ''}`, {
           branch: 'MANH',
           group,
           item: materialText(l),
           unit: l.materialUnit ?? null,
           qty: Number(l.qtyPerPiece ?? 0),
+          pieceMaterialKind,
         });
       }
     }
@@ -260,8 +265,8 @@ function diffQuotaEntries(
   newSide: Map<string, DiffEntry>,
 ): ReopenDiffLineDto[] {
   const lines: ReopenDiffLineDto[] = [];
-  const line = (e: DiffEntry, oldQty: number | null, newQty: number | null) =>
-    new ReopenDiffLineDto({
+  const line = (e: DiffEntry, oldQty: number | null, newQty: number | null) => {
+    const dto = new ReopenDiffLineDto({
       branch: e.branch,
       group: e.group,
       item: e.item,
@@ -269,6 +274,9 @@ function diffQuotaEntries(
       oldQty,
       newQty,
     });
+    if (e.pieceMaterialKind) dto.pieceMaterialKind = e.pieceMaterialKind;
+    return dto;
+  };
   for (const [key, o] of oldSide) {
     const n = newSide.get(key);
     if (!n) lines.push(line(o, o.qty, null));
@@ -2009,6 +2017,7 @@ export class SkusService {
         materialGroupId: bigint | null;
         detailKind: MaterialDetailKind | null;
         steelSubGroup: SteelSubGroup | null;
+        pieceMaterialKind?: PieceMaterialKind | null;
       }
     >
   > {
@@ -2260,6 +2269,7 @@ export class SkusService {
       note: string | null;
       photoUrl: string | null;
       includeInWeaving: boolean;
+      pieceMaterialKind?: PieceMaterialKind | null;
     }[] = [];
     const pieceMaterialYieldRows: {
       bomRevisionId: bigint;
@@ -2294,6 +2304,18 @@ export class SkusService {
       for (const line of p.materialLines ?? []) {
         const materialId = parseBigIntId(line.materialId);
         const material = materialsById.get(materialId.toString())!;
+        if (line.group === 'WOOD') {
+          if (!line.pieceMaterialKind) {
+            throw new BadRequestException(
+              `Dòng Gỗ / Vải / Mút thiếu pieceMaterialKind: ${material.code}`,
+            );
+          }
+          if (material.pieceMaterialKind !== line.pieceMaterialKind) {
+            throw new BadRequestException(
+              `${material.code} không thuộc loại ${line.pieceMaterialKind}`,
+            );
+          }
+        }
         // Vật tư thành phẩm (2026-10-01) KHÔNG có MaterialGroup riêng (nằm lồng trong Sắt qua
         // steelSubGroup=FINISHED_COMPONENT) - khác 4 nhóm WIRE/NAIL/RIVET/PLASTIC_BUTTON đều có
         // systemKey riêng (resolvePieceMaterialLineGroupId).
@@ -2327,6 +2349,7 @@ export class SkusService {
           qtyPerPiece: line.qtyPerPiece,
           note: line.note ?? null,
           photoUrl: line.photoUrl ?? null,
+          ...(line.group === 'WOOD' ? { pieceMaterialKind: line.pieceMaterialKind! } : {}),
           // Ép về false với mọi nhóm khác Nút nhựa/Vật tư thành phẩm - checkbox "đi kèm xuất đan"
           // chỉ có ở UI của 2 nhóm đó, không tin field FE gửi lên cho Dây/Đinh/Tán rút dù client
           // cũ/lạ có lỡ gửi kèm.
@@ -3074,6 +3097,7 @@ export class SkusService {
       note: r.note,
       photoUrl: r.photoUrl,
       includeInWeaving: r.includeInWeaving,
+      pieceMaterialKind: r.pieceMaterialKind,
     });
     const toPieceMaterialYieldLine = (r: (typeof pieceMaterialYields)[number]) => ({
       id: Number(r.id),
@@ -3200,7 +3224,7 @@ export class SkusService {
           .filter(
             (r) =>
               r.bomRevisionId.toString() === revKey &&
-              r.material.detailKind === MaterialDetailKind.CUSHION &&
+              r.pieceMaterialKind === PieceMaterialKind.FABRIC &&
               !accessoryCushionIds.has(r.materialId.toString()),
           )
           .map((r) => r.materialId.toString()),

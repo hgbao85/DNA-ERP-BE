@@ -12,6 +12,7 @@ import { BUSINESS_ROLES, DEFAULT_ROLES } from '../../common/constants/roles.cons
 import { NO_ASSIGNED_WAREHOUSE_MESSAGE } from '../../common/guards/warehouse-scope.guard';
 import {
   MaterialDetailKind,
+  PieceMaterialKind,
   Prisma,
   StockLedgerRefType,
   SteelSubGroup,
@@ -108,6 +109,7 @@ export class MaterialsService {
     const systemKey = await this.resolveGroupSystemKey(materialGroupId);
     const detailKind = this.resolveDetailKind(systemKey, dto.detailKind, null);
     const steelSubGroup = this.resolveSteelSubGroup(systemKey, dto.steelSubGroup, null);
+    const pieceMaterialKind = this.resolvePieceMaterialKind(systemKey, dto.pieceMaterialKind, null);
     const wasteFields = this.resolveWasteFields(systemKey, steelSubGroup, dto);
     this.assertSharedIssueAllowed(systemKey, dto.sharedIssue);
 
@@ -136,6 +138,7 @@ export class MaterialsService {
             materialGroupId,
             detailKind,
             steelSubGroup,
+            pieceMaterialKind,
             warehouseId: dto.warehouseId ? parseBigIntId(dto.warehouseId) : undefined,
             buyerId: dto.buyerId || undefined,
             maxCuttingWastePercentage: wasteFields.maxCuttingWastePercentage,
@@ -262,6 +265,19 @@ export class MaterialsService {
     return candidate;
   }
 
+  private resolvePieceMaterialKind(
+    systemKey: string | null,
+    incomingPieceMaterialKind: PieceMaterialKind | null | undefined,
+    previousPieceMaterialKind: PieceMaterialKind | null,
+  ): PieceMaterialKind | null {
+    if (systemKey !== MATERIAL_GROUP_SYSTEM_KEYS.OTHER) {
+      return null;
+    }
+    return incomingPieceMaterialKind !== undefined
+      ? incomingPieceMaterialKind
+      : previousPieceMaterialKind;
+  }
+
   private assertSharedIssueAllowed(systemKey: string | null, sharedIssue?: boolean | null): void {
     if (sharedIssue && systemKey === MATERIAL_GROUP_SYSTEM_KEYS.STEEL_BAR) {
       throw new BadRequestException(
@@ -337,14 +353,17 @@ export class MaterialsService {
   }
 
   async findAll(query: PaginationQueryDto): Promise<Paginated<MaterialResponseDto>> {
-    const where = query.search
-      ? {
-          OR: [
-            { code: { contains: query.search, mode: 'insensitive' as const } },
-            { name: { contains: query.search, mode: 'insensitive' as const } },
-          ],
-        }
-      : undefined;
+    const where: Prisma.MaterialWhereInput = {
+      ...(query.search
+        ? {
+            OR: [
+              { code: { contains: query.search, mode: 'insensitive' as const } },
+              { name: { contains: query.search, mode: 'insensitive' as const } },
+            ],
+          }
+        : {}),
+      ...(query.pieceMaterialKind ? { pieceMaterialKind: query.pieceMaterialKind } : {}),
+    };
 
     const result = await paginate(
       {
@@ -399,6 +418,11 @@ export class MaterialsService {
       dto.steelSubGroup,
       previous.steelSubGroup,
     );
+    const pieceMaterialKind = this.resolvePieceMaterialKind(
+      systemKey,
+      dto.pieceMaterialKind,
+      previous.pieceMaterialKind,
+    );
     const wasteFields = this.resolveWasteFields(systemKey, steelSubGroup, dto);
     this.assertSharedIssueAllowed(systemKey, dto.sharedIssue ?? previous.sharedIssue);
 
@@ -424,6 +448,7 @@ export class MaterialsService {
             : undefined,
         detailKind,
         steelSubGroup,
+        pieceMaterialKind,
         warehouseId:
           dto.warehouseId !== undefined
             ? dto.warehouseId
@@ -745,6 +770,7 @@ export class MaterialsService {
       materialGroupName: material.materialGroup?.name ?? null,
       detailKind: material.detailKind ?? null,
       steelSubGroup: material.steelSubGroup ?? null,
+      pieceMaterialKind: material.pieceMaterialKind ?? null,
       warehouseId: material.warehouseId?.toString() ?? null,
       warehouseCode: material.warehouse?.code ?? null,
       warehouseName: material.warehouse?.name ?? null,

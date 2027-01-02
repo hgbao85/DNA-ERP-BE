@@ -1,7 +1,11 @@
 import { IsSystemUploadUrl } from '../../../common/validators/system-upload-url.validator';
 import { ApiPropertyOptional } from '@nestjs/swagger';
 import { IsBoolean, IsEnum, IsInt, IsNumber, IsOptional, Max, Min } from 'class-validator';
-import { MaterialDetailKind, SteelSubGroup } from '../../../generated/prisma/client';
+import {
+  MaterialDetailKind,
+  PieceMaterialKind,
+  SteelSubGroup,
+} from '../../../generated/prisma/client';
 
 /**
  * Không validate gì thật ở đây (theo yêu cầu) - `@IsOptional()` KHÔNG kiểm tra kiểu/độ dài/
@@ -59,6 +63,15 @@ export class CreateMaterialDto {
   @IsOptional()
   @IsEnum(SteelSubGroup, { message: 'Nhóm con của sắt không hợp lệ' })
   steelSubGroup?: SteelSubGroup;
+
+  @ApiPropertyOptional({
+    enum: PieceMaterialKind,
+    description:
+      'Phân loại con cho vật tư dùng trong mảnh gỗ (WOOD/FABRIC/FOAM). Chỉ áp dụng cho vật tư phù hợp.',
+  })
+  @IsOptional()
+  @IsEnum(PieceMaterialKind, { message: 'Phân loại Gỗ / Vải / Mút không hợp lệ' })
+  pieceMaterialKind?: PieceMaterialKind;
 
   @ApiPropertyOptional({ description: 'Kho vật tư này sẽ nằm khi được tạo' })
   @IsOptional()

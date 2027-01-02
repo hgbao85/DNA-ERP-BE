@@ -34,6 +34,9 @@ export const PIECE_MATERIAL_LINE_GROUPS = [
 ] as const;
 export type PieceMaterialLineGroup = (typeof PIECE_MATERIAL_LINE_GROUPS)[number];
 
+export const PIECE_MATERIAL_KINDS = ['WOOD', 'FABRIC', 'FOAM'] as const;
+export type PieceMaterialKindValue = (typeof PIECE_MATERIAL_KINDS)[number];
+
 /** Re-export từ common/constants - production-batches.service.ts (báo tiến độ công đoạn vật tư
  *  thành phẩm) cũng cần đúng danh sách/thứ tự này, và không được phụ thuộc ngược vào module skus. */
 export { PROCESS_STEPS, ProcessStepValue };
@@ -79,6 +82,14 @@ export class QuotaPieceMaterialLineDto {
   @ApiProperty({ enum: PIECE_MATERIAL_LINE_GROUPS })
   @IsIn(PIECE_MATERIAL_LINE_GROUPS)
   group!: PieceMaterialLineGroup;
+
+  @ApiPropertyOptional({
+    enum: PIECE_MATERIAL_KINDS,
+    description: 'Bắt buộc khi group=WOOD.',
+  })
+  @IsOptional()
+  @IsIn(PIECE_MATERIAL_KINDS)
+  pieceMaterialKind?: PieceMaterialKindValue;
 
   @ApiProperty({ description: 'Material phải thuộc đúng nhóm vật tư khai báo ở `group`' })
   @IsString()

@@ -1,8 +1,4 @@
-import {
-  AccessoryItemKind,
-  BomOptionKind,
-  MaterialDetailKind,
-} from '../../generated/prisma/client';
+import { AccessoryItemKind, BomOptionKind } from '../../generated/prisma/client';
 import type { PrismaServiceType } from '../../prisma/prisma.service';
 
 /**
@@ -88,7 +84,7 @@ export async function loadWoodFabricIds(
   bomRevisionId: bigint,
 ): Promise<Set<string>> {
   const rows = await db.pieceMaterialItem.findMany({
-    where: { bomRevisionId, material: { detailKind: MaterialDetailKind.CUSHION } },
+    where: { bomRevisionId, pieceMaterialKind: 'FABRIC' },
     select: { materialId: true },
   });
   return new Set(rows.map((r) => r.materialId.toString()));

@@ -1,6 +1,7 @@
 import { ApiPropertyOptional } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
-import { IsIn, IsInt, IsOptional, IsString, Max, Min } from 'class-validator';
+import { IsEnum, IsIn, IsInt, IsOptional, IsString, Max, Min } from 'class-validator';
+import { PieceMaterialKind } from '../../generated/prisma/client';
 
 export enum SortOrder {
   ASC = 'asc',
@@ -37,6 +38,11 @@ export class PaginationQueryDto {
   @IsOptional()
   @IsString()
   search?: string;
+
+  @ApiPropertyOptional({ enum: PieceMaterialKind })
+  @IsOptional()
+  @IsEnum(PieceMaterialKind)
+  pieceMaterialKind?: PieceMaterialKind;
 
   get skip(): number {
     return (this.page - 1) * this.limit;

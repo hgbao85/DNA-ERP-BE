@@ -638,6 +638,12 @@ enum SteelSubGroup {
   FINISHED_COMPONENT
 }
 
+enum PieceMaterialKind {
+  WOOD
+  FABRIC
+  FOAM
+}
+
 model Material {
   id                        BigInt              @id @default(autoincrement())
   code                      String              @unique
@@ -654,6 +660,9 @@ model Material {
   /// Nhóm con của Sắt (xem enum SteelSubGroup) - chỉ có ý nghĩa khi materialGroup.systemKey =
   /// STEEL_BAR. NULL coi như SOFTWARE (xem MaterialsService.resolveSteelSubGroup).
   steelSubGroup             SteelSubGroup?
+  /// Phân loại con cho vật tư dùng trong mảnh gỗ: Gỗ / Vải / Mút.
+  /// Chỉ áp dụng với vật tư phù hợp; các vật tư khác để null.
+  pieceMaterialKind         PieceMaterialKind?
   warehouseId               BigInt?
   buyerId                   String?
   /// **ĐÃ BỎ KHỎI LUỒNG (2026-09-30) - không code nào còn đọc/ghi cột này.** Sắt chỉ có MỘT ngưỡng chung
@@ -1279,6 +1288,9 @@ model PieceMaterialItem {
   /// xem services/uploads-api.ts ở FE), lưu thẳng URL. Áp dụng chung cho cả 4 nhóm phẳng (Dây/
   /// Đinh/Tán rút/Nút nhựa) dù UI hiện chỉ mở ở tab Dây (SpecSteelPage.tsx).
   photoUrl         String?
+  /// Phân loại con của dòng vật tư trong mảnh gỗ. Nullable để migration dữ liệu cũ không
+  /// suy đoán sai từ tên vật tư; Admin phải rà và phân loại các dòng còn lại.
+  pieceMaterialKind PieceMaterialKind?
   /// CHỈ có ý nghĩa với nhóm Nút nhựa (PLASTIC_BUTTON, xem material.materialGroup) - đánh dấu
   /// dòng nút nhựa này "đi kèm mảnh khi xuất đan" (2026-09-11, checkbox riêng từng dòng ở
   /// SpecSteelPage.tsx). Dây/Đinh luôn tự động đi kèm (không cần cờ này, xem

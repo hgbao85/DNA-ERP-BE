@@ -1,5 +1,6 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Exclude, Expose, Type } from 'class-transformer';
+import { PieceMaterialKind } from '../../../generated/prisma/client';
 
 /** 1 dòng khác biệt giữa bản định mức đang dùng (ACTIVE) và bản sửa (DRAFT). oldQty null = dòng mới thêm; newQty null = dòng bị bỏ. */
 @Exclude()
@@ -9,6 +10,9 @@ export class ReopenDiffLineDto {
   @Expose() @ApiProperty() group!: string;
   /** Mô tả đọc được: mã + tên vật tư, kèm chiều dài / công đoạn với sắt. */
   @Expose() @ApiProperty() item!: string;
+  @Expose()
+  @ApiPropertyOptional({ enum: PieceMaterialKind, nullable: true })
+  pieceMaterialKind?: PieceMaterialKind;
   @Expose() @ApiPropertyOptional({ nullable: true }) unit!: string | null;
   @Expose() @ApiPropertyOptional({ nullable: true }) oldQty!: number | null;
   @Expose() @ApiPropertyOptional({ nullable: true }) newQty!: number | null;
