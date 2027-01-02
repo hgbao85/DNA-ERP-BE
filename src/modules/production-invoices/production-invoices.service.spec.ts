@@ -609,18 +609,21 @@ describe('ProductionInvoicesService', () => {
     // cùng tồn tại trong hệ thống, gây khó tra cứu/đối chiếu (regression từ commit b939b780 đè lên
     // fix trước đó ở 127edda6). Giờ chỉ create() 1 lần, giữ nguyên mã tuần tự theo năm.
     it('keeps the sequential "PI-{year}-0xx" code from nextProductionInvoiceCode(), does not overwrite it with "PI-{id}"', async () => {
-      prisma.productionInvoice.findMany.mockResolvedValue([{ code: 'PI-2026-005' }]);
-      prisma.productionInvoice.create.mockResolvedValue(pi({ id: 8n, code: 'PI-2026-006' }));
+      const year = new Date().getFullYear();
+      const previousCode = `PI-${year}-005`;
+      const expectedCode = `PI-${year}-006`;
+      prisma.productionInvoice.findMany.mockResolvedValue([{ code: previousCode }]);
+      prisma.productionInvoice.create.mockResolvedValue(pi({ id: 8n, code: expectedCode }));
 
       const result = await service.create({});
 
       expect(prisma.productionInvoice.create).toHaveBeenCalledWith(
         expect.objectContaining({
-          data: expect.objectContaining({ code: 'PI-2026-006' }) as unknown,
+          data: expect.objectContaining({ code: expectedCode }) as unknown,
         }),
       );
       expect(prisma.productionInvoice.update).not.toHaveBeenCalled();
-      expect(result.code).toBe('PI-2026-006');
+      expect(result.code).toBe(expectedCode);
     });
   });
 
